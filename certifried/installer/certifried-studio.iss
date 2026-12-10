@@ -88,7 +88,7 @@ Source: "certifried\README.md"; Flags: dontcopy
 Source: "COPYING"; Flags: dontcopy
 ; The app. Debug symbols and the package bookkeeping files are not needed at runtime.
 ; portable_mode.txt is excluded so an installed copy never runs in portable mode.
-Source: "{#PackageDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,\certifried-manifest.json,\.certifried-package-out,\portable_mode.txt"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#PackageDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,\certifried-manifest.json,\.certifried-package-out,\portable_mode.txt,\config"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\CertiFried Studio"; Filename: "{app}\bin\64bit\certifried-studio.exe"; WorkingDir: "{app}\bin\64bit"

@@ -36,7 +36,8 @@ export function prepareFixture({ packageDir, fixtureDir, password, now = Math.fl
     if (!/\.(json|ini)$/i.test(f)) continue;
     const t = readFileSync(f, 'utf8');
     if (!t.includes('__PW__') && !t.includes('__REC__')) continue;
-    writeFileSync(f, t.replaceAll('__PW__', password).replaceAll('__REC__', rec));
+    // function replacers: a password or path containing $& or $1 must be inserted literally
+    writeFileSync(f, t.replaceAll('__PW__', () => password).replaceAll('__REC__', () => rec));
   }
 
   const bridgeCfg = join(configRoot, 'plugin_config', 'certifried-bridge');

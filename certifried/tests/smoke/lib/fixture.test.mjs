@@ -87,3 +87,14 @@ test('prepareFixture: refuses an existing config dir and a missing package bin',
     assert.throws(() => prepareFixture({ packageDir: pkg, fixtureDir: REAL_FIXTURE, password: '', now: 1 }), /password/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('prepareFixture: password with $ replacement patterns is inserted literally', () => {
+  const { root, pkg } = fakePackage();
+  try {
+    const fx = join(root, 'fx');
+    mkdirSync(join(fx, 'config', 'certifried-studio-app'), { recursive: true });
+    writeFileSync(join(fx, 'config', 'certifried-studio-app', 'a.json'), '{"p":"__PW__"}');
+    prepareFixture({ packageDir: pkg, fixtureDir: fx, password: "a$&b$1$$", now: 1 });
+    assert.equal(readFileSync(join(pkg, 'config', 'certifried-studio-app', 'a.json'), 'utf8'), '{"p":"a$&b$1$$"}');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

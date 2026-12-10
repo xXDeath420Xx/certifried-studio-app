@@ -1,15 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseArgs, formatReport, attachCommand } from './report.mjs';
+import { parseArgs, formatReport, attachCommand, smokeFileText } from './report.mjs';
 
 test('parseArgs: package required', () => {
   assert.throws(() => parseArgs([]), /--package/);
-  assert.deepEqual(parseArgs(['--package', 'out/package']), { packageDir: 'out/package', attachTo: null, scratch: false });
+  assert.deepEqual(parseArgs(['--package', 'out/package']), { packageDir: 'out/package', attachTo: null });
 });
 test('parseArgs: attach-to-release and scratch', () => {
   const a = parseArgs(['--package', 'p', '--attach-to-release', 'v1.2.3', '--scratch']);
   assert.equal(a.attachTo, 'v1.2.3');
-  assert.equal(a.scratch, true);
+  assert.equal(a.packageDir, 'p');
 });
 test('parseArgs: rejects bad tag, unknown flag, missing values', () => {
   assert.throws(() => parseArgs(['--package', 'p', '--attach-to-release', '1.2.3']), /vX/);
@@ -33,4 +33,9 @@ test('attachCommand', () => {
   const c = attachCommand('v1.2.3', 'D:/tmp');
   assert.equal(c.file, 'D:/tmp/smoke-1.2.3.txt');
   assert.deepEqual(c.args, ['release', 'upload', 'v1.2.3', 'D:/tmp/smoke-1.2.3.txt', '--clobber', '-R', 'xXDeath420Xx/certifried-studio-app']);
+});
+
+test('smokeFileText: includes the lines, version and exe hash', () => {
+  const t = smokeFileText(['PASS a', 'RESULT PASS'], { version: '33.0.3-cf.14', exeSha256: 'ab12' });
+  assert.equal(t, 'PASS a\nRESULT PASS\nversion 33.0.3-cf.14\nsha256 certifried-studio.exe ab12\n');
 });

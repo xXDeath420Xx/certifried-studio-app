@@ -66,6 +66,8 @@ export function makePortable({ packageDir, outDir, version }) {
   const pkg = resolve(packageDir);
   const out = resolve(outDir);
   if (!existsSync(join(pkg, 'bin', '64bit', 'certifried-studio.exe'))) throw new Error(`not a package (no bin/64bit/certifried-studio.exe): ${pkg}`);
+  // A smoke or portable run leaves config/ (with credentials) and portable_mode.txt behind; never ship those.
+  if (existsSync(join(pkg, 'config')) || existsSync(join(pkg, PORTABLE_MARKER))) throw new Error(`package contains config/ or ${PORTABLE_MARKER} (a dirty run directory); rebuild it: ${pkg}`);
   if (version === undefined) {
     const manifest = join(pkg, 'certifried-manifest.json');
     if (!existsSync(manifest)) throw new Error('no --version given and no certifried-manifest.json in the package');

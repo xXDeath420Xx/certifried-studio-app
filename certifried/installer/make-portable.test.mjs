@@ -22,7 +22,6 @@ function fixture() {
     'data/nested/certifried-manifest.json': '{}',
     'certifried-manifest.json': '{"version":"33.0.3-cf.14"}',
     '.certifried-package-out': 'marker',
-    'portable_mode.txt': 'stray',
   };
   for (const [rel, body] of Object.entries(files)) {
     const p = join(pkg, ...rel.split('/'));
@@ -102,5 +101,24 @@ test('make-portable CLI: usage errors exit 1, a non-package exits 2', () => {
     assert.equal(existsSync(join(root, 'o')), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('makePortable: refuses a package dir with config/ or portable_mode.txt', () => {
+  for (const dirty of ['config/certifried-studio-app/user.ini', 'portable_mode.txt']) {
+    const { root, pkg } = fixture();
+    try {
+      const p = join(pkg, ...dirty.split('/'));
+      mkdirSync(dirname(p), { recursive: true });
+      writeFileSync(p, 'x');
+      const out = join(root, 'o');
+      assert.throws(() => makePortable({ packageDir: pkg, outDir: out }), /config\/ or portable_mode\.txt/);
+      assert.equal(existsSync(out), false);
+      const r = spawnSync(process.execPath, [script, '--package', pkg, '--out', out], { encoding: 'utf8' });
+      assert.equal(r.status, 2);
+      assert.equal(r.stderr.trim().split(/\r?\n/).length, 1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   }
 });

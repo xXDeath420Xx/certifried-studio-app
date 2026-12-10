@@ -34,15 +34,25 @@ export function parseAllowList(text) {
 
 const normModule = (s) => s.toLowerCase().replace(/\.dll$/, '');
 
+// Real libobs formats (libobs/obs-module.c:531-542 and :164):
+//   Failed to load module file '<full path>', <reason>      /      Failed to load module file '<full path>' (unknown error)
+//   Module '<full path>' not loaded                          (LOG_WARNING from os_dlopen failure)
+const FAIL_RE = /Failed to load module file '(.+)'(?:,| \()/;
+const NOT_LOADED_RE = /Module '(.+)' not loaded/;
+
+function moduleName(line) {
+  const m = line.match(FAIL_RE) || line.match(NOT_LOADED_RE);
+  return m ? normModule(m[1].split(/[\\/]/).pop()) : null;
+}
+
 export function checkLog(text, allowedFailures = []) {
   const allowed = new Set(allowedFailures.map(normModule));
   const lines = String(text ?? '').split(/\r?\n/);
   const bridgeLoaded = lines.some((l) => l.includes('[certifried-bridge] loaded '));
   const moduleFailures = [];
   for (const line of lines) {
-    if (!line.includes('Failed to load module')) continue;
-    const m = line.match(/Failed to load module\s+'?"?([^'"\s:]+)/);
-    const name = m ? normModule(m[1].split(/[\\/]/).pop()) : null;
+    if (!line.includes('Failed to load module') && !NOT_LOADED_RE.test(line)) continue;
+    const name = moduleName(line);
     if (name && allowed.has(name)) continue;
     moduleFailures.push(line.trim());
   }

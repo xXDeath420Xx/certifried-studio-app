@@ -2,7 +2,7 @@ const REPO = 'xXDeath420Xx/certifried-studio-app';
 const TAG = /^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 
 export function parseArgs(argv) {
-  const out = { packageDir: null, attachTo: null, scratch: false };
+  const out = { packageDir: null, attachTo: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--package') {
@@ -12,7 +12,7 @@ export function parseArgs(argv) {
       out.attachTo = argv[++i];
       if (!out.attachTo || !TAG.test(out.attachTo)) throw new Error('--attach-to-release needs a tag like vX.Y.Z');
     } else if (a === '--scratch') {
-      out.scratch = true;
+      // no-op alias: the run is always on a scratch copy
     } else {
       throw new Error(`unknown argument: ${a}`);
     }
@@ -28,6 +28,11 @@ export function formatReport(checks) {
   lines.push(`RESULT ${ok ? 'PASS' : 'FAIL'}`);
   const details = checks.filter((c) => !c.pass && c.detail).map((c) => `${c.name}: ${c.detail}`);
   return { lines, ok, details };
+}
+
+// Text of smoke-<version>.txt: the PASS/FAIL lines, then which build was tested.
+export function smokeFileText(lines, { version, exeSha256 }) {
+  return [...lines, `version ${version}`, `sha256 certifried-studio.exe ${exeSha256}`].join('\n') + '\n';
 }
 
 export function attachCommand(tag, dir) {

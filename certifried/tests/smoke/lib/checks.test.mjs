@@ -53,18 +53,29 @@ test('checkLog: bridge missing', () => {
   assert.equal(checkLog('nothing\n', []).bridgeLoaded, false);
   assert.equal(checkLog('[certifried-bridge] loading\n', []).bridgeLoaded, false);
 });
-test('checkLog: reports module failures, honours allow list, handles CRLF', () => {
-  const log = 'a\r\n12:00: Failed to load module \'win-dshow.dll\': x\r\n12:01: Failed to load module \'obs-nvenc.dll\'\r\n';
-  const r = checkLog(log, []);
-  assert.equal(r.moduleFailures.length, 2);
+const FAIL1 = "12:00:00.100: Failed to load module file 'C:/pkg/obs-plugins/64bit/win-dshow.dll', module failed to open";
+const FAIL2 = "12:00:00.200: Failed to load module file 'C:\\Program Files\\x y\\obs-plugins\\64bit\\obs-nvenc.dll' (unknown error)";
+const FAIL3 = "12:00:00.300: Failed to load module file 'C:/pkg/obs-plugins/64bit/foo.dll', incompatible version";
+const WARN1 = "12:00:00.050: Module 'C:/pkg/obs-plugins/64bit/win-dshow.dll' not loaded";
+test('checkLog: reports real libobs module failures, honours allow list, handles CRLF', () => {
+  const log = ['a', FAIL1, FAIL2, FAIL3, ''].join('\r\n');
+  assert.equal(checkLog(log, []).moduleFailures.length, 3);
   const r2 = checkLog(log, ['obs-nvenc']);
-  assert.equal(r2.moduleFailures.length, 1);
-  assert.match(r2.moduleFailures[0], /win-dshow/);
-  assert.equal(checkLog(log, ['obs-nvenc.dll', 'win-dshow']).moduleFailures.length, 0);
+  assert.equal(r2.moduleFailures.length, 2);
+  assert.ok(r2.moduleFailures.every((l) => !/obs-nvenc/.test(l)));
+  assert.equal(checkLog(log, ['obs-nvenc.dll', 'WIN-DSHOW', 'foo']).moduleFailures.length, 0);
 });
-test('checkLog: allow entry does not match as a loose substring of another module', () => {
-  const log = "Failed to load module 'obs-nvenc-extra.dll'\n";
+test('checkLog: the "Module ... not loaded" warning counts and is allow-listable', () => {
+  assert.equal(checkLog(WARN1, []).moduleFailures.length, 1);
+  assert.equal(checkLog(WARN1, ['win-dshow']).moduleFailures.length, 0);
+  assert.equal(checkLog([WARN1, FAIL1].join('\n'), ['win-dshow']).moduleFailures.length, 0);
+});
+test('checkLog: allow entry is not a substring match on another module', () => {
+  const log = "Failed to load module file 'C:/p/obs-nvenc-extra.dll', module failed to open\n";
   assert.equal(checkLog(log, ['obs-nvenc']).moduleFailures.length, 1);
+});
+test('checkLog: an unparseable "Failed to load module" line is still reported', () => {
+  assert.equal(checkLog('Failed to load module weird\n', ['weird']).moduleFailures.length, 1);
 });
 
 test('parseAllowList: comments and blanks ignored', () => {

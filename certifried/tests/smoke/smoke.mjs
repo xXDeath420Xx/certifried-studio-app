@@ -1,20 +1,23 @@
 #!/usr/bin/env node
 // End-to-end smoke test of the packaged app. Usage:
-//   node certifried/tests/smoke/smoke.mjs --package out/package [--scratch] [--attach-to-release vX.Y.Z]
+//   node certifried/tests/smoke/smoke.mjs --package out/package [--attach-to-release vX.Y.Z]
+// Always runs on a temp copy of the package (config/ holds the websocket password and portable_mode.txt
+// would change the package's behaviour), so the package dir stays clean and shippable.
 // Exits 0 when every check passes, 1 otherwise. Prints "PASS|FAIL <name>" per check and "RESULT PASS|FAIL".
 // Launches a real GUI process: run it on the CI runner (Task 10) or the owner's PC, never from an agent shell.
 //
 // TODO(Task 11): verify the virtual camera. The official virtualcam filter only recognises obs64.exe, so our
 // certifried-studio.exe may still list "OBS Virtual Camera" as an input. Deliberately not checked here.
 import { spawn, execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, openSync, readSync, closeSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve, dirname } from 'node:path';
+import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from '../../tools/measure/lib/obs-client.mjs';
 import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList } from './lib/checks.mjs';
 import { prepareFixture, makePassword } from './lib/fixture.mjs';
-import { parseArgs, formatReport, attachCommand } from './lib/report.mjs';
+import { parseArgs, formatReport, attachCommand, smokeFileText } from './lib/report.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -36,10 +39,11 @@ async function connectWithRetries(opts, child, totalMs = 60000) {
   throw new Error(`websocket not reachable within ${totalMs / 1000}s: ${lastErr?.message}`);
 }
 
-async function waitForTitle(pid, totalMs = 30000) {
+async function waitForTitle(child, totalMs = 30000) {
+  const pid = child.pid;
   const deadline = Date.now() + totalMs;
   let title = '';
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline && child.exitCode === null) {
     try { title = (await ps(`(Get-Process -Id ${pid}).MainWindowTitle`)).trim(); } catch { title = ''; }
     if (titleOk(title)) return title;
     await sleep(1000);
@@ -64,6 +68,10 @@ function startNetSampler(pid) {
   return { stop: () => clearInterval(timer), offenders, samples: () => samples };
 }
 
+function killTree(pid) {
+  return new Promise((res) => execFile('taskkill', ['/T', '/F', '/PID', String(pid)], { windowsHide: true }, () => res()));
+}
+
 function newestLog(logsDir) {
   if (!existsSync(logsDir)) return null;
   const files = readdirSync(logsDir).filter((f) => f.endsWith('.txt')).map((f) => ({ f, t: statSync(join(logsDir, f)).mtimeMs })).sort((a, b) => b.t - a.t);
@@ -75,101 +83,114 @@ function readHead(file, n) {
   try { const b = Buffer.alloc(n); const got = readSync(fd, b, 0, n, 0); return b.subarray(0, got); } finally { closeSync(fd); }
 }
 
+const SCRATCH_PREFIX = 'cf-smoke-pkg-';
+
+// Only ever removes the mkdtemp directory this run created.
+function removeScratch(root) {
+  if (root && basename(root).startsWith(SCRATCH_PREFIX) && resolve(dirname(root)) === resolve(tmpdir())) {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 async function run(args) {
   const checks = [];
   const add = (name, pass, detail) => checks.push({ name, pass: !!pass, detail });
-  let scratchRoot = null;
-  let pkg = resolve(args.packageDir);
-  if (args.scratch) {
-    scratchRoot = mkdtempSync(join(tmpdir(), 'cf-smoke-pkg-'));
-    cpSync(pkg, join(scratchRoot, 'package'), { recursive: true });
-    pkg = join(scratchRoot, 'package');
-  }
-  const password = makePassword();
-  const { configRoot } = prepareFixture({ packageDir: pkg, fixtureDir: join(HERE, 'fixture'), password });
-  const binDir = join(pkg, 'bin', '64bit');
-  const exe = join(binDir, 'certifried-studio.exe');
-  if (!existsSync(exe)) throw new Error(`missing ${exe}`);
-
-  const child = spawn(exe, ['--multi', '--profile', 'Smoke', '--collection', 'Smoke'], { cwd: binDir, stdio: 'ignore', windowsHide: false });
-  const exited = new Promise((r) => child.once('exit', r));
-  const sampler = startNetSampler(child.pid);
-  let client = null;
+  const scratchRoot = mkdtempSync(join(tmpdir(), SCRATCH_PREFIX));
   try {
-    // 2 websocket
+    const src = resolve(args.packageDir);
+    const pkg = join(scratchRoot, 'package');
+    cpSync(src, pkg, { recursive: true });
+    const password = makePassword();
+    const { configRoot } = prepareFixture({ packageDir: pkg, fixtureDir: join(HERE, 'fixture'), password });
+    const binDir = join(pkg, 'bin', '64bit');
+    const exe = join(binDir, 'certifried-studio.exe');
+    if (!existsSync(exe)) throw new Error(`missing ${exe}`);
+    const exeSha256 = createHash('sha256').update(readFileSync(exe)).digest('hex');
+    let version = 'unknown';
+    try { version = JSON.parse(readFileSync(join(pkg, 'certifried-manifest.json'), 'utf8')).version ?? 'unknown'; } catch { /* manifest optional */ }
+
+    const child = spawn(exe, ['--multi', '--profile', 'Smoke', '--collection', 'Smoke'], { cwd: binDir, stdio: 'ignore', windowsHide: false });
+    let spawnError = null;
+    child.on('error', (e) => { spawnError = e; });
+    const exited = new Promise((r) => { child.once('exit', r); child.once('error', r); });
+    const sampler = startNetSampler(child.pid);
+    let client = null;
     try {
-      client = await connectWithRetries({ url: 'ws://127.0.0.1:4455', password }, child);
-      const v = await client.request('GetVersion');
-      add('websocket', typeof v.obsVersion === 'string' || typeof v.obsWebSocketVersion === 'string', 'GetVersion returned no version');
-    } catch (e) { add('websocket', false, e.message); }
-
-    // 3 title
-    const title = await waitForTitle(child.pid);
-    add('title', titleOk(title), `title was "${title}"`);
-
-    if (client) {
-      // 4 record, 5 stats
+      // 2 websocket
       try {
-        await client.request('StartRecord');
-        await sleep(10000);
-        const stop = await client.request('StopRecord');
-        const out = stop.outputPath;
-        let size = 0; let head = Buffer.alloc(0);
-        for (let i = 0; i < 20 && out; i++) {
-          if (existsSync(out)) { size = statSync(out).size; if (size > 0) { head = readHead(out, 16); break; } }
-          await sleep(500);
-        }
-        add('record', out && size > 100 * 1024 && isHybridMp4Header(head), `outputPath=${out ? 'set' : 'missing'} size=${size} ftyp=${isHybridMp4Header(head)}`);
-      } catch (e) { add('record', false, e.message); }
-      try {
-        const s = await client.request('GetStats');
-        add('stats', s.renderTotalFrames > 250, `renderTotalFrames=${s.renderTotalFrames}`);
-      } catch (e) { add('stats', false, e.message); }
-    } else {
-      add('record', false, 'no websocket'); add('stats', false, 'no websocket');
+        client = await connectWithRetries({ url: 'ws://127.0.0.1:4455', password }, child);
+        const v = await client.request('GetVersion');
+        add('websocket', typeof v.obsVersion === 'string' || typeof v.obsWebSocketVersion === 'string', 'GetVersion returned no version');
+      } catch (e) { add('websocket', false, spawnError ? `spawn failed: ${spawnError.code ?? 'error'}` : e.message); }
+
+      // 3 title
+      const title = await waitForTitle(child);
+      add('title', titleOk(title), `title was "${title}"`);
+
+      if (client) {
+        // 4 record, 5 stats
+        try {
+          await client.request('StartRecord');
+          await sleep(10000);
+          const stop = await client.request('StopRecord');
+          const out = stop.outputPath;
+          let size = 0; let head = Buffer.alloc(0);
+          for (let i = 0; i < 20 && out; i++) {
+            if (existsSync(out)) { size = statSync(out).size; if (size > 0) { head = readHead(out, 16); break; } }
+            await sleep(500);
+          }
+          add('record', out && size > 100 * 1024 && isHybridMp4Header(head), `outputPath=${out ? 'set' : 'missing'} size=${size} ftyp=${isHybridMp4Header(head)}`);
+        } catch (e) { add('record', false, e.message); }
+        try {
+          const s = await client.request('GetStats');
+          add('stats', s.renderTotalFrames > 250, `renderTotalFrames=${s.renderTotalFrames}`);
+        } catch (e) { add('stats', false, e.message); }
+      } else {
+        add('record', false, 'no websocket'); add('stats', false, 'no websocket');
+      }
+
+      // 9 clean-exit
+      if (client) client.close();
+      try { await ps(`(Get-Process -Id ${child.pid}).CloseMainWindow() | Out-Null`); } catch { /* process may already be gone */ }
+      const exitedClean = child.exitCode !== null || await Promise.race([exited.then(() => true), sleep(30000).then(() => false)]);
+      add('clean-exit', exitedClean && !spawnError, 'process still running 30 s after CloseMainWindow (killed)');
+    } finally {
+      sampler.stop();
+      if (child.exitCode === null && child.pid) { await killTree(child.pid); await Promise.race([exited, sleep(5000)]); }
     }
 
-    // 9 clean-exit
-    if (client) client.close();
-    let exitedClean = false;
-    try { await ps(`(Get-Process -Id ${child.pid}).CloseMainWindow() | Out-Null`); } catch { /* process may already be gone */ }
-    exitedClean = await Promise.race([exited.then(() => true), sleep(30000).then(() => false)]);
-    if (!exitedClean) { try { child.kill(); } catch { /* ignore */ } await Promise.race([exited, sleep(5000)]); }
-    add('clean-exit', exitedClean, 'process still running 30 s after CloseMainWindow (killed)');
+    // 8 no-network
+    const off = [...new Set(sampler.offenders)];
+    add('no-network', off.length === 0 && sampler.samples() >= 5, off.length ? `non-loopback: ${off.join(', ')}` : `only ${sampler.samples()} samples taken`);
+
+    // 1 portable-config
+    const logsDir = join(configRoot, 'logs');
+    const log = newestLog(logsDir);
+    add('portable-config', !!log && !existsSync(join(pkg, 'config', 'obs-studio')), log ? 'config/obs-studio was created' : `no log in ${logsDir}`);
+
+    // 6 bridge-loaded, 7 modules
+    const allow = parseAllowList(readFileSync(join(HERE, 'fixture', 'allowed-module-failures.txt'), 'utf8'));
+    const res = log ? checkLog(readFileSync(log, 'utf8'), allow) : { bridgeLoaded: false, moduleFailures: ['no log'] };
+    add('bridge-loaded', res.bridgeLoaded, 'no "[certifried-bridge] loaded " line in the log');
+    add('modules', res.moduleFailures.length === 0, res.moduleFailures.slice(0, 5).join(' | '));
+    return { checks, version, exeSha256 };
   } finally {
-    sampler.stop();
-    if (child.exitCode === null) { try { child.kill(); } catch { /* ignore */ } }
+    removeScratch(scratchRoot);
   }
-
-  // 8 no-network
-  const off = [...new Set(sampler.offenders)];
-  add('no-network', off.length === 0 && sampler.samples() >= 5, off.length ? `non-loopback: ${off.join(', ')}` : `only ${sampler.samples()} samples taken`);
-
-  // 1 portable-config
-  const logsDir = join(configRoot, 'logs');
-  const log = newestLog(logsDir);
-  add('portable-config', !!log && !existsSync(join(pkg, 'config', 'obs-studio')), log ? 'config/obs-studio was created' : `no log in ${logsDir}`);
-
-  // 6 bridge-loaded, 7 modules
-  const allow = parseAllowList(readFileSync(join(HERE, 'fixture', 'allowed-module-failures.txt'), 'utf8'));
-  const res = log ? checkLog(readFileSync(log, 'utf8'), allow) : { bridgeLoaded: false, moduleFailures: ['no log'] };
-  add('bridge-loaded', res.bridgeLoaded, 'no "[certifried-bridge] loaded " line in the log');
-  add('modules', res.moduleFailures.length === 0, res.moduleFailures.slice(0, 5).join(' | '));
-
-  if (scratchRoot) rmSync(scratchRoot, { recursive: true, force: true });
-  return checks;
 }
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const checks = await run(args);
+  const { checks, version, exeSha256 } = await run(args);
   const rep = formatReport(checks);
   for (const l of rep.lines) console.log(l);
   for (const d of rep.details) console.log(`  ${d}`);
-  if (args.attachTo) {
+  if (args.attachTo && !rep.ok) {
+    console.log('not attaching: RESULT is FAIL');
+  } else if (args.attachTo) {
     const dir = mkdtempSync(join(tmpdir(), 'cf-smoke-out-')).replaceAll('\\', '/');
     const cmd = attachCommand(args.attachTo, dir);
-    writeFileSync(cmd.file, rep.lines.join('\n') + '\n');
+    writeFileSync(cmd.file, smokeFileText(rep.lines, { version, exeSha256 }));
     await new Promise((res) => execFile('gh', cmd.args, { windowsHide: true }, (err) => {
       console.log(err ? `attach failed: ${err.code ?? 'error'}` : `attached ${cmd.file.split('/').pop()} to ${args.attachTo}`);
       res();
