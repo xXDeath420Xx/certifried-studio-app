@@ -135,7 +135,8 @@ test('package.mjs: GPU check failure leaves no out and no temp dir', () => {
     for (const f of JSON.parse(readFileSync(new URL('./official-required.json', import.meta.url), 'utf8'))) touch(off, f);
     touch(off, 'bin/64bit/obs64.exe');
     touch(off, 'bin/64bit/libobs-d3d11.dll', 'no marker here');
-    for (const f of ['bin/64bit/certifried-studio.exe', 'bin/64bit/certifried-studio.pdb', 'data/obs-studio/a.txt', 'core/rtmp-services/a.txt', 'core/certifried-bridge/a.txt']) touch(b, f);
+    // One file per real ours.json "add" pattern, so the plan passes and the GPU check is what fails.
+    for (const p of JSON.parse(readFileSync(new URL('./ours.json', import.meta.url), 'utf8')).add) touch(b, p.replace('**', 'a.txt'));
     const r = spawnSync(process.execPath, [script, '--official-dir', off, '--build', b, '--out', out], { encoding: 'utf8' });
     assert.equal(r.status, 2);
     assert.match(r.stderr, /GPU priority/);

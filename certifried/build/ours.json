@@ -4,7 +4,9 @@
     "bin/64bit/certifried-studio.pdb",
     "data/obs-studio/**",
     "core/rtmp-services/**",
-    "core/certifried-bridge/**"
+    "obs-plugins/64bit/certifried-bridge.dll",
+    "obs-plugins/64bit/certifried-bridge.pdb",
+    "bin/64bit/tls/qschannelbackend.dll"
   ],
   "remove": [
     "bin/64bit/obs64.exe",
