@@ -85,7 +85,8 @@ jobs:
             -DENABLE_SERVICE_UPDATES=OFF `
             "-DCF_UPDATE_REPO=${{ github.repository }}" `
             "-DOBS_VERSION_OVERRIDE=${{ steps.version.outputs.version }}" `
-            "-DOAUTH_BASE_URL=http://127.0.0.1/oauth-disabled/"
+            "-DOAUTH_BASE_URL=http://127.0.0.1/oauth-disabled/" `
+            "-DCOMPAT_URL="
           if ($LASTEXITCODE -ne 0) { throw "configure failed: $LASTEXITCODE" }
 
       - name: Save .deps cache
