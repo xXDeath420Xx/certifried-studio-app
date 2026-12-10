@@ -156,6 +156,14 @@ async function run(args) {
           const s = await client.request('GetStats');
           add('stats', s.renderTotalFrames > 250, `renderTotalFrames=${s.renderTotalFrames}`);
         } catch (e) { add('stats', false, e.message); }
+        // StopRecord can answer before the recording output has finished stopping. Closing the window then
+        // shows the "Active Outputs" confirmation and the app never exits, so wait for the output to stop
+        // and give the UI a moment to see the stop signal.
+        for (let i = 0; i < 20; i++) {
+          try { if (!(await client.request('GetRecordStatus')).outputActive) break; } catch { break; }
+          await sleep(500);
+        }
+        await sleep(2000);
       } else {
         add('record', false, 'no websocket'); add('stats', false, 'no websocket');
       }
