@@ -12,6 +12,7 @@
     { "id": "R09", "file": "frontend/widgets/OBSBasic.cpp", "find": "name << \"OBS \";", "replace": "name << \"CertiFried Studio \";", "count": 1, "why": "Window title" },
     { "id": "R10", "file": "frontend/widgets/OBSBasic.cpp", "find": "name << \"Studio \";", "replace": "name << \"(Studio Mode) \";", "count": 1, "why": "Window title in Studio Mode" },
     { "id": "R11", "file": "frontend/widgets/OBSBasic_SysTray.cpp", "find": "trayIcon->setToolTip(\"OBS Studio\");", "replace": "trayIcon->setToolTip(\"CertiFried Studio\");", "count": 1, "why": "Tray tooltip" },
+    { "id": "R12", "file": "frontend/widgets/OBSBasic_SysTray.cpp", "find": "showMessage(\"OBS Studio\",", "replace": "showMessage(\"CertiFried Studio\",", "count": 1, "why": "Tray notification balloon title" },
 
     { "id": "C01", "file": "frontend/OBSApp.cpp", "find": "\"obs-studio/", "replace": "\"certifried-studio-app/", "count": 18, "why": "Own config folder (all 18 are config paths)" },
     { "id": "C02", "file": "frontend/OBSApp.cpp", "find": "\"/obs-studio/", "replace": "\"/certifried-studio-app/", "count": 3, "why": "Own config folder: user.ini and global.ini paths" },
@@ -28,6 +29,7 @@
     { "id": "C13", "file": "frontend/widgets/OBSBasic_SceneCollections.cpp", "find": "\"/obs-studio/", "replace": "\"/certifried-studio-app/", "count": 1, "why": "Own config folder: scene collections" },
     { "id": "C14", "file": "frontend/utility/AutoUpdateThread.cpp", "find": "\"obs-studio\\\\", "replace": "\"certifried-studio-app\\\\", "count": 4, "why": "Own config folder: updater cache (code is unreachable with the updater disabled; renamed so nothing can write to obs-studio)" },
     { "id": "C15", "file": "frontend/utility/WhatsNewInfoThread.cpp", "find": "\"obs-studio/", "replace": "\"certifried-studio-app/", "count": 1, "why": "Own config folder: What's New cache (compiled on Windows, unreachable with ENABLE_WHATSNEW=OFF)" },
+    { "id": "C16", "file": "frontend/importer/OBSImporter.cpp", "find": "\"obs-studio/basic/scenes/\"", "replace": "\"certifried-studio-app/basic/scenes/\"", "count": 1, "why": "Importer write destination; stock OBS collections remain importable via the importer file picker" },
 
     { "id": "H01", "file": "frontend/dialogs/OBSAbout.cpp", "find": "if (main->patronJson.empty() && !main->patronJsonThread) {", "replace": "if (main->patronJson.empty() && !main->patronJsonThread && false) {", "count": 1, "why": "No patron list fetch from obsproject.com" },
     { "id": "H02", "file": "frontend/OBSApp.cpp", "find": "handleUncleanShutdown(hasNewCrashLog)", "replace": "handleUncleanShutdown(hasNewCrashLog && false)", "count": 1, "why": "enableCrashUpload is false at its call site: no upload checkbox after a crash" },

@@ -12,6 +12,8 @@ Every other upstream change (rebranding, renames, asset swaps) is applied at bui
 
 Applied by `node certifried/build/rebrand.mjs --apply` before the build. `--check` reports each rule as `pending` (upstream text found the expected number of times), `applied`, or `mismatch`. A mismatch exits with code 2 and writes nothing. Counts are exact for tag 33.0.3.
 
+Count-based rules (e.g. C01) cannot tell a config literal from another literal; any upstream bump touching OBSApp.cpp needs a manual diff review of the affected lines.
+
 | id | file | change | why |
 |----|------|--------|-----|
 | R01 | cmake/common/bootstrap.cmake | `OBS_PRODUCT_NAME` → "CertiFried Studio" | product name in version resources |
@@ -25,6 +27,7 @@ Applied by `node certifried/build/rebrand.mjs --apply` before the build. `--chec
 | R09 | frontend/widgets/OBSBasic.cpp | title `"OBS "` → `"CertiFried Studio "` | window title |
 | R10 | frontend/widgets/OBSBasic.cpp | title `"Studio "` → `"(Studio Mode) "` | window title in Studio Mode, now that "Studio" is part of the name |
 | R11 | frontend/widgets/OBSBasic_SysTray.cpp | tray tooltip → "CertiFried Studio" | tray tooltip is hard-coded, not a locale key |
+| R12 | frontend/widgets/OBSBasic_SysTray.cpp | tray balloon `showMessage("OBS Studio",` → `showMessage("CertiFried Studio",` | title of tray notifications (e.g. when minimised to tray) |
 | C01 | frontend/OBSApp.cpp | 18× `"obs-studio/` → `"certifried-studio-app/` | own config folder: user dirs, global.ini, branches.json, profiles, scenes, plugin_manager, plugin_config, log upload subdir |
 | C02 | frontend/OBSApp.cpp | 3× `"/obs-studio/` → `"/certifried-studio-app/` | own config folder: user.ini and the global.ini → user.ini migration |
 | C03 | frontend/OBSApp_Themes.cpp | 2× `"obs-studio/` → `"certifried-studio-app/` | own config folder: user themes and debug QSS output |
@@ -40,6 +43,7 @@ Applied by `node certifried/build/rebrand.mjs --apply` before the build. `--chec
 | C13 | frontend/widgets/OBSBasic_SceneCollections.cpp | `"/obs-studio/` → `"/certifried-studio-app/` | own config folder: scene collections |
 | C14 | frontend/utility/AutoUpdateThread.cpp | 4× `"obs-studio\\` → `"certifried-studio-app\\` | updater cache paths; unreachable with R08, renamed so nothing can write to obs-studio |
 | C15 | frontend/utility/WhatsNewInfoThread.cpp | 1× `"obs-studio/` → `"certifried-studio-app/` | What's New cache; compiled on Windows but unreachable with ENABLE_WHATSNEW=OFF |
+| C16 | frontend/importer/OBSImporter.cpp | `"obs-studio/basic/scenes/"` → `"certifried-studio-app/basic/scenes/"` | importer write destination; stock OBS collections remain importable via the importer's file picker |
 | H01 | frontend/dialogs/OBSAbout.cpp | patron fetch condition gets `&& false` | no patron list fetch from obsproject.com/patreon/about-box.json. The else branch calls ShowAbout(), which returns at once on an empty patronJson |
 | H02 | frontend/OBSApp.cpp | `handleUncleanShutdown(hasNewCrashLog)` → `(hasNewCrashLog && false)` | enableCrashUpload is false at its only call site, so the crash dialog has no "send report" checkbox and sendCrashReport stays false. The variable stays used, so there is no unused-variable warning |
 | H03 | frontend/utility/CrashHandler.cpp | `crashUploadURL` → `""` | even the Help-menu path cannot upload. curl fails at once on an empty URL (no connection), and the existing failure path reports "upload failed" |
@@ -70,7 +74,6 @@ Applied by `node certifried/build/rebrand.mjs --apply` before the build. `--chec
 | file | literal | why |
 |------|---------|-----|
 | frontend/plugin-manager/PluginModuleLoader_Windows.cpp | `"obs-studio/plugins/%module%"` | shared third-party plugin folder `C:\ProgramData\obs-studio\plugins` (spec 10.4) |
-| frontend/importer/OBSImporter.cpp | `"obs-studio/basic/scenes/"` | the importer reads stock OBS scene collections |
 | frontend/utility/GoLiveAPI_PostData.cpp | `client.name = "obs-studio"` | client identifier sent to the streaming service, not a path |
 | frontend/utility/models/multitrack-video.hpp | `string name = "obs-studio"` | client identifier, not a path |
 | frontend/updater/updater.cpp, frontend/updater/init-hook-files.c | `L"\\obs-studio"`, `L"obs-studio"`, `L"obs-studio-hook\\"` | unused: OBS's updater.exe is only started by the frontend's update check, which R08 disables. The hook path is the shared ProgramData game-capture hook folder that win-capture also uses |

@@ -163,6 +163,17 @@ test('CLI exits 2 on mismatch and prints id file expected found', () => {
   assert.equal(read(root, 'a.txt'), 'OBS OBS OBS\n');
 });
 
+test('CLI exits 2 with a one-line message on a malformed or missing rules file', () => {
+  const root = fixture({ 'a.txt': 'OBS\n', 'rules.json': '[{ "id": "x", ' });
+  const bad = spawnSync(process.execPath, [CLI, '--check', '--root', root, '--rules', join(root, 'rules.json')], { encoding: 'utf8' });
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /^rebrand: /);
+  assert.equal(bad.stderr.trim().split('\n').length, 1);
+  const missing = spawnSync(process.execPath, [CLI, '--apply', '--root', root, '--rules', join(root, 'nope.json')], { encoding: 'utf8' });
+  assert.equal(missing.status, 2);
+  assert.equal(read(root, 'a.txt'), 'OBS\n');
+});
+
 test('CLI exits 0 on --check, --apply and --check again', () => {
   const root = fixture({
     'a.txt': 'OBS\n',

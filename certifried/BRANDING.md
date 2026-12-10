@@ -12,7 +12,7 @@
 | Description | Free streaming and recording app |
 | Copyright | (C) Lain Bailey and OBS contributors; (C) CertiFried contributors |
 | Window title | `CertiFried Studio <version> - Profile: … - Scenes: …` (Studio Mode adds `(Studio Mode)` after the name) |
-| Tray tooltip | CertiFried Studio |
+| Tray tooltip and notification title | CertiFried Studio |
 | About box | Name "CertiFried Studio"; text "CertiFried Studio is a free streaming and recording app. Built on open-source software. See the licence link below." |
 | Icons | `certifried/branding/app.ico` (copied unchanged from Electron Studio's `desktop/studio/build/icon.ico`, 16–256 px) and 256x256 PNGs rendered from its 256 px frame: `app-256.png`, `tray-active-256.png` (red dot, as upstream), `tray-paused-256.png` (yellow pause bars, as upstream) |
 
