@@ -10,7 +10,7 @@
 // certifried-studio.exe may still list "OBS Virtual Camera" as an input. Deliberately not checked here.
 import { spawn, execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, openSync, readSync, closeSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, openSync, readSync, closeSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,6 +66,17 @@ function startNetSampler(pid) {
   };
   const timer = setInterval(tick, 1000);
   return { stop: () => clearInterval(timer), offenders, samples: () => samples };
+}
+
+// CI diagnostics (CF_SMOKE_LOG_DIR): a screenshot of the desktop, e.g. when the app does not exit. Never affects the result.
+async function screenshotForCi(name) {
+  const dir = process.env.CF_SMOKE_LOG_DIR;
+  if (!dir) return;
+  const file = join(resolve(dir), name).replaceAll("'", "''");
+  try {
+    mkdirSync(resolve(dir), { recursive: true });
+    await ps(`Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; $bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height; $g=[System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Left,$b.Top,0,0,$bmp.Size); $bmp.Save('${file}',[System.Drawing.Imaging.ImageFormat]::Png)`);
+  } catch (e) { console.error(`smoke: screenshot failed: ${e.message}`); }
 }
 
 function killTree(pid) {
@@ -156,7 +167,10 @@ async function run(args) {
       add('clean-exit', exitedClean && !spawnError, 'process still running 30 s after CloseMainWindow (killed)');
     } finally {
       sampler.stop();
-      if (child.exitCode === null && child.pid) { await killTree(child.pid); await Promise.race([exited, sleep(5000)]); }
+      if (child.exitCode === null && child.pid) {
+        await screenshotForCi('still-running-before-kill.png');
+        await killTree(child.pid); await Promise.race([exited, sleep(5000)]);
+      }
     }
 
     // 8 no-network
