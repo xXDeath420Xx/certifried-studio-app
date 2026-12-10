@@ -58,7 +58,7 @@ Applied by `node certifried/build/rebrand.mjs --apply` before the build. `--chec
 | A01 | frontend/forms/OBSAbout.ui | name label "OBS Studio" → "CertiFried Studio" | About box |
 | L01 | frontend/data/locale/en-US.ini | AlreadyRunning.Title → "Already running" | the single-instance mutex `OBSStudioCore` is kept (shared with stock OBS on purpose, see below), so the title must not claim which app is running |
 | L02 | frontend/data/locale/en-US.ini | AlreadyRunning.Text → "CertiFried Studio or OBS Studio is already running. Running both at once can break game capture and the virtual camera. …" | factual message for the shared mutex |
-| L03 | frontend/data/locale/en-US.ini | About.Info → "CertiFried Studio is a free streaming and recording app. Built on open-source software. See Help → Licences." | About box; trademark fallback wording (BRANDING.md) |
+| L03 | frontend/data/locale/en-US.ini | About.Info → "CertiFried Studio is a free streaming and recording app. Built on open-source software. See the licence link below." | About box; trademark fallback wording (BRANDING.md) |
 | L04 | frontend/data/locale/en-US.ini | About.Contribute "Support the OBS Project" → "Support open-source software" | About box heading; the upstream Donate and Get Involved links stay (they only open a browser) |
 | I01 | frontend/cmake/windows/obs-studio.ico | replaced by certifried/branding/app.ico | exe icon |
 | I02 | frontend/forms/images/obs.png | replaced by certifried/branding/app-256.png (256x256 PNG) | main window, About box, idle tray icon, stats and projector windows |

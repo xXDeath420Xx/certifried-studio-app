@@ -13,7 +13,7 @@
 | Copyright | (C) Lain Bailey and OBS contributors; (C) CertiFried contributors |
 | Window title | `CertiFried Studio <version> - Profile: … - Scenes: …` (Studio Mode adds `(Studio Mode)` after the name) |
 | Tray tooltip | CertiFried Studio |
-| About box | Name "CertiFried Studio"; text "CertiFried Studio is a free streaming and recording app. Built on open-source software. See Help → Licences." |
+| About box | Name "CertiFried Studio"; text "CertiFried Studio is a free streaming and recording app. Built on open-source software. See the licence link below." |
 | Icons | `certifried/branding/app.ico` (copied unchanged from Electron Studio's `desktop/studio/build/icon.ico`, 16–256 px) and 256x256 PNGs rendered from its 256 px frame: `app-256.png`, `tray-active-256.png` (red dot, as upstream), `tray-paused-256.png` (yellow pause bars, as upstream) |
 
 All of these are applied at build time by `certifried/build/rebrand.mjs`. See `PATCHES.md` for the rule list.
@@ -40,7 +40,7 @@ What I found:
 - The policy has **no** wording about "based on" or "built on" OBS Studio, and no attribution wording for forks. The only fork rule is about using `obs-` in repository names, which this repository does not do.
 - For background only, not policy: in February 2025 the OBS Project demanded that Fedora remove the OBS name and logo from its unofficial Flatpak build (reported by gamingonlinux.com, itsfoss.com and heise.de).
 
-**Decision:** "Built on OBS Studio" is not clearly allowed, so the About box says "Built on open-source software. See Help → Licences." as the plan requires.
+**Decision:** "Built on OBS Studio" is not clearly allowed, so the About box says "Built on open-source software. See the licence link below." This is the plan's fallback wording, changed by a controller ruling on 2026-12-10 to point at the License link that the About box actually has (OBS has no Help → Licences menu item).
 
 The product name, executable, icons, window title, tray tooltip and version info carry no OBS name or logo. The following still mention OBS, and none of them is branding:
 
