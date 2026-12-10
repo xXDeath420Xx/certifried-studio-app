@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, existsSync, readdirSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { planOverlay, hasGpuPriority, sha256File, globToRegExp } from './package-lib.mjs';
+import { planOverlay, hasGpuPriority, sha256File, globToRegExp, checkOutDir } from './package-lib.mjs';
 
 const ours = {
   add: ['bin/64bit/certifried-studio.exe', 'data/obs-studio/**', 'core/rtmp-services/**', 'core/certifried-bridge/**'],
@@ -83,5 +83,63 @@ test('package.mjs refuses a wrong sha256 and extracts nothing', () => {
     assert.match(r.stderr, /[0-9a-f]{64}/);
     assert.equal(existsSync(out), false);
     assert.deepEqual(readdirSync(d), ['fake.zip']);
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
+
+test('planOverlay: remove pattern hitting a required file is an error', () => {
+  const p = planOverlay(official, built, { ...ours, remove: ['bin/64bit/*.dll'] }, required);
+  assert.ok(p.errors.some((e) => /"remove"/.test(e) && /libobs-d3d11\.dll/.test(e)));
+});
+
+test('checkOutDir: empty, root, ancestors, unmarked non-empty', () => {
+  assert.match(checkOutDir('', {}, {}), /empty/);
+  assert.match(checkOutDir(process.platform === 'win32' ? 'C:\\' : '/', {}, {}), /root/);
+  const d = mkdtempSync(join(tmpdir(), 'cf-chk-'));
+  try {
+    assert.match(checkOutDir(d, { cwd: join(d, 'x') }, {}), /contains cwd/);
+    assert.match(checkOutDir(d, { b: d }, {}), /contains b/);
+    assert.match(checkOutDir(join(d, 'o'), {}, { exists: true, nonEmpty: true, hasMarker: false }), /marker/);
+    assert.equal(checkOutDir(join(d, 'o'), { cwd: d }, { exists: true, nonEmpty: true, hasMarker: true }), null);
+    assert.equal(checkOutDir(join(d, 'o'), {}, { exists: false }), null);
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
+
+const script = fileURLToPath(new URL('./package.mjs', import.meta.url));
+const touch = (root, rel, data = 'x') => { mkdirSync(join(root, rel, '..'), { recursive: true }); writeFileSync(join(root, rel), data); };
+
+test('package.mjs --out . refuses and deletes nothing', () => {
+  const d = mkdtempSync(join(tmpdir(), 'cf-dot-'));
+  try {
+    touch(d, 'keep.txt');
+    const r = spawnSync(process.execPath, [script, '--official-dir', join(d, 'off'), '--build', join(d, 'b'), '--out', '.'], { cwd: d, encoding: 'utf8' });
+    assert.equal(r.status, 2);
+    assert.deepEqual(readdirSync(d), ['keep.txt']);
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
+
+test('package.mjs refuses a non-empty --out without marker', () => {
+  const d = mkdtempSync(join(tmpdir(), 'cf-nm-'));
+  try {
+    touch(d, 'target/precious.txt', 'keep me');
+    const r = spawnSync(process.execPath, [script, '--official-dir', join(d, 'off'), '--build', join(d, 'b'), '--out', join(d, 'target')], { encoding: 'utf8' });
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /marker/);
+    assert.equal(readFileSync(join(d, 'target/precious.txt'), 'utf8'), 'keep me');
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
+
+test('package.mjs: GPU check failure leaves no out and no temp dir', () => {
+  const d = mkdtempSync(join(tmpdir(), 'cf-gpu-'));
+  try {
+    const off = join(d, 'off'), b = join(d, 'b'), out = join(d, 'out');
+    for (const f of JSON.parse(readFileSync(new URL('./official-required.json', import.meta.url), 'utf8'))) touch(off, f);
+    touch(off, 'bin/64bit/obs64.exe');
+    touch(off, 'bin/64bit/libobs-d3d11.dll', 'no marker here');
+    for (const f of ['bin/64bit/certifried-studio.exe', 'bin/64bit/certifried-studio.pdb', 'data/obs-studio/a.txt', 'core/rtmp-services/a.txt', 'core/certifried-bridge/a.txt']) touch(b, f);
+    const r = spawnSync(process.execPath, [script, '--official-dir', off, '--build', b, '--out', out], { encoding: 'utf8' });
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /GPU priority/);
+    assert.equal(existsSync(out), false);
+    assert.deepEqual(readdirSync(d).sort(), ['b', 'off']);
   } finally { rmSync(d, { recursive: true, force: true }); }
 });

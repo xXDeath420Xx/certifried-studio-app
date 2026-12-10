@@ -12,7 +12,8 @@ export function computeVersion({ upstreamTag, commitsSince }) {
 
 const git = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 
-export function gitVersionInfo(cwd = process.cwd()) {
+export function gitVersionInfo(cwd) {
+  if (!cwd) throw new Error('gitVersionInfo needs the repo directory');
   const upstreamTag = git(['describe', '--tags', '--abbrev=0', '--match', '[0-9]*.[0-9]*.[0-9]*'], cwd);
   const commitsSince = Number(git(['rev-list', '--count', `${upstreamTag}..HEAD`], cwd));
   return { upstreamTag, commitsSince };
@@ -20,7 +21,7 @@ export function gitVersionInfo(cwd = process.cwd()) {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
-    console.log(computeVersion(gitVersionInfo()));
+    console.log(computeVersion(gitVersionInfo(process.cwd())));
   } catch (e) {
     console.error(`version: ${e.message}`);
     process.exit(2);
