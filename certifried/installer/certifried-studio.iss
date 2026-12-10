@@ -1,0 +1,784 @@
+; CertiFried Studio: per-user installer (Inno Setup 6.3 or newer, including 7.x).
+;
+; Build from the repo root:
+;   iscc /DAppVersion=33.0.3-cf.14 /DPackageDir=out\package certifried\installer\certifried-studio.iss
+; Output: out\installer\CertiFried-Studio-<AppVersion>-Setup.exe (unsigned).
+; Relative paths in this script (PackageDir, OutputDir, LicenseFile, ...) are relative to the repo root.
+;
+; What it does, beyond copying the app:
+;   - before installing, backs up %APPDATA%\certifried-studio-app to its backups\ folder (newest 5 kept);
+;   - optionally copies stock OBS settings (basic\, global.ini, user.ini, plugin_config\); OBS is only read;
+;   - keeps a copy of itself in updates\installed\<v>.exe (newest 3) and records its SHA-256 in
+;     updates\installed\installed.json for the certifried-bridge updater's rollback check (R23);
+;   - optionally registers the virtual camera with the packaged official .bat files (needs admin);
+;   - warns, never blocks, when the Microsoft Visual C++ x64 runtime is missing or older than 14.44 (R24).
+; It never writes to %APPDATA%\obs-studio, %APPDATA%\CertiFried Studio or
+; %LOCALAPPDATA%\Programs\CertiFried Studio (Electron Studio), and neither does the uninstaller.
+
+#ifndef AppVersion
+  #error Define the version: iscc /DAppVersion=<v> /DPackageDir=<dir> certifried\installer\certifried-studio.iss
+#endif
+#ifndef PackageDir
+  #error Define the package folder: iscc /DAppVersion=<v> /DPackageDir=<dir> certifried\installer\certifried-studio.iss
+#endif
+#if Copy(AppVersion, 1, 1) == "v"
+  #error AppVersion must not start with "v" (expected like 33.0.3-cf.14)
+#endif
+#if Pos("-cf.", AppVersion) == 0
+  #error AppVersion must look like 33.0.3-cf.14
+#endif
+
+#define RepoRoot AddBackslash(SourcePath) + "..\.."
+#define CopyObsTask "Copy my OBS Studio settings (scenes, profiles, plugin settings). OBS Studio itself is not changed."
+#define VirtualCamTask "Register the virtual camera (asks for administrator)"
+
+[Setup]
+AppId={{8F3C2A51-6B7D-4E2F-9A10-3C5D7E9B1F42}
+AppName=CertiFried Studio
+AppVersion={#AppVersion}
+AppVerName=CertiFried Studio {#AppVersion}
+AppPublisher=CertiFried
+AppPublisherURL=https://github.com/xXDeath420Xx/certifried-studio-app
+AppSupportURL=https://github.com/xXDeath420Xx/certifried-studio-app
+AppUpdatesURL=https://github.com/xXDeath420Xx/certifried-studio-app/releases
+VersionInfoVersion={#StringChange(AppVersion, "-cf.", ".")}
+VersionInfoCompany=CertiFried
+VersionInfoDescription=CertiFried Studio Setup
+VersionInfoProductName=CertiFried Studio
+VersionInfoProductTextVersion={#AppVersion}
+SourceDir={#RepoRoot}
+OutputDir=out\installer
+OutputBaseFilename=CertiFried-Studio-{#AppVersion}-Setup
+SetupIconFile=certifried\branding\app.ico
+LicenseFile=COPYING
+PrivilegesRequired=lowest
+DefaultDirName={localappdata}\Programs\CertiFried Studio App
+DefaultGroupName=CertiFried Studio (new)
+DisableProgramGroupPage=yes
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
+; The updater runs this installer silently after the app exits.
+CloseApplications=yes
+RestartApplications=no
+; Never reuse the previous run's tasks: a silent update must not copy OBS settings again.
+UsePreviousTasks=no
+UninstallDisplayName=CertiFried Studio (new) {#AppVersion}
+UninstallDisplayIcon={app}\bin\64bit\certifried-studio.exe
+WizardStyle=modern
+Compression=lzma2/max
+SolidCompression=yes
+SetupLogging=yes
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+; copyobs is listed twice with the same name; Setup shows the one whose Check is true, so the
+; default is checked only on a first install (no settings folder yet) when stock OBS settings exist.
+Name: "copyobs"; Description: "{#CopyObsTask}"; Check: CopyObsCheckedByDefault
+Name: "copyobs"; Description: "{#CopyObsTask}"; Flags: unchecked; Check: CopyObsUncheckedByDefault
+; Disabled with a note on the tasks page when a virtual camera is already registered (see CurPageChanged).
+Name: "virtualcam"; Description: "{#VirtualCamTask}"; Flags: unchecked
+
+[Files]
+; Extracted by [Code] for the licence page; listed first because of solid compression.
+Source: "certifried\README.md"; Flags: dontcopy
+Source: "COPYING"; Flags: dontcopy
+; The app. Debug symbols and the package bookkeeping files are not needed at runtime.
+; portable_mode.txt is excluded so an installed copy never runs in portable mode.
+Source: "{#PackageDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,\certifried-manifest.json,\.certifried-package-out,\portable_mode.txt"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{group}\CertiFried Studio"; Filename: "{app}\bin\64bit\certifried-studio.exe"; WorkingDir: "{app}\bin\64bit"
+Name: "{group}\Uninstall CertiFried Studio"; Filename: "{uninstallexe}"
+
+[Run]
+Filename: "{app}\bin\64bit\certifried-studio.exe"; WorkingDir: "{app}\bin\64bit"; Description: "{cm:LaunchProgram,CertiFried Studio}"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+; Files the app may create next to itself at runtime (for example Python __pycache__ folders).
+; Safe because PrepareToInstall only allows an empty folder or an existing CertiFried Studio App folder.
+Type: filesandordirs; Name: "{app}\bin"
+Type: filesandordirs; Name: "{app}\core"
+Type: filesandordirs; Name: "{app}\data"
+Type: filesandordirs; Name: "{app}\obs-plugins"
+Type: dirifempty; Name: "{app}"
+
+[Code]
+const
+  ConfigFolderName = 'certifried-studio-app';
+  { Top-level settings folders that are never backed up, plus the updater's download folder
+    (a whole installer). Lowercase, relative to the settings folder, between bars. }
+  BackupExcludes = '|backups|updates|logs|crashes|profiler_data|plugin_config\certifried-bridge\pending|';
+  KeepBackups = 5;
+  KeepInstallers = 3;
+  { CLSID_OBS_VirtualVideo: VIRTUALCAM_GUID in CMakePresets.json, compiled in through
+    plugins/win-dshow/virtualcam-module/virtualcam-guid.h.in, and the key the packaged
+    official virtualcam-install.bat checks. }
+  VirtualCamClsidKey = 'SOFTWARE\Classes\CLSID\{A3FCE0F5-3493-419F-958A-ABA1250EC20B}';
+  OurRegKey = 'Software\CertiFried\CertiFried Studio App';
+  VirtualCamMarker = 'VirtualCamRegisteredByInstaller';
+  VcRuntimeKey = 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64';
+  VcMinMajor = 14;
+  VcMinMinor = 44;
+  VcRedistUrl = 'https://aka.ms/vs/17/release/vc_redist.x64.exe';
+
+var
+  { Decided once in InitializeSetup, before anything is written, so task defaults stay stable. }
+  SettingsExistedAtStart: Boolean;
+  ObsSettingsFound: Boolean;
+  VirtualCamRegisteredAtStart: Boolean;
+  { Uninstall only. }
+  RemoveSettingsOnUninstall: Boolean;
+
+{ ---------------------------------------------------------------- paths }
+
+{ %APPDATA%; raises if it is empty or looks wrong, so nothing is ever written or deleted at a bad path. }
+function UserAppData: String;
+begin
+  Result := RemoveBackslash(ExpandConstant('{userappdata}'));
+  if Length(Result) < 4 then
+    RaiseException('The user application data folder is not set.');
+end;
+
+function SettingsDir: String;
+begin
+  Result := UserAppData + '\' + ConfigFolderName;
+end;
+
+function ObsSettingsDir: String;
+begin
+  Result := UserAppData + '\obs-studio';
+end;
+
+function InstalledDir: String;
+begin
+  Result := SettingsDir + '\updates\installed';
+end;
+
+{ True when Path equals Dir or is inside it. Case-insensitive. }
+function PathIsOrIsInside(const Path, Dir: String): Boolean;
+var
+  P, D: String;
+begin
+  P := AddBackslash(Path);
+  D := AddBackslash(Dir);
+  Result := CompareText(Copy(P, 1, Length(D)), D) = 0;
+end;
+
+{ ---------------------------------------------------------------- small helpers }
+
+function YesNo(const B: Boolean): String;
+begin
+  if B then
+    Result := 'yes'
+  else
+    Result := 'no';
+end;
+
+function IsDirEmptyOrMissing(const Dir: String): Boolean;
+var
+  FindRec: TFindRec;
+begin
+  Result := True;
+  if not DirExists(Dir) then
+    Exit;
+  if FindFirst(AddBackslash(Dir) + '*', FindRec) then begin
+    try
+      repeat
+        if (FindRec.Name <> '.') and (FindRec.Name <> '..') then begin
+          Result := False;
+          Exit;
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+function IsLowerHex64(const S: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := Length(S) = 64;
+  if not Result then
+    Exit;
+  for I := 1 to 64 do
+    if not (((S[I] >= '0') and (S[I] <= '9')) or ((S[I] >= 'a') and (S[I] <= 'f'))) then begin
+      Result := False;
+      Exit;
+    end;
+end;
+
+{ Removes a run of 1 to 9 leading digits from S into N. }
+function TakeNumber(var S: String; var N: Integer): Boolean;
+var
+  I: Integer;
+begin
+  I := 1;
+  while (I <= Length(S)) and (S[I] >= '0') and (S[I] <= '9') do
+    I := I + 1;
+  Result := (I > 1) and (I <= 10);
+  if Result then begin
+    N := StrToInt(Copy(S, 1, I - 1));
+    S := Copy(S, I, Length(S));
+  end;
+end;
+
+{ Removes Lit from the start of S. }
+function TakeText(var S: String; const Lit: String): Boolean;
+begin
+  Result := Copy(S, 1, Length(Lit)) = Lit;
+  if Result then
+    S := Copy(S, Length(Lit) + 1, Length(S));
+end;
+
+function ZeroPad(N: Integer): String;
+begin
+  Result := IntToStr(N);
+  while Length(Result) < 10 do
+    Result := '0' + Result;
+end;
+
+{ For <major>.<minor>.<patch>-cf.<n> (the only form the updater accepts, without "v"), sets Key to
+  a string that sorts in version order and returns True. Anything else returns False. }
+function VersionSortKey(const Version: String; var Key: String): Boolean;
+var
+  S: String;
+  A, B, C, D: Integer;
+begin
+  S := Version;
+  A := 0; B := 0; C := 0; D := 0;
+  Result := TakeNumber(S, A) and TakeText(S, '.') and TakeNumber(S, B) and TakeText(S, '.')
+    and TakeNumber(S, C) and TakeText(S, '-cf.') and TakeNumber(S, D) and (S = '');
+  if Result then
+    Key := ZeroPad(A) + '.' + ZeroPad(B) + '.' + ZeroPad(C) + '.' + ZeroPad(D);
+end;
+
+{ ---------------------------------------------------------------- recursive copy (read-only on the source) }
+
+{ Copies SrcDir into DstDir. Rel is SrcDir relative to the copy root ('' at the root); entries whose
+  lowercase relative path is listed in Excludes ('|a|b\c|') are skipped. Links and junctions are skipped.
+  Returns False if anything failed; keeps going after a failure. }
+function CopyTree(const SrcDir, DstDir, Rel, Excludes: String): Boolean;
+var
+  FindRec: TFindRec;
+  ChildRel, SrcPath, DstPath: String;
+begin
+  Result := True;
+  if not ForceDirectories(DstDir) then begin
+    Log('Could not create folder ' + DstDir);
+    Result := False;
+    Exit;
+  end;
+  if FindFirst(AddBackslash(SrcDir) + '*', FindRec) then begin
+    try
+      repeat
+        if (FindRec.Name <> '.') and (FindRec.Name <> '..') then begin
+          if Rel = '' then
+            ChildRel := FindRec.Name
+          else
+            ChildRel := Rel + '\' + FindRec.Name;
+          SrcPath := AddBackslash(SrcDir) + FindRec.Name;
+          DstPath := AddBackslash(DstDir) + FindRec.Name;
+          if Pos('|' + LowerCase(ChildRel) + '|', Excludes) > 0 then
+            Log('Not copied (excluded): ' + SrcPath)
+          else if (FindRec.Attributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then
+            Log('Not copied (link): ' + SrcPath)
+          else if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then begin
+            if not CopyTree(SrcPath, DstPath, ChildRel, Excludes) then
+              Result := False;
+          end
+          else if not FileCopy(SrcPath, DstPath, False) then begin
+            Log('Could not copy ' + SrcPath + ' to ' + DstPath);
+            Result := False;
+          end;
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+{ ---------------------------------------------------------------- detection }
+
+function IsVirtualCamRegistered: Boolean;
+begin
+  Result := RegKeyExists(HKLM64, VirtualCamClsidKey) or RegKeyExists(HKLM32, VirtualCamClsidKey);
+end;
+
+{ R24: Installed = 1 and Major.Minor >= 14.44 in either registry view. }
+function VcRuntimeOk: Boolean;
+var
+  Installed, Major, Minor: Cardinal;
+begin
+  Installed := 0; Major := 0; Minor := 0;
+  Result := RegQueryDWordValue(HKLM64, VcRuntimeKey, 'Installed', Installed)
+    and RegQueryDWordValue(HKLM64, VcRuntimeKey, 'Major', Major)
+    and RegQueryDWordValue(HKLM64, VcRuntimeKey, 'Minor', Minor)
+    and (Installed = 1) and ((Major > VcMinMajor) or ((Major = VcMinMajor) and (Minor >= VcMinMinor)));
+  if Result then
+    Exit;
+  Installed := 0; Major := 0; Minor := 0;
+  Result := RegQueryDWordValue(HKLM32, VcRuntimeKey, 'Installed', Installed)
+    and RegQueryDWordValue(HKLM32, VcRuntimeKey, 'Major', Major)
+    and RegQueryDWordValue(HKLM32, VcRuntimeKey, 'Minor', Minor)
+    and (Installed = 1) and ((Major > VcMinMajor) or ((Major = VcMinMajor) and (Minor >= VcMinMinor)));
+end;
+
+{ [Tasks] Check functions. }
+function CopyObsCheckedByDefault: Boolean;
+begin
+  Result := ObsSettingsFound and not SettingsExistedAtStart;
+end;
+
+function CopyObsUncheckedByDefault: Boolean;
+begin
+  Result := ObsSettingsFound and SettingsExistedAtStart;
+end;
+
+{ ---------------------------------------------------------------- setup events }
+
+function InitializeSetup: Boolean;
+var
+  Msg: String;
+begin
+  Result := True;
+  SettingsExistedAtStart := DirExists(SettingsDir);
+  ObsSettingsFound := DirExists(ObsSettingsDir);
+  VirtualCamRegisteredAtStart := IsVirtualCamRegistered;
+  Log('Settings folder exists: ' + YesNo(SettingsExistedAtStart) +
+    ', OBS settings found: ' + YesNo(ObsSettingsFound) +
+    ', virtual camera registered: ' + YesNo(VirtualCamRegisteredAtStart));
+
+  if not VcRuntimeOk then begin
+    Msg := 'CertiFried Studio needs the Microsoft Visual C++ Redistributable (x64), version 14.44 or newer, ' +
+      'and it was not found on this PC.' + #13#10#13#10 +
+      'Setup will continue, but CertiFried Studio may not start until it is installed. ' +
+      'Download it from Microsoft:' + #13#10 + VcRedistUrl;
+    if WizardSilent then
+      Log('VC++ runtime check: ' + Msg)
+    else
+      MsgBox(Msg, mbInformation, MB_OK);
+  end
+  else
+    Log('VC++ runtime check: OK');
+end;
+
+{ The licence page shows the licence section of certifried/README.md, then COPYING. }
+function ReadmeLicenceSection(const Readme: String): String;
+var
+  P: Integer;
+  Rest: String;
+begin
+  Result := '';
+  P := Pos('## Licence', Readme);
+  if P = 0 then
+    Exit;
+  Rest := Copy(Readme, P, Length(Readme));
+  P := Pos(#10 + '## ', Rest);
+  if P > 0 then
+    Rest := Copy(Rest, 1, P - 1);
+  Result := Trim(Rest);
+end;
+
+procedure InitializeWizard;
+var
+  ReadmeA, CopyingA: AnsiString;
+  Readme, Copying, Notice, Text: String;
+begin
+  try
+    ExtractTemporaryFile('README.md');
+    ExtractTemporaryFile('COPYING');
+    if LoadStringFromFile(ExpandConstant('{tmp}\README.md'), ReadmeA) and
+       LoadStringFromFile(ExpandConstant('{tmp}\COPYING'), CopyingA) then begin
+      Readme := ReadmeA;
+      Copying := CopyingA;
+      Notice := ReadmeLicenceSection(Readme);
+      if Notice <> '' then begin
+        Text := Notice + #13#10#13#10 + '------------------------------------------------------------' +
+          #13#10#13#10 + Copying;
+        WizardForm.LicenseMemo.RTFText := Text;
+      end;
+    end;
+  except
+    Log('Licence notice not added: ' + GetExceptionMessage);
+  end;
+end;
+
+{ Disables the virtual camera task, with a note, when one is already registered. Setup rebuilds the
+  task list every time the page is shown, so this runs every time. }
+procedure CurPageChanged(CurPageID: Integer);
+var
+  I: Integer;
+begin
+  if (CurPageID = wpSelectTasks) and VirtualCamRegisteredAtStart then
+    for I := 0 to WizardForm.TasksList.Items.Count - 1 do
+      if WizardForm.TasksList.ItemCaption[I] = '{#VirtualCamTask}' then begin
+        WizardForm.TasksList.Checked[I] := False;
+        WizardForm.TasksList.ItemEnabled[I] := False;
+        WizardForm.TasksList.ItemCaption[I] := '{#VirtualCamTask}' +
+          ' - not needed: a virtual camera is already registered on this PC (for example by OBS Studio)';
+      end;
+end;
+
+{ Refuses install folders that belong to something else, so the uninstaller's cleanup stays inside our own files. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  AppDir: String;
+begin
+  Result := '';
+  AppDir := RemoveBackslash(ExpandConstant('{app}'));
+  if PathIsOrIsInside(AppDir, UserAppData + '\obs-studio') or
+     PathIsOrIsInside(AppDir, UserAppData + '\CertiFried Studio') or
+     PathIsOrIsInside(AppDir, SettingsDir) or
+     PathIsOrIsInside(AppDir, RemoveBackslash(ExpandConstant('{localappdata}')) + '\Programs\CertiFried Studio') then
+    Result := 'CertiFried Studio App cannot be installed into ' + AppDir +
+      ' because that folder belongs to OBS Studio, Electron CertiFried Studio or the CertiFried Studio settings. ' +
+      'Go back and choose another folder.'
+  else if not IsDirEmptyOrMissing(AppDir) and not FileExists(AppDir + '\bin\64bit\certifried-studio.exe') then
+    Result := 'The folder ' + AppDir + ' already contains other files. ' +
+      'Go back and choose an empty folder, or the folder of an existing CertiFried Studio App install.';
+  if Result <> '' then
+    Log('PrepareToInstall: ' + Result);
+end;
+
+{ Keeps the newest Keep backups (names start with the yyyy-mm-dd_hhnnss stamp, so name order is age order). }
+procedure PruneBackups(const BackupsDir: String; const Keep: Integer);
+var
+  FindRec: TFindRec;
+  Names: TStringList;
+  I: Integer;
+begin
+  Names := TStringList.Create;
+  try
+    if FindFirst(BackupsDir + '\*', FindRec) then begin
+      try
+        repeat
+          if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
+             (FindRec.Name <> '.') and (FindRec.Name <> '..') and
+             (Length(FindRec.Name) > 17) and (FindRec.Name[1] >= '0') and (FindRec.Name[1] <= '9') and
+             (Pos('-before-', FindRec.Name) > 0) then
+            Names.Add(FindRec.Name);
+        until not FindNext(FindRec);
+      finally
+        FindClose(FindRec);
+      end;
+    end;
+    Names.Sort;
+    for I := 0 to Names.Count - Keep - 1 do begin
+      Log('Removing old backup ' + Names[I]);
+      if not DelTree(BackupsDir + '\' + Names[I], True, True, True) then
+        Log('Could not fully remove ' + BackupsDir + '\' + Names[I]);
+    end;
+  finally
+    Names.Free;
+  end;
+end;
+
+{ Copies the settings folder to backups\<yyyy-mm-dd_hhnnss>-before-<v>\. Returns False if the copy failed. }
+function BackupSettings: Boolean;
+var
+  BackupsDir, Stamp, Target: String;
+  N: Integer;
+begin
+  Result := True;
+  if not DirExists(SettingsDir) then begin
+    Log('No settings folder yet; no backup needed');
+    Exit;
+  end;
+  BackupsDir := SettingsDir + '\backups';
+  Stamp := GetDateTimeString('yyyy/mm/dd_hhnnss', '-', ':');
+  Target := BackupsDir + '\' + Stamp + '-before-{#AppVersion}';
+  N := 2;
+  while DirExists(Target) or FileExists(Target) do begin
+    Target := BackupsDir + '\' + Stamp + '-' + IntToStr(N) + '-before-{#AppVersion}';
+    N := N + 1;
+  end;
+  Log('Backing up ' + SettingsDir + ' to ' + Target);
+  Result := CopyTree(SettingsDir, Target, '', BackupExcludes);
+  if not Result then
+    Log('The backup is incomplete: ' + Target);
+  PruneBackups(BackupsDir, KeepBackups);
+end;
+
+{ Copies (never moves) stock OBS settings into the settings folder. Only reads %APPDATA%\obs-studio. }
+procedure CopyObsSettings;
+var
+  Src, Dst: String;
+  Ok: Boolean;
+begin
+  Src := ObsSettingsDir;
+  Dst := SettingsDir;
+  if not DirExists(Src) then begin
+    Log('No OBS Studio settings to copy');
+    Exit;
+  end;
+  Log('Copying OBS Studio settings from ' + Src + ' to ' + Dst);
+  Ok := ForceDirectories(Dst);
+  if DirExists(Src + '\basic') then
+    Ok := CopyTree(Src + '\basic', Dst + '\basic', '', '||') and Ok;
+  if FileExists(Src + '\global.ini') then
+    Ok := FileCopy(Src + '\global.ini', Dst + '\global.ini', False) and Ok;
+  if FileExists(Src + '\user.ini') then
+    Ok := FileCopy(Src + '\user.ini', Dst + '\user.ini', False) and Ok;
+  if DirExists(Src + '\plugin_config') then
+    Ok := CopyTree(Src + '\plugin_config', Dst + '\plugin_config', '', '||') and Ok;
+  if not Ok then begin
+    Log('Some OBS Studio settings could not be copied');
+    SuppressibleMsgBox('Some OBS Studio settings could not be copied. The details are in the Setup log.',
+      mbInformation, MB_OK, IDOK);
+  end;
+end;
+
+// installed.json value for Version, or '' when there is no well-formed record. The file maps
+// "<version>" to "<64 lowercase hex>" in one JSON object; versions and hex digits never need escaping.
+function ExistingRecord(const Json, Version: String): String;
+var
+  P: Integer;
+  Rest: String;
+begin
+  Result := '';
+  P := Pos('"' + Version + '"', Json);
+  if P = 0 then
+    Exit;
+  Rest := TrimLeft(Copy(Json, P + Length(Version) + 2, Length(Json)));
+  if Copy(Rest, 1, 1) <> ':' then
+    Exit;
+  Rest := TrimLeft(Copy(Rest, 2, Length(Rest)));
+  if Copy(Rest, 1, 1) <> '"' then
+    Exit;
+  Rest := Copy(Rest, 2, Length(Rest));
+  if Pos('"', Rest) <> 65 then
+    Exit;
+  Rest := LowerCase(Copy(Rest, 1, 64));
+  if IsLowerHex64(Rest) then
+    Result := Rest;
+end;
+
+{ Keeps the newest KeepInstallers <version>.exe files (and always the current one), deletes the rest,
+  and rewrites installed.json with records for the kept files only (R23). The current version's record
+  is CurrentHash; other records are carried over from the old file and never recomputed, so a copy
+  that changed since it was kept stays unverifiable. }
+procedure PruneInstallersAndWriteRecords(const Dir, CurrentVersion, CurrentHash: String);
+var
+  FindRec: TFindRec;
+  Sorted: TStringList;
+  OldJsonA: AnsiString;
+  OldJson, Stem, Key, Hash, Json, JsonPath, TmpPath: String;
+  I, P, Entries: Integer;
+begin
+  OldJson := '';
+  JsonPath := Dir + '\installed.json';
+  if LoadStringFromFile(JsonPath, OldJsonA) then
+    OldJson := OldJsonA;
+
+  Sorted := TStringList.Create;
+  try
+    { "<sort key>|<version>" for every <version>.exe with a valid version name; others are left alone. }
+    if FindFirst(Dir + '\*.exe', FindRec) then begin
+      try
+        repeat
+          if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then begin
+            Stem := Copy(FindRec.Name, 1, Length(FindRec.Name) - 4);
+            if (CompareText(Copy(FindRec.Name, Length(FindRec.Name) - 3, 4), '.exe') = 0) and
+               VersionSortKey(Stem, Key) then
+              Sorted.Add(Key + '|' + Stem);
+          end;
+        until not FindNext(FindRec);
+      finally
+        FindClose(FindRec);
+      end;
+    end;
+    Sorted.Sort;
+
+    Json := '{';
+    Entries := 0;
+    { Newest first. }
+    for I := Sorted.Count - 1 downto 0 do begin
+      P := Pos('|', Sorted[I]);
+      Stem := Copy(Sorted[I], P + 1, Length(Sorted[I]));
+      if (I < Sorted.Count - KeepInstallers) and (Stem <> CurrentVersion) then begin
+        Log('Removing old kept installer ' + Stem + '.exe');
+        if not DeleteFile(Dir + '\' + Stem + '.exe') then
+          Log('Could not delete ' + Dir + '\' + Stem + '.exe');
+      end
+      else begin
+        if Stem = CurrentVersion then
+          Hash := CurrentHash
+        else
+          Hash := ExistingRecord(OldJson, Stem);
+        if IsLowerHex64(Hash) then begin
+          if Entries > 0 then
+            Json := Json + ',';
+          Json := Json + #13#10 + '  "' + Stem + '": "' + Hash + '"';
+          Entries := Entries + 1;
+        end
+        else
+          Log('No installed.json record kept for ' + Stem + '.exe');
+      end;
+    end;
+    if Entries > 0 then
+      Json := Json + #13#10;
+    Json := Json + '}' + #13#10;
+  finally
+    Sorted.Free;
+  end;
+
+  TmpPath := JsonPath + '.tmp';
+  if not SaveStringToFile(TmpPath, Json, False) then begin
+    Log('Could not write ' + TmpPath);
+    Exit;
+  end;
+  if FileExists(JsonPath) and not DeleteFile(JsonPath) then begin
+    Log('Could not replace ' + JsonPath);
+    DeleteFile(TmpPath);
+    Exit;
+  end;
+  if not RenameFile(TmpPath, JsonPath) then
+    Log('Could not rename ' + TmpPath + ' to ' + JsonPath)
+  else
+    Log('Wrote ' + JsonPath);
+end;
+
+{ Keeps a copy of this installer as updates\installed\<v>.exe for rollback, and records its hash. }
+procedure KeepInstallerCopy;
+var
+  Dir, Src, Dst, Hash: String;
+begin
+  Dir := InstalledDir;
+  if not ForceDirectories(Dir) then begin
+    Log('Could not create ' + Dir);
+    Exit;
+  end;
+  Src := ExpandConstant('{srcexe}');
+  Dst := Dir + '\{#AppVersion}.exe';
+  if CompareText(ExpandFileName(Src), ExpandFileName(Dst)) = 0 then
+    Log('Running from the kept copy ' + Dst + '; not copying it over itself')
+  else if not FileCopy(Src, Dst, False) then begin
+    Log('Could not copy ' + Src + ' to ' + Dst);
+    Exit;
+  end;
+  try
+    Hash := LowerCase(GetSHA256OfFile(Dst));
+  except
+    Log('Could not hash ' + Dst + ': ' + GetExceptionMessage);
+    Exit;
+  end;
+  PruneInstallersAndWriteRecords(Dir, '{#AppVersion}', Hash);
+end;
+
+procedure RegisterVirtualCam;
+var
+  Bat: String;
+  ErrorCode: Integer;
+begin
+  if VirtualCamRegisteredAtStart then begin
+    Log('A virtual camera is already registered; not registering it again');
+    Exit;
+  end;
+  Bat := ExpandConstant('{app}\core\win-dshow\data\virtualcam-install.bat');
+  if not FileExists(Bat) then begin
+    Log('Not found: ' + Bat);
+    Exit;
+  end;
+  { The official .bat checks for admin, registers both DLLs with regsvr32, then waits for a key press. }
+  if not ShellExec('runas', Bat, '', ExtractFileDir(Bat), SW_SHOWNORMAL, ewWaitUntilTerminated, ErrorCode) then
+    Log('Virtual camera registration did not run: ' + SysErrorMessage(ErrorCode))
+  else if IsVirtualCamRegistered then begin
+    RegWriteDWordValue(HKCU, OurRegKey, VirtualCamMarker, 1);
+    Log('Virtual camera registered');
+    Exit;
+  end
+  else
+    Log('Virtual camera registration ran, but the camera is not registered');
+  SuppressibleMsgBox('The virtual camera was not registered. You can register it later by running ' +
+    Bat + ' as administrator.', mbInformation, MB_OK, IDOK);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  BackupOk: Boolean;
+begin
+  if CurStep = ssInstall then begin
+    BackupOk := BackupSettings;
+    if WizardIsTaskSelected('copyobs') then begin
+      if BackupOk then
+        CopyObsSettings
+      else begin
+        Log('OBS Studio settings not copied, because the backup of the current settings failed');
+        SuppressibleMsgBox('Your OBS Studio settings were not copied, because the backup of your current ' +
+          'CertiFried Studio settings did not complete. The details are in the Setup log.',
+          mbInformation, MB_OK, IDOK);
+      end;
+    end;
+  end
+  else if CurStep = ssPostInstall then begin
+    KeepInstallerCopy;
+    if WizardIsTaskSelected('virtualcam') then
+      RegisterVirtualCam;
+  end;
+end;
+
+{ ---------------------------------------------------------------- uninstall events }
+
+{ Unregisters the virtual camera only if this installer registered it and it still points into this app. }
+procedure UnregisterVirtualCamIfOurs;
+var
+  Marker: Cardinal;
+  Server, AppDir, Bat: String;
+  ErrorCode: Integer;
+begin
+  Marker := 0;
+  if not RegQueryDWordValue(HKCU, OurRegKey, VirtualCamMarker, Marker) or (Marker <> 1) then
+    Exit;
+  AppDir := RemoveBackslash(ExpandConstant('{app}'));
+  Server := '';
+  if not IsVirtualCamRegistered then
+    Log('The virtual camera is no longer registered; nothing to unregister')
+  else if RegQueryStringValue(HKLM64, VirtualCamClsidKey + '\InprocServer32', '', Server) and
+     not PathIsOrIsInside(Server, AppDir) then
+    Log('The virtual camera now belongs to another program (' + Server + '); leaving it registered')
+  else begin
+    Bat := AppDir + '\core\win-dshow\data\virtualcam-uninstall.bat';
+    if not FileExists(Bat) then
+      Log('Not found: ' + Bat)
+    else if not ShellExec('runas', Bat, '', ExtractFileDir(Bat), SW_SHOWNORMAL, ewWaitUntilTerminated, ErrorCode) then
+      Log('Virtual camera unregistration did not run: ' + SysErrorMessage(ErrorCode));
+  end;
+  RegDeleteValue(HKCU, OurRegKey, VirtualCamMarker);
+end;
+
+procedure RemoveSettingsFolder;
+var
+  Dir: String;
+begin
+  Dir := SettingsDir;
+  { Only ever this exact folder: never obs-studio, CertiFried Studio (Electron) or anything else. }
+  if CompareText(ExtractFileName(Dir), ConfigFolderName) <> 0 then
+    Exit;
+  Log('Removing settings folder ' + Dir);
+  if not DelTree(Dir, True, True, True) then
+    Log('Could not fully remove ' + Dir);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then begin
+    UnregisterVirtualCamIfOurs;
+    RemoveSettingsOnUninstall := False;
+    { A silent uninstall keeps the settings and never waits on a question. }
+    if not UninstallSilent then
+      RemoveSettingsOnUninstall := MsgBox('Also remove my CertiFried Studio settings?' + #13#10#13#10 +
+        'This deletes ' + SettingsDir + ' (scenes, profiles, backups). ' +
+        'OBS Studio and its settings are not changed either way.',
+        mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+  end
+  else if CurUninstallStep = usPostUninstall then begin
+    if RemoveSettingsOnUninstall then
+      RemoveSettingsFolder;
+  end;
+end;
