@@ -36,6 +36,13 @@ jobs:
           fetch-depth: 0
           submodules: recursive
 
+      # OBS's 32-bit sub-configure (cmake/windows/architecture.cmake) does not get OBS_VERSION_OVERRIDE and
+      # runs `git describe --tags`, which would pick our v<version> release tags and fail ("v33" is not a
+      # number). Only the upstream <major>.<minor>.<patch> tags are needed (version.mjs matches those).
+      - name: Drop release tags from the checkout
+        shell: bash
+        run: git tag -l 'v*' | xargs -r git tag -d
+
       - uses: actions/setup-node@v6
         with:
           node-version: 22
