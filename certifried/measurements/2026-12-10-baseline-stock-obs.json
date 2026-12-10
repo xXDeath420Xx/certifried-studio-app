@@ -1,0 +1,53 @@
+{
+  "label": "baseline-stock-obs",
+  "startedAt": "2026-12-10T14:23:00.632Z",
+  "summary": {
+    "durationS": 1196.4,
+    "renderSkippedPct": 0,
+    "outputSkippedPct": 0,
+    "recordSkippedPct": 0,
+    "avgFrameRenderMs": 1.569,
+    "p95FrameRenderMs": 1.751,
+    "groups": {
+      "obs": {
+        "avgPrivMB": 3096.9,
+        "maxPrivMB": 3170.9,
+        "avgWsMB": 3963,
+        "avgCpuPct": 1.693
+      },
+      "studio": {
+        "avgPrivMB": 511.8,
+        "maxPrivMB": 528.8,
+        "avgWsMB": 847.9,
+        "avgCpuPct": 0.28
+      },
+      "whisper": {
+        "avgPrivMB": 2068.2,
+        "maxPrivMB": 2068.2,
+        "avgWsMB": 481.2,
+        "avgCpuPct": 0.069
+      },
+      "studioHelpers": {
+        "avgPrivMB": 57.9,
+        "maxPrivMB": 58.2,
+        "avgWsMB": 82.9,
+        "avgCpuPct": 0.06
+      },
+      "veyra": {
+        "avgPrivMB": 0,
+        "maxPrivMB": 0,
+        "avgWsMB": 0,
+        "avgCpuPct": 0
+      }
+    },
+    "totalAvgPrivMB": 5734.8
+  },
+  "audio": {
+    "events": 1,
+    "maxTotalMs": 42
+  },
+  "env": {
+    "cores": 32,
+    "os": "win32 10.0.26300"
+  }
+}
