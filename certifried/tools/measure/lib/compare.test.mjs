@@ -10,6 +10,15 @@ test('render skipped over tolerance fails and names the metric', () => {
   assert.ok(r.reasons.some((x) => x.includes('renderSkippedPct')));
 });
 
+test('null record metric is skipped with a note and still passes', () => {
+  const r = compare({ ...base, recordSkippedPct: null }, { ...base, recordSkippedPct: 5 }, { requireRamBelow: false });
+  assert.equal(r.pass, true);
+  assert.deepEqual(r.notes, ['recordSkippedPct unavailable (baseline)']);
+  const r2 = compare(base, { ...base, recordSkippedPct: null }, { requireRamBelow: false });
+  assert.deepEqual(r2.notes, ['recordSkippedPct unavailable (candidate)']);
+  assert.equal(r2.pass, true);
+});
+
 test('equal passes', () => {
   const r = compare(base, { ...base }, { requireRamBelow: false });
   assert.equal(r.pass, true);

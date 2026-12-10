@@ -8,17 +8,19 @@ import { sampleProcesses } from './lib/processes.mjs';
 import { summarize } from './lib/summary.mjs';
 import { parseAudioBuffering, readNewestLog } from './lib/obslog.mjs';
 import { compare } from './lib/compare.mjs';
+import { withReconnect } from './lib/reconnect.mjs';
 
 const MEASUREMENTS_DIR = fileURLToPath(new URL('../../measurements/', import.meta.url));
 
 // Writes the result JSON and appends a README row. Only whitelisted fields are written.
-export function writeOutputs({ label, startedAt, summary, audio, env }, { dir = MEASUREMENTS_DIR, readmePath = join(dir, 'README.md'), date = new Date().toISOString().slice(0, 10) } = {}) {
+export function writeOutputs({ label, startedAt, summary, audio, env, partial = false }, { dir = MEASUREMENTS_DIR, readmePath = join(dir, 'README.md'), date = new Date().toISOString().slice(0, 10) } = {}) {
   if (!/^[A-Za-z0-9._-]+$/.test(label)) throw new Error('label may only contain letters, digits, dot, underscore and hyphen');
   mkdirSync(dir, { recursive: true });
   const fileName = `${date}-${label}.json`;
   const file = join(dir, fileName);
-  writeFileSync(file, JSON.stringify({ label, startedAt, summary, audio, env }, null, 2) + '\n');
-  const row = `| ${date} | ${label} | ${summary.durationS} | ${summary.renderSkippedPct} | ${summary.outputSkippedPct} | ${summary.recordSkippedPct} | ${summary.avgFrameRenderMs} | ${summary.totalAvgPrivMB} | ${fileName} |\n`;
+  writeFileSync(file, JSON.stringify({ label, startedAt, ...(partial ? { partial: true } : {}), summary, audio, env }, null, 2) + '\n');
+  const v = (x) => x ?? 'n/a';
+  const row = `| ${date} | ${label}${partial ? ' (partial)' : ''} | ${v(summary.durationS)} | ${v(summary.renderSkippedPct)} | ${v(summary.outputSkippedPct)} | ${v(summary.recordSkippedPct)} | ${v(summary.avgFrameRenderMs)} | ${v(summary.totalAvgPrivMB)} | ${fileName} |\n`;
   const prefix = existsSync(readmePath) && !readFileSync(readmePath, 'utf8').endsWith('\n') ? '\n' : '';
   appendFileSync(readmePath, prefix + row);
   return { file };
@@ -43,6 +45,47 @@ function parseArgs(argv) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+const RECORD_OUTPUTS = ['adv_file_output', 'simple_file_output'];
+
+// GetRecordStatus has no frame counters; GetOutputStatus does. Use whichever file output is active.
+async function getRecord(client, warned, warn) {
+  for (const outputName of RECORD_OUTPUTS) {
+    try {
+      const r = await client.request('GetOutputStatus', { outputName });
+      if (r.outputActive) return r;
+    } catch {
+      if (!warned.has(outputName)) { warned.add(outputName); warn(`warning: GetOutputStatus unavailable for ${outputName}`); }
+    }
+  }
+  return null;
+}
+
+// Sampling loop with reconnect. Returns {samples, partial}; partial is true if OBS never came back.
+export async function collect({ connect, getProcs, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), intervalMs, endAt, reconnect = {}, warn = (m) => console.error(m) }) {
+  const samples = [];
+  const warned = new Set();
+  let partial = false;
+  let client = await connect();
+  try {
+    while (true) {
+      try {
+        const stats = await client.request('GetStats');
+        const record = await getRecord(client, warned, warn);
+        samples.push({ t: now(), stats, record, procs: await getProcs() });
+      } catch {
+        warn('warning: OBS request failed; attempting to reconnect');
+        client.close();
+        client = await withReconnect(connect, { sleep, ...reconnect });
+        if (!client) { partial = true; warn('warning: could not reconnect to OBS; writing partial results'); break; }
+        continue;
+      }
+      if (now() + intervalMs > endAt) break;
+      await sleep(intervalMs);
+    }
+  } finally { if (client) client.close(); }
+  return { samples, partial };
+}
+
 async function run(flags) {
   if (!flags.label) throw new Error('--label is required');
   const minutes = Number(flags.minutes ?? 20), interval = Number(flags.interval ?? 5);
@@ -50,24 +93,17 @@ async function run(flags) {
   const url = flags.url ?? 'ws://127.0.0.1:42069';
   const configRoot = flags.configRoot ?? defaultConfigRoot();
   const password = flags['password-from-obs-config'] ? readObsPassword(configRoot) : undefined;
-  const client = await connectObs({ url, password });
   const cores = os.availableParallelism();
   const startedAt = new Date().toISOString();
-  const t0 = Date.now(), end = t0 + minutes * 60000;
-  const samples = [];
-  try {
-    while (true) {
-      const stats = await client.request('GetStats');
-      let record = null;
-      try { const r = await client.request('GetRecordStatus'); if (r.outputActive) record = r; } catch {}
-      samples.push({ t: Date.now(), stats, record, procs: await sampleProcesses() });
-      if (Date.now() + interval * 1000 > end) break;
-      await sleep(interval * 1000);
-    }
-  } finally { client.close(); }
+  const { samples, partial } = await collect({
+    connect: () => connectObs({ url, password }),
+    getProcs: sampleProcesses,
+    intervalMs: interval * 1000,
+    endAt: Date.now() + minutes * 60000,
+  });
   const summary = summarize(samples, cores);
   const audio = parseAudioBuffering(readNewestLog(join(configRoot, 'logs')));
-  const { file } = writeOutputs({ label: flags.label, startedAt, summary, audio, env: { cores, os: `${os.platform()} ${os.release()}` } });
+  const { file } = writeOutputs({ label: flags.label, startedAt, summary, audio, partial, env: { cores, os: `${os.platform()} ${os.release()}` } });
   console.log(`wrote ${file}`);
 }
 
@@ -76,9 +112,10 @@ function runCompare(positional, flags) {
   if (!b || !c) throw new Error('usage: compare <baseline.json> <candidate.json> [--require-ram-below]');
   const base = JSON.parse(readFileSync(b, 'utf8')).summary;
   const cand = JSON.parse(readFileSync(c, 'utf8')).summary;
-  const { pass, reasons } = compare(base, cand, { requireRamBelow: !!flags['require-ram-below'] });
+  const { pass, reasons, notes } = compare(base, cand, { requireRamBelow: !!flags['require-ram-below'] });
   console.log(pass ? 'PASS' : 'FAIL');
   for (const r of reasons) console.log(`- ${r}`);
+  for (const n of notes) console.log(`note: ${n}`);
   return pass ? 0 : 1;
 }
 

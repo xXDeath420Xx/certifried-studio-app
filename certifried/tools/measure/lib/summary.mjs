@@ -13,8 +13,9 @@ function accumulate(values) {
   return sum;
 }
 
-function skippedPct(samples, pick, totalKey, skipKey) {
-  const rows = samples.map(pick).filter(Boolean);
+function skippedPct(samples, pick, totalKey, skipKey, nullIfNone = false) {
+  const rows = samples.map(pick).filter((r) => r && (!nullIfNone || (typeof r[totalKey] === 'number' && typeof r[skipKey] === 'number')));
+  if (nullIfNone && rows.length === 0) return null;
   return pct(accumulate(rows.map((r) => r[skipKey] ?? 0)), accumulate(rows.map((r) => r[totalKey] ?? 0)));
 }
 
@@ -55,7 +56,7 @@ export function summarize(samples, cores) {
     durationS,
     renderSkippedPct: skippedPct(samples, (s) => s.stats, 'renderTotalFrames', 'renderSkippedFrames'),
     outputSkippedPct: skippedPct(samples, (s) => s.stats, 'outputTotalFrames', 'outputSkippedFrames'),
-    recordSkippedPct: skippedPct(samples, (s) => s.record, 'outputTotalFrames', 'outputSkippedFrames'),
+    recordSkippedPct: skippedPct(samples, (s) => s.record, 'outputTotalFrames', 'outputSkippedFrames', true),
     avgFrameRenderMs,
     p95FrameRenderMs,
     groups,

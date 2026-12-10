@@ -22,9 +22,9 @@ export function readObsPassword(configRoot) {
   return password;
 }
 
-export function connectObs({ url, password }, { timeoutMs = 10000 } = {}) {
+export function connectObs({ url, password }, { timeoutMs = 10000, WebSocketImpl = WebSocket } = {}) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url);
+    const ws = new WebSocketImpl(url);
     const pending = new Map();
     let identified = false;
     const fail = (err) => {
@@ -46,7 +46,13 @@ export function connectObs({ url, password }, { timeoutMs = 10000 } = {}) {
           });
           const d = { requestType: type, requestId };
           if (data !== undefined) d.requestData = data;
-          ws.send(JSON.stringify({ op: 6, d }));
+          try {
+            ws.send(JSON.stringify({ op: 6, d }));
+          } catch {
+            const p = pending.get(requestId);
+            pending.delete(requestId);
+            if (p) p.reject(new Error(`request ${type} could not be sent`));
+          }
         });
       },
       close() { try { ws.close(); } catch {} },

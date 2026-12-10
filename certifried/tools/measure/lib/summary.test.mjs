@@ -22,7 +22,7 @@ test('counter reset does not go negative', () => {
 });
 
 test('output and record skipped pct', () => {
-  const rec = (t, sk) => ({ outputSkippedFrames: sk, outputTotalFrames: t });
+  const rec = (t, sk) => ({ outputActive: true, outputSkippedFrames: sk, outputTotalFrames: t });
   const s = summarize([
     S(0, stats(0, 0, 0, 0), [], rec(0, 0)), S(10000, stats(600, 0, 1000, 5), [], rec(1000, 2)),
   ], 4);
@@ -30,9 +30,15 @@ test('output and record skipped pct', () => {
   assert.equal(s.recordSkippedPct, 0.2);
 });
 
-test('recordSkippedPct is 0 with no record samples', () => {
+test('recordSkippedPct is null with no record samples', () => {
   const s = summarize([S(0, stats(0, 0)), S(1000, stats(60, 0))], 4);
-  assert.equal(s.recordSkippedPct, 0);
+  assert.equal(s.recordSkippedPct, null);
+});
+
+test('recordSkippedPct is null when record samples lack counter fields', () => {
+  const rec = { outputActive: true, outputPaused: false, outputBytes: 5 };
+  const s = summarize([S(0, stats(0, 0), [], rec), S(1000, stats(60, 0), [], rec)], 4);
+  assert.equal(s.recordSkippedPct, null);
 });
 
 test('frame render avg and p95', () => {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { writeOutputs } from './measure.mjs';
+import { writeOutputs, collect } from './measure.mjs';
 import { readObsPassword } from './lib/obs-client.mjs';
 import { summarize } from './lib/summary.mjs';
 
@@ -31,4 +31,55 @@ test('written JSON and README row never contain the websocket password', () => {
   assert.ok(file.endsWith('2026-12-10-baseline.json'));
   assert.match(row, /baseline/);
   assert.equal(JSON.parse(json).label, 'baseline');
+});
+
+test('null recordSkippedPct is written as n/a in README and null in JSON; partial flag recorded', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'meas-'));
+  const readme = join(dir, 'README.md');
+  writeFileSync(readme, '| h |\n');
+  const summary = { durationS: 1, renderSkippedPct: 0, outputSkippedPct: 0, recordSkippedPct: null, avgFrameRenderMs: 1, totalAvgPrivMB: 5 };
+  const { file } = writeOutputs({ label: 'x', startedAt: 'now', summary, audio: {}, env: {}, partial: true }, { dir, readmePath: readme, date: '2026-12-10' });
+  assert.match(readFileSync(readme, 'utf8'), /\| 0 \| n\/a \| 1 \|/);
+  const j = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(j.summary.recordSkippedPct, null);
+  assert.equal(j.partial, true);
+});
+
+function fakeClient(failAfter = Infinity) {
+  let n = 0;
+  return {
+    closed: false,
+    async request(type) {
+      if (type === 'GetStats') { if (++n > failAfter) throw new Error('down'); return { renderTotalFrames: n * 10, renderSkippedFrames: 0, outputTotalFrames: 0, outputSkippedFrames: 0, averageFrameRenderTime: 1 }; }
+      if (type === 'GetOutputStatus') throw new Error('no output');
+      throw new Error('unexpected');
+    },
+    close() { this.closed = true; },
+  };
+}
+
+test('collect keeps samples, reconnects and continues after a failure', async () => {
+  let t = 0, connects = 0; const warns = [];
+  const clients = [fakeClient(2), fakeClient()];
+  const r = await collect({
+    connect: async () => { connects++; if (connects === 2) throw new Error('still down'); return clients[connects === 1 ? 0 : 1]; },
+    getProcs: async () => [], now: () => (t += 1000), sleep: async () => {}, intervalMs: 1000, endAt: 8000,
+    warn: (m) => warns.push(m),
+  });
+  assert.equal(r.partial, false);
+  assert.ok(r.samples.length >= 4);
+  assert.equal(connects, 3);
+  assert.ok(warns.every((w) => !w.includes('p@ss')));
+});
+
+test('collect returns partial samples when reconnect never succeeds', async () => {
+  let t = 0, connects = 0; const warns = [];
+  const r = await collect({
+    connect: async () => { if (connects++ === 0) return fakeClient(2); throw new Error('down'); },
+    getProcs: async () => [], now: () => (t += 1000), sleep: async () => {}, intervalMs: 1000, endAt: 1e9,
+    reconnect: { retryMs: 5000, maxMs: 20000 }, warn: (m) => warns.push(m),
+  });
+  assert.equal(r.partial, true);
+  assert.equal(r.samples.length, 2);
+  assert.ok(warns.some((w) => /partial/.test(w)));
 });
