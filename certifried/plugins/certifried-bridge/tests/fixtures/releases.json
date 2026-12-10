@@ -1,0 +1,58 @@
+[
+  {
+    "tag_name": "v33.0.3-cf.9",
+    "name": "v33.0.3-cf.9 (draft)",
+    "draft": true,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "CertiFried-Studio-33.0.3-cf.9-Setup.exe",
+        "browser_download_url": "https://github.com/xXDeath420Xx/certifried-studio-app/releases/download/v33.0.3-cf.9/CertiFried-Studio-33.0.3-cf.9-Setup.exe",
+        "digest": "sha256:9999999999999999999999999999999999999999999999999999999999999999"
+      }
+    ]
+  },
+  {
+    "tag_name": "v33.0.3-cf.7",
+    "name": "v33.0.3-cf.7",
+    "draft": false,
+    "prerelease": true,
+    "assets": [
+      {
+        "name": "CertiFried-Studio-33.0.3-cf.7-Setup.exe",
+        "browser_download_url": "https://github.com/xXDeath420Xx/certifried-studio-app/releases/download/v33.0.3-cf.7/CertiFried-Studio-33.0.3-cf.7-Setup.exe",
+        "digest": "sha256:7777777777777777777777777777777777777777777777777777777777777777"
+      }
+    ]
+  },
+  {
+    "tag_name": "v33.0.3-cf.6",
+    "name": "v33.0.3-cf.6",
+    "draft": false,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "CertiFried-Studio-33.0.3-cf.6-Setup.exe",
+        "browser_download_url": "https://github.com/xXDeath420Xx/certifried-studio-app/releases/download/v33.0.3-cf.6/CertiFried-Studio-33.0.3-cf.6-Setup.exe"
+      }
+    ]
+  },
+  {
+    "tag_name": "v33.0.3-cf.5",
+    "name": "v33.0.3-cf.5",
+    "draft": false,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "certifried-manifest.json",
+        "browser_download_url": "https://github.com/xXDeath420Xx/certifried-studio-app/releases/download/v33.0.3-cf.5/certifried-manifest.json",
+        "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      {
+        "name": "CertiFried-Studio-33.0.3-cf.5-Setup.exe",
+        "browser_download_url": "https://github.com/xXDeath420Xx/certifried-studio-app/releases/download/v33.0.3-cf.5/CertiFried-Studio-33.0.3-cf.5-Setup.exe",
+        "digest": "sha256:5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A"
+      }
+    ]
+  }
+]

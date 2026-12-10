@@ -1,0 +1,218 @@
+#include "update-store.hpp"
+
+#include <QCryptographicHash>
+#include <QFile>
+#include <QString>
+
+#include <nlohmann/json.hpp>
+
+#include <cctype>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+namespace cf {
+
+namespace fs = std::filesystem;
+using nlohmann::json;
+
+namespace {
+
+bool isSha256Hex(const std::string &hex)
+{
+	if (hex.size() != 64) {
+		return false;
+	}
+	for (char c : hex) {
+		if (!std::isxdigit(static_cast<unsigned char>(c))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+std::string toLower(std::string s)
+{
+	for (char &c : s) {
+		c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	}
+	return s;
+}
+
+std::optional<json> readJsonFile(const std::string &path)
+{
+	std::ifstream in(fs::u8path(path), std::ios::binary);
+	if (!in) {
+		return std::nullopt;
+	}
+	std::ostringstream ss;
+	ss << in.rdbuf();
+	json j = json::parse(ss.str(), nullptr, /*allow_exceptions=*/false);
+	if (j.is_discarded() || !j.is_object()) {
+		return std::nullopt;
+	}
+	return j;
+}
+
+// Writes to <path>.tmp and renames over <path>, so a crash never leaves half a file.
+bool writeJsonFile(const std::string &path, const json &j)
+{
+	const fs::path target = fs::u8path(path);
+	fs::path tmp = target;
+	tmp += ".tmp";
+
+	std::error_code ec;
+	if (target.has_parent_path()) {
+		fs::create_directories(target.parent_path(), ec);
+	}
+
+	{
+		std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+		if (!out) {
+			return false;
+		}
+		out << j.dump(2);
+		out.flush();
+		if (!out) {
+			return false;
+		}
+	}
+
+	fs::rename(tmp, target, ec);
+	if (ec) {
+		fs::remove(tmp, ec);
+		return false;
+	}
+	return true;
+}
+
+std::string stringField(const json &obj, const char *key)
+{
+	auto it = obj.find(key);
+	if (it == obj.end() || !it->is_string()) {
+		return {};
+	}
+	return it->get<std::string>();
+}
+
+} // namespace
+
+std::optional<CfVersion> rollbackTarget(const std::vector<CfVersion> &installed, const CfVersion &current)
+{
+	std::optional<CfVersion> best;
+	for (const CfVersion &v : installed) {
+		if (compareVersions(v, current) >= 0) {
+			continue;
+		}
+		if (!best || compareVersions(v, *best) > 0) {
+			best = v;
+		}
+	}
+	return best;
+}
+
+bool verifyFileSha256(const std::string &path, const std::string &expectedHex)
+{
+	if (!isSha256Hex(expectedHex)) {
+		return false;
+	}
+
+	QFile file(QString::fromUtf8(path.data(), static_cast<qsizetype>(path.size())));
+	if (!file.open(QIODevice::ReadOnly)) {
+		return false;
+	}
+
+	QCryptographicHash hash(QCryptographicHash::Sha256);
+	if (!hash.addData(&file)) {
+		return false;
+	}
+
+	const QByteArray actual = hash.result().toHex();
+	return actual.toStdString() == toLower(expectedHex);
+}
+
+const char *channelName(Channel c)
+{
+	return c == Channel::Beta ? "beta" : "stable";
+}
+
+UpdaterSettings loadSettings(const std::string &updaterJsonPath)
+{
+	UpdaterSettings s;
+	const auto j = readJsonFile(updaterJsonPath);
+	if (!j) {
+		return s;
+	}
+
+	if (stringField(*j, "channel") == "beta") {
+		s.channel = Channel::Beta;
+	}
+
+	auto lastCheck = j->find("lastCheck");
+	if (lastCheck != j->end() && lastCheck->is_number_integer()) {
+		s.lastCheck = lastCheck->get<std::int64_t>();
+	}
+
+	s.skipThrough = parseVersion(stringField(*j, "skipThrough"));
+	return s;
+}
+
+bool saveSettings(const std::string &updaterJsonPath, const UpdaterSettings &s)
+{
+	json j = {{"channel", channelName(s.channel)}, {"lastCheck", s.lastCheck}};
+	if (s.skipThrough) {
+		j["skipThrough"] = formatVersion(*s.skipThrough);
+	}
+	return writeJsonFile(updaterJsonPath, j);
+}
+
+std::optional<PendingUpdate> loadPending(const std::string &pendingJsonPath)
+{
+	const auto j = readJsonFile(pendingJsonPath);
+	if (!j) {
+		return std::nullopt;
+	}
+
+	const auto version = parseVersion(stringField(*j, "version"));
+	const std::string sha256 = toLower(stringField(*j, "sha256"));
+	if (!version || !isSha256Hex(sha256)) {
+		return std::nullopt;
+	}
+
+	return PendingUpdate{*version, sha256};
+}
+
+bool savePending(const std::string &pendingJsonPath, const PendingUpdate &p)
+{
+	return writeJsonFile(pendingJsonPath, json{{"version", formatVersion(p.version)}, {"sha256", p.sha256}});
+}
+
+std::vector<CfVersion> listInstalledVersions(const std::string &installedDir)
+{
+	std::vector<CfVersion> out;
+	std::error_code ec;
+	fs::directory_iterator it(fs::u8path(installedDir), ec);
+	if (ec) {
+		return out;
+	}
+
+	for (; it != fs::directory_iterator(); it.increment(ec)) {
+		if (ec) {
+			break;
+		}
+		std::error_code fileEc;
+		if (!it->is_regular_file(fileEc)) {
+			continue;
+		}
+		const fs::path name = it->path().filename();
+		if (name.extension() != ".exe") {
+			continue;
+		}
+		if (auto v = parseVersion(name.stem().u8string())) {
+			out.push_back(*v);
+		}
+	}
+	return out;
+}
+
+} // namespace cf
