@@ -89,15 +89,20 @@ jobs:
           body=$(mktemp)
           if ! git merge --no-ff "refs/tags/$tag" -m "merge upstream $tag"; then
             conflicts=$(git diff --name-only --diff-filter=U)
-            git merge --abort
+            # A failure without conflicts may leave no merge in progress, so fall back to a reset.
+            git merge --abort 2> /dev/null || git reset --hard -q HEAD
             {
               echo "Merging upstream OBS Studio \`$tag\` into \`$DEFAULT_BRANCH\` stopped with conflicts. Nothing was pushed or released."
               echo
               echo "Conflicting files:"
               echo
-              if [ -n "$conflicts" ]; then printf -- '- `%s`\n' $conflicts; else echo "- (none listed; the merge failed for another reason, see the run log)"; fi
+              if [ -n "$conflicts" ]; then
+                while IFS= read -r f; do printf -- '- `%s`\n' "$f"; done <<< "$conflicts"
+              else
+                echo "- (none listed; the merge failed for another reason, see the run log)"
+              fi
               echo
-              echo "Resolve locally: \`git fetch upstream refs/tags/$tag:refs/tags/$tag\`, \`git switch -c sync/$tag origin/$DEFAULT_BRANCH\`, \`git merge --no-ff $tag\`, fix, push \`sync/$tag\`, then run the build with publish."
+              echo "Resolve locally: \`git fetch upstream refs/tags/$tag:refs/tags/$tag\`, \`git switch -c sync/$tag origin/$DEFAULT_BRANCH\`, \`git merge --no-ff $tag\`, fix, push \`sync/$tag\`, push the upstream tag (\`git push origin refs/tags/$tag\`), then run the build with publish."
               echo
               echo "Run: $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
             } > "$body"
@@ -133,7 +138,7 @@ jobs:
             {
               echo "Upstream OBS Studio \`$tag\` merged cleanly, but pushing \`sync/$tag\` failed. Nothing was released."
               echo
-              echo "If the error mentions \`workflows\` permission: the merge changes files under \`.github/workflows/\`, which the workflow token may not push. Repeat the merge locally and push \`sync/$tag\` yourself, then run the build with publish."
+              echo "If the error mentions \`workflows\` permission: the merge changes files under \`.github/workflows/\`, which the workflow token may not push. Repeat the merge locally, push \`sync/$tag\` yourself, push the upstream tag (\`git push origin refs/tags/$tag\`), then run the build with publish."
               echo
               echo '```'
               cat "$push_err"
@@ -144,6 +149,14 @@ jobs:
             open_issue "Upstream $tag: sync branch push failed" "$body"
             exit 1
           fi
+
+          # Upstream may add workflows; only certifried-* workflows may run in this repository.
+          gh api "repos/$GH_REPO/actions/workflows" --paginate \
+            --jq '.workflows[] | select(.state == "active") | select(.path | split("/") | last | startswith("certifried-") | not) | "\(.id) \(.path)"' |
+            while read -r id path; do
+              gh workflow disable "$id"
+              echo "disabled upstream workflow $path ($id)"
+            done
 
           if [ "$rebrand_ok" = true ]; then
             # Pushes made with GITHUB_TOKEN do not start workflows; workflow_dispatch does.

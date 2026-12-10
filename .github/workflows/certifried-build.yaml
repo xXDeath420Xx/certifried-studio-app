@@ -14,8 +14,13 @@ on:
         type: boolean
         default: false
 
+# Least privilege: the build job only reads; the publish job alone can write (release + tag).
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   windows-x64:
@@ -24,17 +29,22 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch
     runs-on: windows-2025-vs2026
     timeout-minutes: 240
+    permissions:
+      contents: read
     defaults:
       run:
         shell: pwsh
     env:
-      GH_TOKEN: ${{ github.token }}
       CONFIG: RelWithDebInfo
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      upstream: ${{ steps.version.outputs.upstream }}
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
           submodules: recursive
+          persist-credentials: false
 
       # OBS's 32-bit sub-configure (cmake/windows/architecture.cmake) does not get OBS_VERSION_OVERRIDE and
       # runs `git describe --tags`, which would pick our v<version> release tags and fail ("v33" is not a
@@ -42,6 +52,23 @@ jobs:
       - name: Drop release tags from the checkout
         shell: bash
         run: git tag -l 'v*' | xargs -r git tag -d
+
+      # A sync/<tag> branch holds a merge of upstream <tag>, but this repo only has the tags pushed to it.
+      # Fetch exactly that upstream tag so version.mjs (git describe) and the official zip use <tag>.
+      - name: Fetch the upstream tag (sync branches)
+        if: startsWith(github.ref_name, 'sync/')
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$REF_NAME" =~ ^sync/([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "sync branch must be named sync/<major>.<minor>.<patch>, got '$REF_NAME'"
+            exit 1
+          fi
+          t="${BASH_REMATCH[1]}"
+          git fetch --no-tags https://github.com/obsproject/obs-studio.git "refs/tags/$t:refs/tags/$t"
+          echo "SYNC_UPSTREAM_TAG=$t" >> "$GITHUB_ENV"
 
       - uses: actions/setup-node@v6
         with:
@@ -62,6 +89,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'version.mjs failed' }
           if ($v -notmatch '^(\d+\.\d+\.\d+)-cf\.\d+$') { throw "bad version: $v" }
           $upstream = $Matches[1]
+          if ($env:SYNC_UPSTREAM_TAG -and $upstream -ne $env:SYNC_UPSTREAM_TAG) {
+            throw "version $v is based on $upstream, but this sync branch is for upstream $env:SYNC_UPSTREAM_TAG"
+          }
           "version=$v" >> $env:GITHUB_OUTPUT
           "upstream=$upstream" >> $env:GITHUB_OUTPUT
           Write-Host "CertiFried Studio $v (upstream OBS Studio $upstream)"
@@ -120,6 +150,8 @@ jobs:
 
       - name: Download official OBS Studio zip
         id: official
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $tag = '${{ steps.version.outputs.upstream }}'
           $name = "OBS-Studio-$tag-Windows-x64.zip"
@@ -212,15 +244,51 @@ jobs:
             out/installer/SHA256SUMS.txt
           if-no-files-found: error
 
-      - name: Publish beta release
-        if: github.event_name == 'workflow_dispatch' && (inputs.publish || startsWith(github.ref_name, 'sync/'))
+  publish:
+    name: Publish beta release
+    needs: windows-x64
+    if: github.event_name == 'workflow_dispatch' && (inputs.publish || startsWith(github.ref_name, 'sync/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.windows-x64.outputs.version }}
+      UPSTREAM: ${{ needs.windows-x64.outputs.upstream }}
+      SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: certifried-studio-${{ needs.windows-x64.outputs.version }}
+          path: release
+
+      - name: Create the prerelease
+        shell: bash
         run: |
-          $v = '${{ steps.version.outputs.version }}'
-          $tag = "v$v"
-          gh release view $tag -R '${{ github.repository }}' *> $null
-          if ($LASTEXITCODE -eq 0) { throw "release $tag already exists; push a new commit to get a new version" }
-          $notes = "Beta build of CertiFried Studio $v, built on OBS Studio ${{ steps.version.outputs.upstream }}. Unsigned. Commit ${{ github.sha }}.`n`nSHA-256:`n``````n$(Get-Content -Raw out/installer/SHA256SUMS.txt)``````"
-          gh release create $tag --prerelease --target '${{ github.sha }}' --title "CertiFried Studio $v (beta)" --notes $notes -R '${{ github.repository }}' `
-            '${{ steps.installer.outputs.setup }}' '${{ steps.portable.outputs.zip }}' out/installer/SHA256SUMS.txt
-          if ($LASTEXITCODE -ne 0) { throw "gh release create failed: $LASTEXITCODE" }
-          gh release view $tag -R '${{ github.repository }}' --json url,assets --jq '.url, (.assets[] | .name + " " + .digest)'
+          set -euo pipefail
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-cf\.[0-9]+$ ]]; then echo "bad version: '$VERSION'"; exit 1; fi
+          tag="v$VERSION"
+          setup="release/CertiFried-Studio-$VERSION-Setup.exe"
+          portable="release/CertiFried-Studio-$VERSION-Portable.zip"
+          for f in "$setup" "$portable" release/SHA256SUMS.txt; do
+            [ -f "$f" ] || { echo "missing $f"; ls -R release; exit 1; }
+          done
+          (cd release && sha256sum -c SHA256SUMS.txt)
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "release $tag already exists; push a new commit to get a new version"
+            exit 1
+          fi
+          notes=$(mktemp)
+          {
+            echo "Beta build of CertiFried Studio $VERSION, built on OBS Studio $UPSTREAM. Unsigned. Commit $SHA."
+            echo
+            echo 'SHA-256:'
+            echo '```'
+            cat release/SHA256SUMS.txt
+            echo '```'
+          } > "$notes"
+          gh release create "$tag" --prerelease --target "$SHA" --title "CertiFried Studio $VERSION (beta)" \
+            --notes-file "$notes" "$setup" "$portable" release/SHA256SUMS.txt
+          gh release view "$tag" --json url,assets --jq '.url, (.assets[] | .name + " " + .digest)'

@@ -106,6 +106,10 @@ Passed on the configure command line in CI:
 | `COMPAT_URL` | empty | win-capture downloads game-capture compatibility data from obsproject.com/obs2_update/win-capture at every start; 33.0.3's `ENABLE_COMPAT_UPDATES` option is not checked in the code, so only the URL can turn it off. With an empty URL the request fails at once with no connection (found by the CI smoke test's no-network check). Because the official `win-capture.dll` has the URL compiled in, `ours.json` ships our built `core/win-capture/win-capture.dll` (and .pdb); the game-capture hooks, inject helpers and offsets tools in `core/win-capture/data/` stay official (`official-required.json`) |
 | `GPU_PRIORITY_VAL` | left unset | it only affects libobs-d3d11. We ship the official, unmodified `libobs-d3d11.dll`, which already has OBS's GPU priority compiled in (spec 10.1) |
 
+## Local builds and our release tags
+
+Our releases are tagged `v<version>` (e.g. `v33.0.3-cf.27`). OBS's 32-bit sub-configure (`cmake/windows/architecture.cmake`) does not receive `OBS_VERSION_OVERRIDE`, so it runs `git describe --tags` (`cmake/common/versionconfig.cmake:11`). Once a `v*` tag is fetched, describe returns it and configure fails with `VERSION "v33.0.3" format invalid`. CI deletes these tags after checkout. Locally, delete them before configuring: `git tag -d $(git tag -l "v*")` (version.mjs only uses the upstream `<major>.<minor>.<patch>` tags).
+
 ## CI smoke test (plan Task 9 step 3)
 
 Decided from the first CI runs on `windows-2025-vs2026` (2026-12-10). The hosted runner has no GPU, but libobs-d3d11 creates a D3D11 device on the Microsoft Basic Render Driver (log: `Loading up D3D11 on adapter Microsoft Basic Render Driver (0)`, `D3D11 loaded successfully, feature level used: b000`). Recording, stats and every other check work there, so the smoke test is a **required** step in `certifried-build.yaml` (no `continue-on-error`), and `certifried-promote.yaml` does not ask for a `smoke-<version>.txt` (`REQUIRE_SMOKE_FILE: 'false'`).
