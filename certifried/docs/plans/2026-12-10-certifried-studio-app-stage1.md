@@ -9,7 +9,7 @@
 **Tech Stack:**
 - OBS 33.0.3 (C/C++17, Qt 6, CMake presets `windows-x64`), Visual Studio 2022, CMake ≥ 3.28.
 - Node.js 22 for tools and tests (`node --test`, global `WebSocket`, no npm dependencies), and Inno Setup 6 for the installer.
-- GitHub Actions (`windows-2022`) and GitHub Releases, plus the `gh` CLI.
+- GitHub Actions (`windows-2025-vs2026`, the same image upstream OBS releases are built on; ruling R17) and GitHub Releases, plus the `gh` CLI.
 
 **Spec:** `certifried/docs/specs/2026-12-08-certifried-studio-app-design.md` (moved there in Task 1 from `docs/superpowers/specs/`). Sections used here: 3, 6.1, 6.2, 6.7, 7 (stage 1), 8, 10.1, 10.3, 10.4, 10.7, 10.8.
 
@@ -23,7 +23,7 @@
 - Install folder: `%LOCALAPPDATA%\Programs\CertiFried Studio App` (Electron Studio uses `%LOCALAPPDATA%\Programs\CertiFried Studio`).
 - Start-menu name is `CertiFried Studio (new)` until Electron Studio is retired.
 - Third-party plugin folder stays shared: `C:\ProgramData\obs-studio\plugins` (spec 10.4). Do not rebrand that path.
-- The scene-collection importer keeps reading `obs-studio/basic/scenes/`, so stock OBS collections stay importable.
+- The scene-collection importer writes imported collections into the app's own `certifried-studio-app/basic/scenes/` (ruling R14: that literal is the importer's write destination); stock OBS collections stay importable through its file picker.
 - Version format: `<upstream>-cf.<n>`, for example `33.0.3-cf.4`. `<n>` = `git rev-list --count <upstream-tag>..HEAD`. Git tags are `v<version>`. A beta is a GitHub prerelease, and promotion flips that release to stable with the same artifacts.
 - No cost: GitHub-hosted runners on the public repo, GitHub Releases, unsigned installers.
 - Nothing leaves the PC: no telemetry, no obsproject.com calls (no update check, What's New, patron list, log or crash upload, or service-list update), and no OAuth integrations. Twitch, YouTube and Restream client IDs are never set.
@@ -98,7 +98,7 @@ certifried/
 - Create: `certifried/README.md`, `certifried/PATCHES.md` (header + empty table), `certifried/measurements/README.md` (header + empty table)
 - Move: `docs/superpowers/specs/*` → `certifried/docs/specs/`, `docs/superpowers/plans/*` → `certifried/docs/plans/`
 
-**Interfaces:** Produces the repo at `C:\Users\crawf\Documents\CertiFried\certifried-studio-app` with branch `main` = tag `33.0.3` + our commits; remote `upstream` = `https://github.com/obsproject/obs-studio.git`.
+**Interfaces:** Produces the local repo (folder `certifried-studio-app`) with branch `main` = tag `33.0.3` + our commits; remote `upstream` = `https://github.com/obsproject/obs-studio.git`.
 
 - [ ] **Step 1 (G1):** Ask the owner to approve the source download. Then, in the folder, move `docs/` aside to `..\_cf-docs-tmp`, and run: `git init -b main`, `git remote add upstream https://github.com/obsproject/obs-studio.git`, `git fetch upstream refs/tags/33.0.3:refs/tags/33.0.3`, `git reset --hard 33.0.3`, `git submodule update --init --recursive`.
 - [ ] **Step 2: Verify.** `git describe --tags` prints `33.0.3`. `git submodule status` shows 3 entries with no leading `-`: `deps/libdshowcapture/src`, `plugins/obs-browser`, `plugins/obs-websocket`.
@@ -115,7 +115,7 @@ certifried/
 - `parseProcessJson(text: string): Array<{name: string, pid: number, wsMB: number, privMB: number, cpuSec: number}>`. The input is PowerShell `Get-Process | Select-Object ProcessName,Id,WorkingSet64,PrivateMemorySize64,CPU | ConvertTo-Json -Compress`.
 - `GROUPS`: `{obs: /^(obs64|certifried-studio|obs-browser-page|obs-ffmpeg-mux)$/i, studio: /^CertiFried Studio$/i, whisper: /^whisper-server$/i, studioHelpers: /^(heart-ble-helper|govee-ble-helper)$/i, veyra: /^veyra/i}`
 - `summarize(samples: Sample[], cores: number): Summary`
-  - `Sample` = `{t: number /*ms*/, stats: GetStatsResponse, record: GetRecordStatusResponse|null, procs: ReturnType<parseProcessJson>}`
+  - `Sample` = `{t: number /*ms*/, stats: GetStatsResponse, record: GetOutputStatusResponse|null /* ruling R11: GetRecordStatus has no frame counters in obs-websocket 5.7.6; use GetOutputStatus on the active adv_file_output/simple_file_output */, procs: ReturnType<parseProcessJson>}`
   - `Summary` = `{durationS, renderSkippedPct, outputSkippedPct, recordSkippedPct, avgFrameRenderMs, p95FrameRenderMs, groups: {[g]: {avgPrivMB, maxPrivMB, avgWsMB, avgCpuPct}}, totalAvgPrivMB}`
 - `parseAudioBuffering(logText: string): {events: number, maxTotalMs: number}`. It matches `/adding (\d+) milliseconds of audio buffering, total audio buffering is now (\d+) milliseconds/`, the format confirmed in `libobs/obs-audio.c`.
 - `compare(baseline: Summary, candidate: Summary, {requireRamBelow: boolean}): {pass: boolean, reasons: string[]}`
@@ -136,11 +136,11 @@ certifried/
     - Equal values pass.
     - With `requireRamBelow`, candidate `totalAvgPrivMB` 2000 vs baseline 1900 fails.
   - `measure.test.mjs`: run the output writer with a summary built from a config whose websocket password is `p@ss-XYZ`. The written JSON and README row must not contain `p@ss-XYZ`.
-- [ ] **Step 2:** Run `node --test certifried/tools/measure/` and expect FAIL (modules not found).
+- [ ] **Step 2:** Run `node --test "certifried/tools/measure/**/*.test.mjs"` (ruling R10) and expect FAIL (modules not found).
 - [ ] **Step 3:** Implement the libs per the Interfaces.
   - `summarize` handles a reset by accumulating deltas per consecutive sample pair and treating a decrease as a new segment, so the delta from the post-reset value is the counter itself.
   - `connectObs` reads the password only from `<config root>/plugin_config/obs-websocket/config.json` (`server_password`), and only when `--password-from-obs-config` is given. The default root is `%APPDATA%\obs-studio`.
-- [ ] **Step 4:** Run `node --test certifried/tools/measure/` and expect PASS.
+- [ ] **Step 4:** Run `node --test "certifried/tools/measure/**/*.test.mjs"` and expect PASS.
 - [ ] **Step 5: Commit.** `feat(measure): session measurement and comparison tool`
 
 ### Task 3: Baseline measurement (spec 10.8): owner session, G3
@@ -189,7 +189,7 @@ certifried/
     - `name << "Studio ";` → `name << "(Studio Mode) ";`
   - Config folder: every `"obs-studio/` and `"obs-studio"` literal used as a **config path** in `frontend/` becomes `"certifried-studio-app/` or `"certifried-studio-app"`. The master tree had them in OBSApp.cpp, OBSApp_Themes.cpp, dialogs/OBSLogViewer.cpp, obs-main.cpp, plugin-manager/PluginManager.cpp, utility/CrashHandler.cpp, utility/CrashHandler_Windows.cpp and widgets/OBSBasic_MainControls.cpp; confirm on 33.0.3. **Excluded, with the reason in PATCHES.md:**
     - `plugin-manager/PluginModuleLoader_Windows.cpp`: shared ProgramData plugins.
-    - `importer/OBSImporter.cpp`: imports from stock OBS.
+    - (superseded by ruling R14: `importer/OBSImporter.cpp` IS renamed, rule C16.)
     - `utility/GoLiveAPI_PostData.cpp` and `utility/models/multitrack-video.hpp`: client identifiers.
     - `updater/updater.cpp`: unused.
     - `libobs-d3d11/*` and `plugins/obs-ffmpeg/*`: not ours, or not paths.
@@ -236,7 +236,7 @@ certifried/
     - (c) an `add` of `bin/64bit/*.dll` overlapping a required file gives an error;
     - (d) an `add` pattern with no build match gives an error.
   - `hasGpuPriority`: true for `Buffer.from('xxD3D11 GPU priority setup successyy')`, false for `Buffer.from('D3D11 GPU priority setup failed')`.
-- [ ] **Step 2:** Run `node --test certifried/build/` and expect FAIL.
+- [ ] **Step 2:** Run `node --test "certifried/build/**/*.test.mjs"` and expect FAIL.
 - [ ] **Step 3:** Implement. Use `tar -xf` (bsdtar ships with Windows) for zip extraction, and simple `*`/`**` matching for globs.
 - [ ] **Step 4:** Run the tests and expect PASS.
 - [ ] **Step 5: Real check (G1).** Run `gh release download 33.0.3 -R obsproject/obs-studio -p "OBS-Studio-33.0.3-Windows-x64.zip" -D out/official`, then `node -e` with `hasGpuPriority` on the extracted `libobs-d3d11.dll`. It prints `true`.
@@ -300,7 +300,7 @@ certifried/
     - `verifyFileSha256` on a temp file `"ab"` with `"fb8e20fc2e4c3f248c60c39bd652f3c1347298bb977b8b4d5903b85055620603"` is true, and with one changed hex digit is false (**Review Focus 1**).
 - [ ] **Step 2:** Configure and build with tests: `cmake --preset windows-x64 -DENABLE_WHATSNEW=OFF -DENABLE_SERVICE_UPDATES=OFF -DCF_UPDATE_REPO=<owner>/certifried-studio-app -DOBS_VERSION_OVERRIDE=$(node certifried/build/version.mjs)` (after `rebrand.mjs --apply`), then `cmake --build --preset windows-x64 --config RelWithDebInfo --target certifried-bridge-tests`. Expect a compile FAIL with missing symbols.
 - [ ] **Step 3:** Implement the version, releases and update-store sources. Use nlohmann_json if `find_package(nlohmann_json)` resolves from OBS deps; otherwise use Qt's `QJsonDocument`, since Qt6::Core is linked anyway. Use `QCryptographicHash::Sha256` for hashing.
-- [ ] **Step 4:** Run `ctest --test-dir build_x64 -C RelWithDebInfo -R certifried` and expect 3/3 passed.
+- [ ] **Step 4:** Run `ctest --test-dir build_x64/certifried/plugins -C RelWithDebInfo` (ruling R22) and expect 3/3 passed.
 - [ ] **Step 5:** Implement `updater.cpp`, `updates-dialog.cpp` and `plugin-main.cpp`. Network calls use Qt6::Network (`QNetworkAccessManager`), are made only by the updater, and only to `api.github.com` and the asset URL GitHub returns.
 - [ ] **Step 6:** Build the full tree with `cmake --build --preset windows-x64 --config RelWithDebInfo`, then `cmake --install build_x64 --config RelWithDebInfo --prefix out/install`. `out/install/core/certifried-bridge/` exists, and `out/install/bin/64bit/certifried-studio.exe` exists. In the configure output, confirm that Twitch/YouTube/Restream integrations are reported disabled, because no client IDs are set.
 - [ ] **Step 7: Commit.** `feat(bridge): plugin skeleton with GitHub Releases updater and rollback`
@@ -373,10 +373,10 @@ Checks:
 **Files:** `.github/workflows/certifried-build.yaml`, `certifried-upstream-watch.yaml`, `certifried-promote.yaml`
 
 **certifried-build.yaml**
-- Triggers: `push` to `main`, `workflow_dispatch` with input `publish: boolean`. Runner: `windows-2022`. Permissions: `contents: write`.
+- Triggers: `push` to `main`, `workflow_dispatch` with input `publish: boolean`. Runner: `windows-2025-vs2026` (ruling R17). Permissions: `contents: write`.
 - Steps:
   1. Checkout with `fetch-depth: 0` and `submodules: recursive`. Set up Node 22.
-  2. `node --test certifried/`.
+  2. `node --test "certifried/**/*.test.mjs"`.
   3. `node certifried/build/rebrand.mjs --apply`.
   4. Read the version from `node certifried/build/version.mjs`.
   5. Configure with the overrides from PATCHES.md, using `actions/cache` for `.deps`. Build RelWithDebInfo. Run `ctest -R certifried`. Install to `out/install`.
