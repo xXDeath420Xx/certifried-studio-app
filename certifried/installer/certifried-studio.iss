@@ -34,9 +34,10 @@
 
 [Setup]
 AppId={{8F3C2A51-6B7D-4E2F-9A10-3C5D7E9B1F42}
-AppName=CertiFried Studio
+; R25: "(new)" during coexistence with Electron Studio, matching the Start menu group. Exe name and AppId unchanged.
+AppName=CertiFried Studio (new)
 AppVersion={#AppVersion}
-AppVerName=CertiFried Studio {#AppVersion}
+AppVerName=CertiFried Studio (new) {#AppVersion}
 AppPublisher=CertiFried
 AppPublisherURL=https://github.com/xXDeath420Xx/certifried-studio-app
 AppSupportURL=https://github.com/xXDeath420Xx/certifried-studio-app
@@ -94,7 +95,7 @@ Name: "{group}\CertiFried Studio"; Filename: "{app}\bin\64bit\certifried-studio.
 Name: "{group}\Uninstall CertiFried Studio"; Filename: "{uninstallexe}"
 
 [Run]
-Filename: "{app}\bin\64bit\certifried-studio.exe"; WorkingDir: "{app}\bin\64bit"; Description: "{cm:LaunchProgram,CertiFried Studio}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\bin\64bit\certifried-studio.exe"; WorkingDir: "{app}\bin\64bit"; Description: "{cm:LaunchProgram,CertiFried Studio (new)}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 ; Files the app may create next to itself at runtime (for example Python __pycache__ folders).
@@ -117,6 +118,7 @@ const
     plugins/win-dshow/virtualcam-module/virtualcam-guid.h.in, and the key the packaged
     official virtualcam-install.bat checks. }
   VirtualCamClsidKey = 'SOFTWARE\Classes\CLSID\{A3FCE0F5-3493-419F-958A-ABA1250EC20B}';
+  OurRegParentKey = 'Software\CertiFried';
   OurRegKey = 'Software\CertiFried\CertiFried Studio App';
   VirtualCamMarker = 'VirtualCamRegisteredByInstaller';
   VcRuntimeKey = 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64';
@@ -446,8 +448,47 @@ begin
     Log('PrepareToInstall: ' + Result);
 end;
 
-{ Keeps the newest Keep backups (names start with the yyyy-mm-dd_hhnnss stamp, so name order is age order). }
-procedure PruneBackups(const BackupsDir: String; const Keep: Integer);
+function IsDigitAt(const S: String; const I: Integer): Boolean;
+begin
+  Result := (I <= Length(S)) and (S[I] >= '0') and (S[I] <= '9');
+end;
+
+{ True for <yyyy-mm-dd_hhnnss>-before-<v> and <yyyy-mm-dd_hhnnss>-before-<v>-<n>, the names BackupSettings makes. }
+function IsBackupName(const Name: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := (Length(Name) > 25) and (Pos('\', Name) = 0) and (Pos('/', Name) = 0) and
+    (Copy(Name, 5, 1) = '-') and (Copy(Name, 8, 1) = '-') and (Copy(Name, 11, 1) = '_') and
+    (Copy(Name, 18, 8) = '-before-');
+  if not Result then
+    Exit;
+  for I := 1 to 17 do
+    if (I <> 5) and (I <> 8) and (I <> 11) and not IsDigitAt(Name, I) then begin
+      Result := False;
+      Exit;
+    end;
+end;
+
+function BackupsDir: String;
+begin
+  Result := SettingsDir + '\backups';
+end;
+
+{ Deletes one backup folder: only a direct child of backups\ with a backup name. }
+procedure DeleteBackupFolder(const Name: String);
+begin
+  if not IsBackupName(Name) then begin
+    Log('Not deleting ' + Name + ': not a backup folder name');
+    Exit;
+  end;
+  if not DelTree(BackupsDir + '\' + Name, True, True, True) then
+    Log('Could not fully remove ' + BackupsDir + '\' + Name);
+end;
+
+{ Keeps the newest Keep backups. Names start with the yyyy-mm-dd_hhnnss stamp and a same-second
+  repeat only appends -<n>, so name order is age order. }
+procedure PruneBackups(const Keep: Integer);
 var
   FindRec: TFindRec;
   Names: TStringList;
@@ -459,9 +500,8 @@ begin
       try
         repeat
           if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
-             (FindRec.Name <> '.') and (FindRec.Name <> '..') and
-             (Length(FindRec.Name) > 17) and (FindRec.Name[1] >= '0') and (FindRec.Name[1] <= '9') and
-             (Pos('-before-', FindRec.Name) > 0) then
+             ((FindRec.Attributes and FILE_ATTRIBUTE_REPARSE_POINT) = 0) and
+             IsBackupName(FindRec.Name) then
             Names.Add(FindRec.Name);
         until not FindNext(FindRec);
       finally
@@ -471,18 +511,19 @@ begin
     Names.Sort;
     for I := 0 to Names.Count - Keep - 1 do begin
       Log('Removing old backup ' + Names[I]);
-      if not DelTree(BackupsDir + '\' + Names[I], True, True, True) then
-        Log('Could not fully remove ' + BackupsDir + '\' + Names[I]);
+      DeleteBackupFolder(Names[I]);
     end;
   finally
     Names.Free;
   end;
 end;
 
-{ Copies the settings folder to backups\<yyyy-mm-dd_hhnnss>-before-<v>\. Returns False if the copy failed. }
+{ Copies the settings folder to backups\<yyyy-mm-dd_hhnnss>-before-<v>\ (-2, -3, ... appended on a
+  same-second repeat). Prunes to the newest KeepBackups only when the copy succeeded; an incomplete
+  copy is deleted instead of being counted. Returns False if the copy failed. }
 function BackupSettings: Boolean;
 var
-  BackupsDir, Stamp, Target: String;
+  Base, Name: String;
   N: Integer;
 begin
   Result := True;
@@ -490,19 +531,21 @@ begin
     Log('No settings folder yet; no backup needed');
     Exit;
   end;
-  BackupsDir := SettingsDir + '\backups';
-  Stamp := GetDateTimeString('yyyy/mm/dd_hhnnss', '-', ':');
-  Target := BackupsDir + '\' + Stamp + '-before-{#AppVersion}';
+  Base := GetDateTimeString('yyyy/mm/dd_hhnnss', '-', ':') + '-before-{#AppVersion}';
+  Name := Base;
   N := 2;
-  while DirExists(Target) or FileExists(Target) do begin
-    Target := BackupsDir + '\' + Stamp + '-' + IntToStr(N) + '-before-{#AppVersion}';
+  while DirExists(BackupsDir + '\' + Name) or FileExists(BackupsDir + '\' + Name) do begin
+    Name := Base + '-' + IntToStr(N);
     N := N + 1;
   end;
-  Log('Backing up ' + SettingsDir + ' to ' + Target);
-  Result := CopyTree(SettingsDir, Target, '', BackupExcludes);
-  if not Result then
-    Log('The backup is incomplete: ' + Target);
-  PruneBackups(BackupsDir, KeepBackups);
+  Log('Backing up ' + SettingsDir + ' to ' + BackupsDir + '\' + Name);
+  Result := CopyTree(SettingsDir, BackupsDir + '\' + Name, '', BackupExcludes);
+  if Result then
+    PruneBackups(KeepBackups)
+  else begin
+    Log('The backup is incomplete; removing it and keeping the older backups: ' + Name);
+    DeleteBackupFolder(Name);
+  end;
 end;
 
 { Copies (never moves) stock OBS settings into the settings folder. Only reads %APPDATA%\obs-studio. }
@@ -671,6 +714,16 @@ begin
   PruneInstallersAndWriteRecords(Dir, '{#AppVersion}', Hash);
 end;
 
+{ Runs one of the official virtualcam .bat files elevated (UAC prompt) and waits for it.
+  The .bat ends with "pause", so it is run as: cmd.exe /S /C "echo.| "<bat>""
+  /S makes cmd strip exactly the first and the last quote of everything after /C, leaving
+  echo.| "<bat>"  -- the quoted path survives spaces, and pause reads the piped empty line. }
+function RunVirtualCamBatElevated(const Bat: String; var ErrorCode: Integer): Boolean;
+begin
+  Result := ShellExec('runas', ExpandConstant('{cmd}'), '/S /C "echo.| "' + Bat + '""',
+    ExtractFileDir(Bat), SW_HIDE, ewWaitUntilTerminated, ErrorCode);
+end;
+
 procedure RegisterVirtualCam;
 var
   Bat: String;
@@ -685,8 +738,8 @@ begin
     Log('Not found: ' + Bat);
     Exit;
   end;
-  { The official .bat checks for admin, registers both DLLs with regsvr32, then waits for a key press. }
-  if not ShellExec('runas', Bat, '', ExtractFileDir(Bat), SW_SHOWNORMAL, ewWaitUntilTerminated, ErrorCode) then
+  { The official .bat checks for admin and registers both DLLs with regsvr32. }
+  if not RunVirtualCamBatElevated(Bat, ErrorCode) then
     Log('Virtual camera registration did not run: ' + SysErrorMessage(ErrorCode))
   else if IsVirtualCamRegistered then begin
     RegWriteDWordValue(HKCU, OurRegKey, VirtualCamMarker, 1);
@@ -725,7 +778,8 @@ end;
 
 { ---------------------------------------------------------------- uninstall events }
 
-{ Unregisters the virtual camera only if this installer registered it and it still points into this app. }
+{ Unregisters the virtual camera only if this installer registered it and it still points into this app.
+  The marker is removed only once the CLSID is verifiably gone; then the empty keys are cleaned up. }
 procedure UnregisterVirtualCamIfOurs;
 var
   Marker: Cardinal;
@@ -739,6 +793,9 @@ begin
   Server := '';
   if not IsVirtualCamRegistered then
     Log('The virtual camera is no longer registered; nothing to unregister')
+  else if UninstallSilent then
+    { Unregistering needs a UAC prompt, which a silent uninstall must not show. }
+    Log('Silent uninstall: not unregistering the virtual camera (needs administrator); keeping the marker')
   else if RegQueryStringValue(HKLM64, VirtualCamClsidKey + '\InprocServer32', '', Server) and
      not PathIsOrIsInside(Server, AppDir) then
     Log('The virtual camera now belongs to another program (' + Server + '); leaving it registered')
@@ -746,10 +803,17 @@ begin
     Bat := AppDir + '\core\win-dshow\data\virtualcam-uninstall.bat';
     if not FileExists(Bat) then
       Log('Not found: ' + Bat)
-    else if not ShellExec('runas', Bat, '', ExtractFileDir(Bat), SW_SHOWNORMAL, ewWaitUntilTerminated, ErrorCode) then
+    else if not RunVirtualCamBatElevated(Bat, ErrorCode) then
       Log('Virtual camera unregistration did not run: ' + SysErrorMessage(ErrorCode));
   end;
-  RegDeleteValue(HKCU, OurRegKey, VirtualCamMarker);
+  if IsVirtualCamRegistered then
+    Log('The virtual camera is still registered; keeping the marker')
+  else begin
+    RegDeleteValue(HKCU, OurRegKey, VirtualCamMarker);
+    RegDeleteKeyIfEmpty(HKCU, OurRegKey);
+    RegDeleteKeyIfEmpty(HKCU, OurRegParentKey);
+    Log('Virtual camera unregistered; marker removed');
+  end;
 end;
 
 procedure RemoveSettingsFolder;

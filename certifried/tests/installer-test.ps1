@@ -5,8 +5,8 @@
 .DESCRIPTION
   RUN THIS ONLY ON A DISPOSABLE RUNNER OR VM, NEVER ON THE OWNER'S PC.
   It writes a fixture into %APPDATA%\obs-studio, installs into the user profile,
-  re-installs, and uninstalls. It refuses to run unless -Disposable is given or
-  GITHUB_ACTIONS is "true".
+  re-installs, and uninstalls. Without -Disposable it refuses to run unless GITHUB_ACTIONS
+  is "true" and %APPDATA%\obs-studio does not exist yet.
 
   Steps and asserts:
     - creates %APPDATA%\obs-studio\basic\scenes\Fixture.json and global.ini, and hashes
@@ -14,8 +14,9 @@
     - installs with /VERYSILENT /SUPPRESSMSGBOXES /TASKS=copyobs;
     - asserts the app and the copied settings exist, no .pdb or package bookkeeping was
       installed, updates\installed\<v>.exe exists, and installed.json records its SHA-256 (R23);
-    - re-runs the installer the way the updater does (no /TASKS) and asserts exactly
-      1 folder under backups\;
+    - edits the copied scene collection to {"name":"UserEdited"}, re-runs the installer the way
+      the updater does (no /TASKS), and asserts exactly 1 folder under backups\, that the backup
+      holds the UserEdited state, and that the update did not re-copy OBS settings over it;
     - uninstalls with /VERYSILENT and asserts the app folder is gone and the settings stay;
     - asserts %APPDATA%\obs-studio and the Electron Studio folders are byte-identical
       before and after (Review Focus 4).
@@ -60,6 +61,8 @@ function Get-TreeHashes([string] $Root) {
 # Runs an installer or uninstaller, waits up to $TimeoutSeconds, returns its exit code.
 function Invoke-Silently([string] $Exe, [string[]] $Arguments) {
     $p = Start-Process -FilePath $Exe -ArgumentList $Arguments -PassThru
+    # Opening the handle now keeps ExitCode readable after the process exits.
+    $null = $p.Handle
     if (-not $p.WaitForExit($TimeoutSeconds * 1000)) {
         try { $p.Kill() } catch { }
         Fail "$([System.IO.Path]::GetFileName($Exe)) finished within $TimeoutSeconds s" 'it may be waiting on a message box'
@@ -69,10 +72,17 @@ function Invoke-Silently([string] $Exe, [string[]] $Arguments) {
 
 # ---------------------------------------------------------------- guard and inputs
 
-if (-not $Disposable -and $env:GITHUB_ACTIONS -ne 'true') {
-    Write-Host 'Refusing to run: this test writes into %APPDATA%\obs-studio and installs into the user profile.'
-    Write-Host 'Run it only on a disposable runner or VM, with -Disposable.'
-    exit 2
+if (-not $Disposable) {
+    if ($env:GITHUB_ACTIONS -ne 'true') {
+        Write-Host 'Refusing to run: this test writes into %APPDATA%\obs-studio and installs into the user profile.'
+        Write-Host 'Run it only on a disposable runner or VM, with -Disposable.'
+        exit 2
+    }
+    if (Test-Path -LiteralPath (Join-Path $env:APPDATA 'obs-studio')) {
+        Write-Host 'Refusing to run: %APPDATA%\obs-studio already exists, so this may be a real OBS Studio profile.'
+        Write-Host 'Run it only on a disposable runner or VM, with -Disposable.'
+        exit 2
+    }
 }
 if (-not (Test-Path -LiteralPath $Installer -PathType Leaf)) {
     Write-Host "Installer not found: $Installer"
@@ -170,20 +180,26 @@ Assert-InstalledRecord 'install 1'
 
 # ---------------------------------------------------------------- 2. re-install, as the updater runs it
 
+# Edit the copied scene collection so a silent update re-copying OBS settings would show up.
+$userEditedJson = '{"name":"UserEdited"}'
+[System.IO.File]::WriteAllText($copiedFixture, $userEditedJson)
+
 $code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$(Join-Path $LogDir 'cf-install-2.log')`"")
 Check ($code -eq 0) 'install 2: exit code 0' "exit code $code"
 
 $backups = @(Get-ChildItem -LiteralPath $BackupsDir -Directory -Force -ErrorAction SilentlyContinue)
 Check ($backups.Count -eq 1) 'install 2: exactly 1 folder under backups\' "$($backups.Count) found"
 $backup = $backups[0].FullName
-$pattern = '^\d{4}-\d{2}-\d{2}_\d{6}(-\d+)?-before-' + [regex]::Escape($Version) + '$'
+$pattern = '^\d{4}-\d{2}-\d{2}_\d{6}-before-' + [regex]::Escape($Version) + '(-\d+)?$'
 Check ($backups[0].Name -match $pattern) 'install 2: backup folder is named <yyyy-mm-dd_hhnnss>-before-<v>' $backups[0].Name
-Check (Test-Path -LiteralPath (Join-Path $backup 'basic\scenes\Fixture.json') -PathType Leaf) 'install 2: backup holds the scene collection'
+$backupFixture = Join-Path $backup 'basic\scenes\Fixture.json'
+Check (Test-Path -LiteralPath $backupFixture -PathType Leaf) 'install 2: backup holds the scene collection'
+Check ([System.IO.File]::ReadAllText($backupFixture) -eq $userEditedJson) 'install 2: backup holds the pre-update (UserEdited) scene collection' ([System.IO.File]::ReadAllText($backupFixture))
 foreach ($n in @('backups', 'updates')) {
     Check (-not (Test-Path -LiteralPath (Join-Path $backup $n))) "install 2: backup excludes $n\"
 }
 Check (Test-Path -LiteralPath $copiedFixture -PathType Leaf) 'install 2: settings kept'
-Check ([System.IO.File]::ReadAllText($copiedFixture) -eq $fixtureJson) 'install 2: scene collection unchanged'
+Check ([System.IO.File]::ReadAllText($copiedFixture) -eq $userEditedJson) 'install 2: silent update did not re-copy OBS settings (UserEdited kept)' ([System.IO.File]::ReadAllText($copiedFixture))
 $keptExes = @(Get-ChildItem -LiteralPath $InstalledDir -File -Filter '*.exe')
 Check ($keptExes.Count -eq 1) 'install 2: one kept installer for one version' "$($keptExes.Count) found"
 Assert-InstalledRecord 'install 2'
