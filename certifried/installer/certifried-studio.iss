@@ -401,8 +401,9 @@ begin
       Copying := CopyingA;
       Notice := ReadmeLicenceSection(Readme);
       if Notice <> '' then begin
-        Text := Notice + #13#10#13#10 + '------------------------------------------------------------' +
-          #13#10#13#10 + Copying;
+        // ISPP reads any line that starts with # as a directive, so no continuation line may start with #13.
+        Text := Notice + #13#10#13#10 + '------------------------------------------------------------' + #13#10#13#10 +
+          Copying;
         WizardForm.LicenseMemo.RTFText := Text;
       end;
     end;
