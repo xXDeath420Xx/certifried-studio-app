@@ -1,0 +1,37 @@
+const REPO = 'xXDeath420Xx/certifried-studio-app';
+const TAG = /^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
+
+export function parseArgs(argv) {
+  const out = { packageDir: null, attachTo: null, scratch: false };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--package') {
+      out.packageDir = argv[++i];
+      if (!out.packageDir) throw new Error('--package needs a path');
+    } else if (a === '--attach-to-release') {
+      out.attachTo = argv[++i];
+      if (!out.attachTo || !TAG.test(out.attachTo)) throw new Error('--attach-to-release needs a tag like vX.Y.Z');
+    } else if (a === '--scratch') {
+      out.scratch = true;
+    } else {
+      throw new Error(`unknown argument: ${a}`);
+    }
+  }
+  if (!out.packageDir) throw new Error('--package <dir> is required');
+  return out;
+}
+
+// checks: [{name, pass, detail?}]. Details go to a separate list so the PASS/FAIL lines stay machine-readable.
+export function formatReport(checks) {
+  const lines = checks.map((c) => `${c.pass ? 'PASS' : 'FAIL'} ${c.name}`);
+  const ok = checks.length > 0 && checks.every((c) => c.pass);
+  lines.push(`RESULT ${ok ? 'PASS' : 'FAIL'}`);
+  const details = checks.filter((c) => !c.pass && c.detail).map((c) => `${c.name}: ${c.detail}`);
+  return { lines, ok, details };
+}
+
+export function attachCommand(tag, dir) {
+  const version = tag.replace(/^v/, '');
+  const file = `${dir}/smoke-${version}.txt`;
+  return { file, args: ['release', 'upload', tag, file, '--clobber', '-R', REPO] };
+}

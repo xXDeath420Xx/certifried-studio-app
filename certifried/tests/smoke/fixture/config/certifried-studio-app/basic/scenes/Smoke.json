@@ -1,0 +1,56 @@
+{
+  "current_program_scene": "Scene",
+  "current_scene": "Scene",
+  "current_transition": "Fade",
+  "groups": [],
+  "modules": {},
+  "name": "Smoke",
+  "preview_locked": false,
+  "quick_transitions": [],
+  "saved_projectors": [],
+  "scaling_enabled": false,
+  "scene_order": [{ "name": "Scene" }],
+  "sources": [
+    {
+      "id": "color_source_v3",
+      "versioned_id": "color_source_v3",
+      "name": "Color",
+      "uuid": "11111111-2222-4333-8444-555555555555",
+      "enabled": true,
+      "muted": false,
+      "volume": 1.0,
+      "settings": { "color": 4278190335, "width": 1280, "height": 720 }
+    },
+    {
+      "id": "scene",
+      "versioned_id": "scene",
+      "name": "Scene",
+      "uuid": "66666666-7777-4888-8999-aaaaaaaaaaaa",
+      "enabled": true,
+      "muted": false,
+      "volume": 1.0,
+      "settings": {
+        "id_counter": 1,
+        "custom_size": false,
+        "items": [
+          {
+            "name": "Color",
+            "source_uuid": "11111111-2222-4333-8444-555555555555",
+            "id": 1,
+            "visible": true,
+            "locked": false,
+            "pos": { "x": 0.0, "y": 0.0 },
+            "scale": { "x": 1.0, "y": 1.0 },
+            "rot": 0.0,
+            "align": 5,
+            "bounds_type": 0,
+            "bounds_align": 0,
+            "bounds": { "x": 0.0, "y": 0.0 }
+          }
+        ]
+      }
+    }
+  ],
+  "transition_duration": 300,
+  "transitions": []
+}

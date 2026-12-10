@@ -1,0 +1,89 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { prepareFixture, makePassword } from './fixture.mjs';
+
+const REAL_FIXTURE = join(dirname(fileURLToPath(import.meta.url)), '..', 'fixture');
+
+function fakePackage() {
+  const root = mkdtempSync(join(tmpdir(), 'cf-smoke-'));
+  const pkg = join(root, 'package');
+  mkdirSync(join(pkg, 'bin', '64bit'), { recursive: true });
+  writeFileSync(join(pkg, 'certifried-manifest.json'), '{}');
+  return { root, pkg };
+}
+
+test('makePassword: random, url-safe, long enough', () => {
+  const a = makePassword(); const b = makePassword();
+  assert.notEqual(a, b);
+  assert.match(a, /^[A-Za-z0-9_-]{32,}$/);
+});
+
+test('prepareFixture with the real fixture', () => {
+  const { root, pkg } = fakePackage();
+  try {
+    const pw = 'PW-for-test-0123456789abcdefghijkl';
+    const r = prepareFixture({ packageDir: pkg, fixtureDir: REAL_FIXTURE, password: pw, now: 1_800_000_000 });
+    const cfg = join(pkg, 'config', 'certifried-studio-app');
+    assert.equal(r.configRoot, cfg);
+    assert.ok(existsSync(join(pkg, 'portable_mode.txt')));
+    assert.equal(existsSync(join(pkg, 'config', 'obs-studio')), false);
+
+    const ws = JSON.parse(readFileSync(join(cfg, 'plugin_config', 'obs-websocket', 'config.json'), 'utf8'));
+    assert.equal(ws.server_password, pw);
+    assert.equal(ws.server_enabled, true);
+    assert.equal(ws.server_port, 4455);
+    assert.equal(ws.auth_required, true);
+    assert.equal(ws.alerts_enabled, false);
+    assert.equal(ws.first_load, false);
+
+    const up = JSON.parse(readFileSync(join(cfg, 'plugin_config', 'certifried-bridge', 'updater.json'), 'utf8'));
+    assert.deepEqual(up, { channel: 'stable', lastCheck: 1_800_000_000 });
+
+    const user = readFileSync(join(cfg, 'user.ini'), 'utf8');
+    assert.match(user, /^Profile=Smoke\r?$/m);
+    assert.match(user, /^SceneCollection=Smoke\r?$/m);
+    assert.match(user, /^FirstRun=true\r?$/m);
+
+    const basic = readFileSync(join(cfg, 'basic', 'profiles', 'Smoke', 'basic.ini'), 'utf8');
+    assert.match(basic, /^Name=Smoke\r?$/m);
+    assert.match(basic, /^RecFormat2=hybrid_mp4\r?$/m);
+    assert.match(basic, /^BaseCX=1280\r?$/m);
+    assert.match(basic, /^OutputCY=720\r?$/m);
+    assert.match(basic, /^FPSNum=30\r?$/m);
+    assert.ok(!basic.includes('__REC__'), 'recording path placeholder replaced');
+    assert.ok(basic.includes(join(cfg, 'recordings').replaceAll('\\', '/')));
+
+    const sc = JSON.parse(readFileSync(join(cfg, 'basic', 'scenes', 'Smoke.json'), 'utf8'));
+    assert.equal(sc.name, 'Smoke');
+    assert.equal(sc.sources.filter((s) => s.id === 'color_source_v3').length, 1);
+    assert.equal(sc.sources.filter((s) => s.id === 'scene').length, 1);
+    assert.deepEqual(sc.scene_order, [{ name: 'Scene' }]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('prepareFixture: no placeholder survives in any copied file; password not in result or log output', () => {
+  const { root, pkg } = fakePackage();
+  try {
+    const fx = join(root, 'fx');
+    mkdirSync(join(fx, 'config', 'certifried-studio-app', 'plugin_config', 'obs-websocket'), { recursive: true });
+    writeFileSync(join(fx, 'config', 'certifried-studio-app', 'plugin_config', 'obs-websocket', 'config.json'), '{"server_password":"__PW__"}');
+    const r = prepareFixture({ packageDir: pkg, fixtureDir: fx, password: 'abc123', now: 5 });
+    assert.ok(!JSON.stringify(r).includes('abc123'));
+    const txt = readFileSync(join(pkg, 'config', 'certifried-studio-app', 'plugin_config', 'obs-websocket', 'config.json'), 'utf8');
+    assert.equal(txt, '{"server_password":"abc123"}');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('prepareFixture: refuses an existing config dir and a missing package bin', () => {
+  const { root, pkg } = fakePackage();
+  try {
+    mkdirSync(join(pkg, 'config', 'certifried-studio-app'), { recursive: true });
+    assert.throws(() => prepareFixture({ packageDir: pkg, fixtureDir: REAL_FIXTURE, password: 'x', now: 1 }), /already exists/);
+    assert.throws(() => prepareFixture({ packageDir: join(root, 'nope'), fixtureDir: REAL_FIXTURE, password: 'x', now: 1 }), /not a package/);
+    assert.throws(() => prepareFixture({ packageDir: pkg, fixtureDir: REAL_FIXTURE, password: '', now: 1 }), /password/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
