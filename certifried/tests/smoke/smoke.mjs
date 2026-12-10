@@ -166,6 +166,13 @@ async function run(args) {
     // 1 portable-config
     const logsDir = join(configRoot, 'logs');
     const log = newestLog(logsDir);
+    // CI: keep the app logs (CF_SMOKE_LOG_DIR), which the scratch cleanup below deletes. Never affects the result.
+    if (process.env.CF_SMOKE_LOG_DIR) {
+      for (const sub of ['logs', 'crashes']) {
+        if (!existsSync(join(configRoot, sub))) continue;
+        try { cpSync(join(configRoot, sub), join(resolve(process.env.CF_SMOKE_LOG_DIR), sub), { recursive: true }); } catch (e) { console.error(`smoke: could not copy ${sub}: ${e.message}`); }
+      }
+    }
     add('portable-config', !!log && !existsSync(join(pkg, 'config', 'obs-studio')), log ? 'config/obs-studio was created' : `no log in ${logsDir}`);
 
     // 6 bridge-loaded, 7 modules
