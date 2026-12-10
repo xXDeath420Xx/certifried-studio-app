@@ -58,6 +58,7 @@ Count-based rules (e.g. C01) cannot tell a config literal from another literal; 
 | H12 | frontend/utility/AutoUpdateThread.cpp | `WIN_UPDATER_URL` default → `""` | same as H09 |
 | H13 | frontend/dialogs/OBSAbout.cpp | `new RemoteTextThread("https://obsproject.com/patreon/about-box.json", …)` → `RemoteTextThread("", …)` | H01 already skips the fetch; this removes the literal even if the dead branch is not optimised away |
 | H14 | frontend/oauth/AuthListener.cpp | `#define LOGO_URL "https://obsproject.com/assets/images/new_icon_small-r.png"` → `""` | the OAuth redirect page must not load an image from obsproject.com (unreachable without OAuth, but the string would ship) |
+| H15 | frontend/utility/WhatsNewInfoThread.cpp | `#define WIN_WHATSNEW_URL "https://obsproject.com/update_studio/whatsnew.json"` → `""` | What's New is off (`ENABLE_WHATSNEW=OFF`), but the file is still compiled on Windows, so the default URL would stay in the exe and fail the URL scan (same as H09) |
 | V01 | frontend/cmake/windows/obs.rc.in | CompanyName "OBS" → "CertiFried" | exe version info is hard-coded here, not taken from bootstrap.cmake |
 | V02 | frontend/cmake/windows/obs.rc.in | FileDescription "OBS Studio" → "CertiFried Studio" | Task Manager shows FileDescription |
 | V03 | frontend/cmake/windows/obs.rc.in | ProductName "OBS Studio" → "CertiFried Studio" | exe properties |
