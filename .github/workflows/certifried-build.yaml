@@ -140,11 +140,10 @@ jobs:
           node certifried/build/scan-urls.mjs out/package
           if ($LASTEXITCODE -ne 0) { throw "URL scan failed: $LASTEXITCODE" }
 
-      # Runs on its own scratch copy of out/package (R26).
-      # continue-on-error: decided from the first CI run, see certifried/PATCHES.md (CI smoke test).
+      # Runs on its own scratch copy of out/package (R26). Required: the runner creates a D3D11 device
+      # (Microsoft Basic Render Driver), see certifried/PATCHES.md (CI smoke test).
       - name: Smoke test
         id: smoke
-        continue-on-error: true
         env:
           CF_SMOKE_LOG_DIR: ${{ github.workspace }}/out/smoke/app
         run: |

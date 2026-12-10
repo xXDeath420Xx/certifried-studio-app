@@ -105,3 +105,18 @@ Passed on the configure command line in CI:
 | `OAUTH_BASE_URL` | `http://127.0.0.1/oauth-disabled/` | OAuth integrations are not compiled (no client IDs); removes the last obsproject.com string from the exe |
 | `COMPAT_URL` | empty | win-capture downloads game-capture compatibility data from obsproject.com/obs2_update/win-capture at every start; 33.0.3's `ENABLE_COMPAT_UPDATES` option is not checked in the code, so only the URL can turn it off. With an empty URL the request fails at once with no connection (found by the CI smoke test's no-network check). Because the official `win-capture.dll` has the URL compiled in, `ours.json` ships our built `core/win-capture/win-capture.dll` (and .pdb); the game-capture hooks, inject helpers and offsets tools in `core/win-capture/data/` stay official (`official-required.json`) |
 | `GPU_PRIORITY_VAL` | left unset | it only affects libobs-d3d11. We ship the official, unmodified `libobs-d3d11.dll`, which already has OBS's GPU priority compiled in (spec 10.1) |
+
+## CI smoke test (plan Task 9 step 3)
+
+Decided from the first CI runs on `windows-2025-vs2026` (2026-12-10). The hosted runner has no GPU, but libobs-d3d11 creates a D3D11 device on the Microsoft Basic Render Driver (log: `Loading up D3D11 on adapter Microsoft Basic Render Driver (0)`, `D3D11 loaded successfully, feature level used: b000`). Recording, stats and every other check work there, so the smoke test is a **required** step in `certifried-build.yaml` (no `continue-on-error`), and `certifried-promote.yaml` does not ask for a `smoke-<version>.txt` (`REQUIRE_SMOKE_FILE: 'false'`).
+
+The first runs found two real problems, both fixed before the smoke test was made required:
+
+| check | cause | fix |
+|-------|-------|-----|
+| no-network | the official `win-capture.dll` downloads compatibility data from obsproject.com at every start | `COMPAT_URL` override and our own `win-capture.dll` (CMake overrides above) |
+| clean-exit | `StopRecord` can answer before the recording output has stopped; closing then shows the "Active Outputs" prompt and the app never exits | `smoke.mjs` waits for `GetRecordStatus.outputActive` to be false before closing |
+
+The smoke step uploads its output, the app logs and (if the app does not exit) a desktop screenshot as the `smoke-<version>` artifact.
+
+If a future runner image cannot create a D3D11 device, put `continue-on-error: true` back on the step with the reason here, and set `REQUIRE_SMOKE_FILE: 'true'` in `certifried-promote.yaml` so promotion needs a passing smoke file from a real PC.
