@@ -7,3 +7,89 @@ Every other upstream change (rebranding, renames, asset swaps) is applied at bui
 | id | file | change | why |
 |----|------|--------|-----|
 | P1 | .gitignore | Added `!/certifried` to the allow-list block | OBS's .gitignore ignores all top-level folders not allow-listed |
+
+## Build-time rebrand rules (`certifried/build/rebrand-rules.json`, not committed to upstream files)
+
+Applied by `node certifried/build/rebrand.mjs --apply` before the build. `--check` reports each rule as `pending` (upstream text found the expected number of times), `applied`, or `mismatch`. A mismatch exits with code 2 and writes nothing. Counts are exact for tag 33.0.3.
+
+| id | file | change | why |
+|----|------|--------|-----|
+| R01 | cmake/common/bootstrap.cmake | `OBS_PRODUCT_NAME` → "CertiFried Studio" | product name in version resources |
+| R02 | cmake/common/bootstrap.cmake | `OBS_COMPANY_NAME` → "CertiFried" | company name in version resources |
+| R03 | cmake/common/bootstrap.cmake | `OBS_WEBSITE` → https://github.com/xXDeath420Xx/certifried-studio-app | our repository is the product website |
+| R04 | cmake/common/bootstrap.cmake | `OBS_COMMENTS` → "Free streaming and recording app" | product description |
+| R05 | cmake/common/bootstrap.cmake | `OBS_LEGAL_COPYRIGHT` → "(C) Lain Bailey and OBS contributors; (C) CertiFried contributors" | keeps upstream copyright and adds ours |
+| R06 | frontend/CMakeLists.txt | Windows `OUTPUT_NAME` obs64 → certifried-studio | executable is certifried-studio.exe |
+| R07 | CMakeLists.txt | adds `add_subdirectory(certifried/plugins)` after `add_subdirectory(plugins)` | builds our plugin (Task 7) |
+| R08 | frontend/obs-main.cpp | `opt_disable_updater` defaults to true | OBS's updater must never contact obsproject.com; Check for Updates and Repair are greyed out |
+| R09 | frontend/widgets/OBSBasic.cpp | title `"OBS "` → `"CertiFried Studio "` | window title |
+| R10 | frontend/widgets/OBSBasic.cpp | title `"Studio "` → `"(Studio Mode) "` | window title in Studio Mode, now that "Studio" is part of the name |
+| R11 | frontend/widgets/OBSBasic_SysTray.cpp | tray tooltip → "CertiFried Studio" | tray tooltip is hard-coded, not a locale key |
+| C01 | frontend/OBSApp.cpp | 18× `"obs-studio/` → `"certifried-studio-app/` | own config folder: user dirs, global.ini, branches.json, profiles, scenes, plugin_manager, plugin_config, log upload subdir |
+| C02 | frontend/OBSApp.cpp | 3× `"/obs-studio/` → `"/certifried-studio-app/` | own config folder: user.ini and the global.ini → user.ini migration |
+| C03 | frontend/OBSApp_Themes.cpp | 2× `"obs-studio/` → `"certifried-studio-app/` | own config folder: user themes and debug QSS output |
+| C04 | frontend/OBSApp_Themes.cpp | 1× `"/obs-studio/` → `"/certifried-studio-app/` | own config folder: user themes |
+| C05 | frontend/dialogs/OBSLogViewer.cpp | 2× `"obs-studio/` → `"certifried-studio-app/` | own config folder: logs |
+| C06 | frontend/obs-main.cpp | 6× `"obs-studio/` → `"certifried-studio-app/` | own config folder: logs, profiler data, crash reports |
+| C07 | frontend/plugin-manager/PluginManager.cpp | 1× `"obs-studio/` → `"certifried-studio-app/` | own config folder: plugin manager settings |
+| C08 | frontend/utility/CrashHandler.cpp | 1× `"obs-studio/` → `"certifried-studio-app/` | own config folder: crash sentinel |
+| C09 | frontend/utility/CrashHandler_Windows.cpp | 1× `"obs-studio/` → `"certifried-studio-app/` | own config folder: crash logs |
+| C10 | frontend/widgets/OBSBasic_MainControls.cpp | 1× `"obs-studio/` → `"certifried-studio-app/` | own config folder: Help > Show Log Files |
+| C11 | frontend/widgets/OBSBasic_MainControls.cpp | `"/obs-studio"` → `"/certifried-studio-app"` | own config folder: File > Show Settings Folder |
+| C12 | frontend/widgets/OBSBasic_Profiles.cpp | `"/obs-studio/` → `"/certifried-studio-app/` | own config folder: profiles |
+| C13 | frontend/widgets/OBSBasic_SceneCollections.cpp | `"/obs-studio/` → `"/certifried-studio-app/` | own config folder: scene collections |
+| C14 | frontend/utility/AutoUpdateThread.cpp | 4× `"obs-studio\\` → `"certifried-studio-app\\` | updater cache paths; unreachable with R08, renamed so nothing can write to obs-studio |
+| C15 | frontend/utility/WhatsNewInfoThread.cpp | 1× `"obs-studio/` → `"certifried-studio-app/` | What's New cache; compiled on Windows but unreachable with ENABLE_WHATSNEW=OFF |
+| H01 | frontend/dialogs/OBSAbout.cpp | patron fetch condition gets `&& false` | no patron list fetch from obsproject.com/patreon/about-box.json. The else branch calls ShowAbout(), which returns at once on an empty patronJson |
+| H02 | frontend/OBSApp.cpp | `handleUncleanShutdown(hasNewCrashLog)` → `(hasNewCrashLog && false)` | enableCrashUpload is false at its only call site, so the crash dialog has no "send report" checkbox and sendCrashReport stays false. The variable stays used, so there is no unused-variable warning |
+| H03 | frontend/utility/CrashHandler.cpp | `crashUploadURL` → `""` | even the Help-menu path cannot upload. curl fails at once on an empty URL (no connection), and the existing failure path reports "upload failed" |
+| H04 | frontend/utility/CrashHandler.cpp | `static_assert(!crashUploadURL.empty(), …)` → `static_assert(crashUploadURL.empty(), "CertiFried: crash log upload is disabled")` | H03 would otherwise fail to compile. It now asserts at compile time that the upload is off |
+| H05 | frontend/widgets/OBSBasic_MainControls.cpp | log upload `RemoteTextThread("https://obsproject.com/logs/upload", …)` → `RemoteTextThread("", …)` | defence in depth for the hidden menu actions. curl fails at once and logUploadFailed is emitted |
+| H06 | frontend/forms/OBSBasic.ui | `<addaction name="actionUploadCurrentLog"/>` → XML comment | hides Help > Log Files > Upload Current Log. The QAction and its slot still exist, so the build is unaffected |
+| H07 | frontend/forms/OBSBasic.ui | `<addaction name="actionUploadLastLog"/>` → XML comment | hides Help > Log Files > Upload Previous Log |
+| H08 | frontend/forms/OBSBasic.ui | `<addaction name="actionUploadLastCrashLog"/>` → XML comment | hides Help > Crash Reports > Upload Previous Crash Report |
+| V01 | frontend/cmake/windows/obs.rc.in | CompanyName "OBS" → "CertiFried" | exe version info is hard-coded here, not taken from bootstrap.cmake |
+| V02 | frontend/cmake/windows/obs.rc.in | FileDescription "OBS Studio" → "CertiFried Studio" | Task Manager shows FileDescription |
+| V03 | frontend/cmake/windows/obs.rc.in | ProductName "OBS Studio" → "CertiFried Studio" | exe properties |
+| V04 | frontend/cmake/windows/obs.rc.in | InternalName "obs" → "certifried-studio" | exe properties |
+| V05 | frontend/cmake/windows/obs.rc.in | OriginalFilename "obs" → "certifried-studio" | exe properties |
+| V06 | frontend/cmake/windows/obs.rc.in | Comments → "Free streaming and recording app" | exe properties |
+| V07 | frontend/cmake/windows/obs.manifest | `<description>` → "CertiFried Studio" | exe manifest |
+| A01 | frontend/forms/OBSAbout.ui | name label "OBS Studio" → "CertiFried Studio" | About box |
+| L01 | frontend/data/locale/en-US.ini | AlreadyRunning.Title → "Already running" | the single-instance mutex `OBSStudioCore` is kept (shared with stock OBS on purpose, see below), so the title must not claim which app is running |
+| L02 | frontend/data/locale/en-US.ini | AlreadyRunning.Text → "CertiFried Studio or OBS Studio is already running. Running both at once can break game capture and the virtual camera. …" | factual message for the shared mutex |
+| L03 | frontend/data/locale/en-US.ini | About.Info → "CertiFried Studio is a free streaming and recording app. Built on open-source software. See Help → Licences." | About box; trademark fallback wording (BRANDING.md) |
+| L04 | frontend/data/locale/en-US.ini | About.Contribute "Support the OBS Project" → "Support open-source software" | About box heading; the upstream Donate and Get Involved links stay (they only open a browser) |
+| I01 | frontend/cmake/windows/obs-studio.ico | replaced by certifried/branding/app.ico | exe icon |
+| I02 | frontend/forms/images/obs.png | replaced by certifried/branding/app-256.png (256x256 PNG) | main window, About box, idle tray icon, stats and projector windows |
+| I03 | frontend/forms/images/tray_active.png | replaced by certifried/branding/tray-active-256.png (256x256 PNG) | tray icon while live or recording |
+| I04 | frontend/forms/images/obs_paused.png | replaced by certifried/branding/tray-paused-256.png (256x256 PNG) | tray icon while recording is paused |
+
+### "obs-studio" literals deliberately left unchanged
+
+| file | literal | why |
+|------|---------|-----|
+| frontend/plugin-manager/PluginModuleLoader_Windows.cpp | `"obs-studio/plugins/%module%"` | shared third-party plugin folder `C:\ProgramData\obs-studio\plugins` (spec 10.4) |
+| frontend/importer/OBSImporter.cpp | `"obs-studio/basic/scenes/"` | the importer reads stock OBS scene collections |
+| frontend/utility/GoLiveAPI_PostData.cpp | `client.name = "obs-studio"` | client identifier sent to the streaming service, not a path |
+| frontend/utility/models/multitrack-video.hpp | `string name = "obs-studio"` | client identifier, not a path |
+| frontend/updater/updater.cpp, frontend/updater/init-hook-files.c | `L"\\obs-studio"`, `L"obs-studio"`, `L"obs-studio-hook\\"` | unused: OBS's updater.exe is only started by the frontend's update check, which R08 disables. The hook path is the shared ProgramData game-capture hook folder that win-capture also uses |
+| frontend/utility/platform-windows.cpp | `"data/obs-studio/"`, `OBS_DATA_PATH "/obs-studio/"` | the frontend's install data folder (`data/obs-studio`), not a config path. Task 5 packaging keeps it |
+| frontend/utility/MacUpdateThread.cpp, frontend/plugin-manager/PluginModuleLoader_MacOS.mm, _Linux.cpp, _BSD.cpp, _Flatpak.cpp, platform-x11.cpp | various | not compiled on Windows |
+| libobs-d3d11/* | `"obs-studio/shader-cache"` | ProgramData shader cache inside the official, unmodified libobs-d3d11.dll |
+| plugins/obs-ffmpeg/* | `"service_provider", "obs-studio"` | stream metadata from the official plugin, not a path |
+
+Also unchanged on purpose: the Windows single-instance mutex name `OBSStudioCore` in frontend/utility/platform-windows.cpp. With a shared name, running stock OBS and CertiFried Studio together still gives the "already running" warning. Two copies at once can fight over game-capture hooks and the one virtual camera.
+
+## CMake overrides (no file edits)
+
+Passed on the configure command line in CI:
+
+| option | value | why |
+|--------|-------|-----|
+| `ENABLE_WHATSNEW` | `OFF` | no What's New fetch from obsproject.com |
+| `ENABLE_SERVICE_UPDATES` | `OFF` | rtmp-services uses the bundled services.json and never downloads it |
+| `OBS_VERSION_OVERRIDE` | `<upstream>-cf.<n>` from `certifried/build/version.mjs` (Task 5) | our version format |
+| `CF_UPDATE_REPO` | `xXDeath420Xx/certifried-studio-app` | our updater reads GitHub Releases (Task 7) |
+| `TWITCH_CLIENTID`, `TWITCH_HASH`, `RESTREAM_CLIENTID`, `RESTREAM_HASH`, `YOUTUBE_CLIENTID`, `YOUTUBE_CLIENTID_HASH`, `YOUTUBE_SECRET`, `YOUTUBE_SECRET_HASH` | left unset | no OAuth integrations, and nothing leaves the PC. Without them the OAuth features are not compiled in |
+| `GPU_PRIORITY_VAL` | left unset | it only affects libobs-d3d11. We ship the official, unmodified `libobs-d3d11.dll`, which already has OBS's GPU priority compiled in (spec 10.1) |
