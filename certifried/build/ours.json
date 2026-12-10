@@ -1,0 +1,13 @@
+{
+  "add": [
+    "bin/64bit/certifried-studio.exe",
+    "bin/64bit/certifried-studio.pdb",
+    "data/obs-studio/**",
+    "core/rtmp-services/**",
+    "core/certifried-bridge/**"
+  ],
+  "remove": [
+    "bin/64bit/obs64.exe",
+    "bin/64bit/obs64.pdb"
+  ]
+}
