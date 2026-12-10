@@ -52,6 +52,12 @@ Count-based rules (e.g. C01) cannot tell a config literal from another literal; 
 | H06 | frontend/forms/OBSBasic.ui | `<addaction name="actionUploadCurrentLog"/>` → XML comment | hides Help > Log Files > Upload Current Log. The QAction and its slot still exist, so the build is unaffected |
 | H07 | frontend/forms/OBSBasic.ui | `<addaction name="actionUploadLastLog"/>` → XML comment | hides Help > Log Files > Upload Previous Log |
 | H08 | frontend/forms/OBSBasic.ui | `<addaction name="actionUploadLastCrashLog"/>` → XML comment | hides Help > Crash Reports > Upload Previous Crash Report |
+| H09 | frontend/utility/AutoUpdateThread.cpp | `#define WIN_MANIFEST_URL "https://obsproject.com/update_studio/manifest.json"` → `""` | updater is already off (R08); the default URL string would otherwise stay in the exe and fail the URL scan |
+| H10 | frontend/utility/AutoUpdateThread.cpp | `WIN_MANIFEST_BASE_URL` default → `""` | same as H09 |
+| H11 | frontend/utility/AutoUpdateThread.cpp | `WIN_BRANCHES_URL` default → `""` | same as H09 |
+| H12 | frontend/utility/AutoUpdateThread.cpp | `WIN_UPDATER_URL` default → `""` | same as H09 |
+| H13 | frontend/dialogs/OBSAbout.cpp | `new RemoteTextThread("https://obsproject.com/patreon/about-box.json", …)` → `RemoteTextThread("", …)` | H01 already skips the fetch; this removes the literal even if the dead branch is not optimised away |
+| H14 | frontend/oauth/AuthListener.cpp | `#define LOGO_URL "https://obsproject.com/assets/images/new_icon_small-r.png"` → `""` | the OAuth redirect page must not load an image from obsproject.com (unreachable without OAuth, but the string would ship) |
 | V01 | frontend/cmake/windows/obs.rc.in | CompanyName "OBS" → "CertiFried" | exe version info is hard-coded here, not taken from bootstrap.cmake |
 | V02 | frontend/cmake/windows/obs.rc.in | FileDescription "OBS Studio" → "CertiFried Studio" | Task Manager shows FileDescription |
 | V03 | frontend/cmake/windows/obs.rc.in | ProductName "OBS Studio" → "CertiFried Studio" | exe properties |
@@ -95,4 +101,5 @@ Passed on the configure command line in CI:
 | `OBS_VERSION_OVERRIDE` | `<upstream>-cf.<n>` from `certifried/build/version.mjs` (Task 5) | our version format |
 | `CF_UPDATE_REPO` | `xXDeath420Xx/certifried-studio-app` | our updater reads GitHub Releases (Task 7) |
 | `TWITCH_CLIENTID`, `TWITCH_HASH`, `RESTREAM_CLIENTID`, `RESTREAM_HASH`, `YOUTUBE_CLIENTID`, `YOUTUBE_CLIENTID_HASH`, `YOUTUBE_SECRET`, `YOUTUBE_SECRET_HASH` | left unset | no OAuth integrations, and nothing leaves the PC. Without them the OAuth features are not compiled in |
+| `OAUTH_BASE_URL` | `http://127.0.0.1/oauth-disabled/` | OAuth integrations are not compiled (no client IDs); removes the last obsproject.com string from the exe |
 | `GPU_PRIORITY_VAL` | left unset | it only affects libobs-d3d11. We ship the official, unmodified `libobs-d3d11.dll`, which already has OBS's GPU priority compiled in (spec 10.1) |
