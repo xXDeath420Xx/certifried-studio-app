@@ -4,11 +4,17 @@
 
 #include <QDateTime>
 #include <QFile>
+#include <QFuture>
+#include <QFutureWatcher>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QProcess>
+#include <QPromise>
+#include <QThreadPool>
 #include <QUrl>
+
+#include <memory>
 
 #ifndef CF_UPDATE_REPO
 #error "CF_UPDATE_REPO must be defined by CMake (<owner>/<repo>)"
@@ -39,8 +45,13 @@ std::string u8(const fs::path &p)
 	return p.u8string();
 }
 
+QString qversion(const CfVersion &v)
+{
+	return QString::fromStdString(formatVersion(v));
+}
+
 // Only GitHub over https: api.github.com for the release list, github.com for the asset URL the
-// API returns, and GitHub's own download hosts it redirects to.
+// API returns, and the two hosts GitHub redirects release downloads to.
 bool isAllowedHost(const QUrl &url)
 {
 	if (url.scheme() != QLatin1String("https")) {
@@ -48,7 +59,8 @@ bool isAllowedHost(const QUrl &url)
 	}
 	const QString host = url.host().toLower();
 	return host == QLatin1String("api.github.com") || host == QLatin1String("github.com") ||
-	       host.endsWith(QLatin1String(".githubusercontent.com"));
+	       host == QLatin1String("objects.githubusercontent.com") ||
+	       host == QLatin1String("release-assets.githubusercontent.com");
 }
 
 QNetworkRequest makeRequest(const QUrl &url, int timeoutMs)
@@ -73,6 +85,20 @@ void guardRedirects(QNetworkReply *reply)
 	});
 }
 
+// verifyFileSha256 on a pool thread. Qt Concurrent is not in the official package, so this uses
+// QPromise + QThreadPool from Qt Core.
+QFuture<bool> hashInBackground(std::string path, std::string sha256)
+{
+	auto promise = std::make_shared<QPromise<bool>>();
+	QFuture<bool> future = promise->future();
+	promise->start();
+	QThreadPool::globalInstance()->start([promise, path = std::move(path), sha256 = std::move(sha256)]() {
+		promise->addResult(verifyFileSha256(path, sha256));
+		promise->finish();
+	});
+	return future;
+}
+
 } // namespace
 
 Updater::Updater(const fs::path &pluginConfigDir, const fs::path &configRoot, const CfVersion &current, QObject *parent)
@@ -89,26 +115,14 @@ Updater::Updater(const fs::path &pluginConfigDir, const fs::path &configRoot, co
 	timer_.setInterval(kDueCheckTimerMs);
 	connect(&timer_, &QTimer::timeout, this, &Updater::checkIfDue);
 	status_ = QStringLiteral("Version %1 (%2 channel)")
-			  .arg(QString::fromStdString(formatVersion(current_)),
-			       QString::fromLatin1(channelName(settings_.channel)));
+			  .arg(qversion(current_), QString::fromLatin1(channelName(settings_.channel)));
 }
 
 Updater::~Updater()
 {
-	// Detach first, so aborting does not run the finished handlers on a half-destroyed object.
-	if (downloadReply_) {
-		downloadReply_->disconnect(this);
-		downloadReply_->abort();
-	}
-	if (checkReply_) {
-		checkReply_->disconnect(this);
-		checkReply_->abort();
-	}
-	if (downloadFile_) {
-		downloadFile_->remove();
-		delete downloadFile_;
-		downloadFile_ = nullptr;
-	}
+	cancelInFlight();
+	// Worker threads run code from this DLL; they must finish before the module can unload.
+	waitForHashing();
 }
 
 QString Updater::releasesPageUrl()
@@ -147,6 +161,64 @@ void Updater::setStatus(const QString &status)
 	emit statusChanged(status_);
 }
 
+void Updater::verifyAsync(const std::string &path, const std::string &sha256, std::function<void(bool)> done,
+			  std::function<void()> stale)
+{
+	const quint64 epoch = epoch_;
+	++hashing_;
+	auto *watcher = new QFutureWatcher<bool>(this);
+	connect(watcher, &QFutureWatcher<bool>::finished, this,
+		[this, watcher, epoch, done = std::move(done), stale = std::move(stale)]() {
+			watcher->deleteLater();
+			const bool ok = watcher->result();
+			if (epoch != epoch_) {
+				// Started before a channel switch or exit: the result no longer applies.
+				if (stale) {
+					stale();
+				}
+				return;
+			}
+			--hashing_;
+			done(ok);
+		});
+	watcher->setFuture(hashInBackground(path, sha256));
+}
+
+void Updater::waitForHashing()
+{
+	for (QFutureWatcherBase *watcher : findChildren<QFutureWatcherBase *>(Qt::FindDirectChildrenOnly)) {
+		watcher->disconnect(this);
+		watcher->waitForFinished();
+	}
+}
+
+void Updater::cancelInFlight()
+{
+	++epoch_;
+	hashing_ = 0;
+
+	// Detach first, so aborting does not run the finished handlers.
+	if (checkReply_) {
+		checkReply_->disconnect(this);
+		checkReply_->abort();
+		checkReply_->deleteLater();
+		checkReply_.clear();
+	}
+	if (downloadReply_) {
+		downloadReply_->disconnect(this);
+		downloadReply_->abort();
+		downloadReply_->deleteLater();
+		downloadReply_.clear();
+	}
+	if (downloadFile_) {
+		downloadFile_->remove(); // closes, then deletes the .part
+		delete downloadFile_;
+		downloadFile_ = nullptr;
+	}
+	downloading_.reset();
+	downloadedBytes_ = 0;
+}
+
 void Updater::setChannel(Channel channel)
 {
 	if (channel == settings_.channel) {
@@ -156,8 +228,11 @@ void Updater::setChannel(Channel channel)
 	saveSettings();
 	blog(LOG_INFO, "[certifried-bridge] channel set to %s", channelName(channel));
 
-	// A beta that was downloaded for the beta channel must not install on stable.
-	if (channel == Channel::Stable) {
+	// Stop anything started under the old channel before touching pending files, so an
+	// in-flight beta download cannot finish and be saved as pending on Stable.
+	cancelInFlight();
+	const auto pending = loadPending(u8(pendingJson_));
+	if (pending && !pendingAllowed(pending->prerelease, channel)) {
 		discardPending();
 	}
 	checkNow();
@@ -165,7 +240,7 @@ void Updater::setChannel(Channel channel)
 
 void Updater::checkNow()
 {
-	if (checkReply_ || downloadReply_) {
+	if (checkReply_ || downloadReply_ || hashing_ > 0) {
 		return;
 	}
 
@@ -216,18 +291,26 @@ void Updater::handleReleases(QNetworkReply *reply)
 	if (!update) {
 		discardPending();
 		setStatus(QStringLiteral("Up to date (%1, %2 channel).")
-				  .arg(QString::fromStdString(formatVersion(current_)),
-				       QString::fromLatin1(channelName(settings_.channel))));
+				  .arg(qversion(current_), QString::fromLatin1(channelName(settings_.channel))));
 		return;
 	}
 
-	// Already downloaded and still intact: nothing to do.
+	// Already downloaded? Re-hash it off the UI thread; download again if it changed.
 	if (auto pending = loadPending(u8(pendingJson_))) {
 		const fs::path exe = pendingDir_ / fs::u8path(installerAssetName(pending->version));
 		if (compareVersions(pending->version, update->version) == 0 &&
-		    pending->sha256 == update->installer->sha256 && verifyFileSha256(u8(exe), pending->sha256)) {
-			setStatus(QStringLiteral("Update %1 is ready and installs when you close the app.")
-					  .arg(QString::fromStdString(formatVersion(update->version))));
+		    pending->sha256 == update->installer->sha256 &&
+		    pendingAllowed(pending->prerelease, settings_.channel)) {
+			const ReleaseInfo release = *update;
+			verifyAsync(u8(exe), pending->sha256, [this, release](bool ok) {
+				if (ok) {
+					setStatus(QStringLiteral(
+							  "Update %1 is ready and installs when you close the app.")
+							  .arg(qversion(release.version)));
+				} else {
+					download(release);
+				}
+			});
 			return;
 		}
 	}
@@ -250,7 +333,9 @@ void Updater::download(const ReleaseInfo &release)
 
 	std::error_code ec;
 	fs::create_directories(pendingDir_, ec);
-	const fs::path partPath = pendingDir_ / fs::u8path(release.installer->name + ".part");
+	// Unique per epoch, so a stale download being hashed never shares a file with a new one.
+	const fs::path partPath =
+		pendingDir_ / fs::u8path(release.installer->name + "." + std::to_string(epoch_) + ".part");
 
 	downloadFile_ = new QFile(qpath(partPath));
 	if (!downloadFile_->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
@@ -262,7 +347,7 @@ void Updater::download(const ReleaseInfo &release)
 
 	downloading_ = release;
 	downloadedBytes_ = 0;
-	setStatus(QStringLiteral("Downloading update %1…").arg(QString::fromStdString(formatVersion(release.version))));
+	setStatus(QStringLiteral("Downloading update %1…").arg(qversion(release.version)));
 
 	QNetworkReply *reply = network_->get(makeRequest(url, kDownloadStallTimeoutMs));
 	downloadReply_ = reply;
@@ -312,19 +397,38 @@ void Updater::finishDownload(QNetworkReply *reply)
 		return;
 	}
 
+	setStatus(QStringLiteral("Verifying update %1…").arg(qversion(release.version)));
+	verifyAsync(
+		partPath.toStdString(), release.installer->sha256,
+		[this, release, partPath](bool ok) { finalizeDownload(release, partPath, ok); },
+		[partPath]() { QFile::remove(partPath); });
+}
+
+void Updater::finalizeDownload(const ReleaseInfo &release, const QString &partPath, bool hashOk)
+{
 	// Review Focus 1: a tampered or truncated download is deleted, never installed.
-	if (!verifyFileSha256(partPath.toStdString(), release.installer->sha256)) {
+	if (!hashOk) {
 		QFile::remove(partPath);
 		blog(LOG_WARNING, "[certifried-bridge] update rejected: hash mismatch");
 		setStatus(QStringLiteral("Update %1 rejected: the download did not match its published checksum.")
-				  .arg(QString::fromStdString(formatVersion(release.version))));
+				  .arg(qversion(release.version)));
+		return;
+	}
+
+	if (!pendingAllowed(release.prerelease, settings_.channel)) {
+		QFile::remove(partPath);
+		blog(LOG_WARNING, "[certifried-bridge] update discarded: %s is a prerelease and the channel is stable",
+		     formatVersion(release.version).c_str());
+		setStatus(QStringLiteral("Up to date (%1, %2 channel).")
+				  .arg(qversion(current_), QString::fromLatin1(channelName(settings_.channel))));
 		return;
 	}
 
 	const QString finalPath = qpath(pendingDir_ / fs::u8path(release.installer->name));
 	QFile::remove(finalPath);
 	if (!QFile::rename(partPath, finalPath) ||
-	    !savePending(u8(pendingJson_), PendingUpdate{release.version, release.installer->sha256})) {
+	    !savePending(u8(pendingJson_),
+			 PendingUpdate{release.version, release.installer->sha256, release.prerelease})) {
 		QFile::remove(partPath);
 		QFile::remove(finalPath);
 		setStatus(QStringLiteral("Update download failed: cannot save it in the update folder."));
@@ -332,7 +436,7 @@ void Updater::finishDownload(QNetworkReply *reply)
 	}
 
 	setStatus(QStringLiteral("Update %1 is ready and installs when you close the app.")
-			  .arg(QString::fromStdString(formatVersion(release.version))));
+			  .arg(qversion(release.version)));
 }
 
 void Updater::discardPending()
@@ -350,34 +454,50 @@ void Updater::discardPending()
 
 void Updater::cleanupStalePending()
 {
-	auto pending = loadPending(u8(pendingJson_));
-	if (!pending || compareVersions(pending->version, current_) <= 0) {
+	const auto pending = loadPending(u8(pendingJson_));
+	if (!pending || compareVersions(pending->version, current_) <= 0 ||
+	    !pendingAllowed(pending->prerelease, settings_.channel)) {
 		discardPending();
 	}
 }
 
 std::optional<CfVersion> Updater::rollbackVersion() const
 {
-	return rollbackTarget(listInstalledVersions(u8(installedDir_)), current_);
+	return rollbackTarget(recordedInstalledVersions(u8(installedDir_)), current_);
 }
 
-bool Updater::requestRollback()
+void Updater::requestRollback()
 {
 	const auto target = rollbackVersion();
 	if (!target) {
-		return false;
+		setStatus(QStringLiteral("No verified earlier version to roll back to."));
+		return;
 	}
 
-	rollbackTo_ = target;
-	if (!settings_.skipThrough || compareVersions(current_, *settings_.skipThrough) > 0) {
-		settings_.skipThrough = current_;
-	}
-	saveSettings();
-	discardPending();
+	const std::string sha256 = installedRecordFor(u8(installedDir_), *target);
+	const fs::path exe = installedDir_ / fs::u8path(formatVersion(*target) + ".exe");
+	setStatus(QStringLiteral("Checking the installer for %1…").arg(qversion(*target)));
 
-	setStatus(QStringLiteral("Rollback to %1 runs when you close the app.")
-			  .arg(QString::fromStdString(formatVersion(*target))));
-	return true;
+	const CfVersion version = *target;
+	verifyAsync(u8(exe), sha256, [this, version](bool ok) {
+		if (!ok) {
+			blog(LOG_WARNING,
+			     "[certifried-bridge] rollback refused: installer for %s does not match its record",
+			     formatVersion(version).c_str());
+			setStatus(QStringLiteral(
+					  "Rollback to %1 refused: its installer does not match the recorded checksum.")
+					  .arg(qversion(version)));
+			return;
+		}
+
+		rollbackTo_ = version;
+		if (!settings_.skipThrough || compareVersions(current_, *settings_.skipThrough) > 0) {
+			settings_.skipThrough = current_;
+		}
+		saveSettings();
+		discardPending();
+		setStatus(QStringLiteral("Rollback to %1 runs when you close the app.").arg(qversion(version)));
+	});
 }
 
 bool Updater::launchInstaller(const fs::path &exe)
@@ -396,24 +516,40 @@ bool Updater::launchInstaller(const fs::path &exe)
 void Updater::onExit()
 {
 	timer_.stop();
-	if (downloadReply_) {
-		downloadReply_->abort();
+	cancelInFlight();
+	waitForHashing();
+
+	// Leftover downloads (aborted, or stale results that were never delivered) are never valid.
+	std::error_code ec;
+	for (fs::directory_iterator it(pendingDir_, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+		if (it->path().extension() == ".part") {
+			std::error_code removeEc;
+			fs::remove(it->path(), removeEc);
+		}
 	}
 
 	if (rollbackTo_) {
 		const fs::path exe = installedDir_ / fs::u8path(formatVersion(*rollbackTo_) + ".exe");
-		std::error_code ec;
-		if (fs::is_regular_file(exe, ec)) {
-			launchInstaller(exe);
-		} else {
-			blog(LOG_WARNING, "[certifried-bridge] rollback installer for %s is missing",
+		const std::string sha256 = installedRecordFor(u8(installedDir_), *rollbackTo_);
+		if (sha256.empty() || !verifyFileSha256(u8(exe), sha256)) {
+			blog(LOG_WARNING,
+			     "[certifried-bridge] rollback refused: installer for %s is missing or does not match its record",
 			     formatVersion(*rollbackTo_).c_str());
+			return;
 		}
+		launchInstaller(exe);
 		return;
 	}
 
 	const auto pending = loadPending(u8(pendingJson_));
 	if (!pending || compareVersions(pending->version, current_) <= 0) {
+		return;
+	}
+
+	if (!pendingAllowed(pending->prerelease, settings_.channel)) {
+		blog(LOG_WARNING, "[certifried-bridge] update discarded: %s is a prerelease and the channel is stable",
+		     formatVersion(pending->version).c_str());
+		discardPending();
 		return;
 	}
 

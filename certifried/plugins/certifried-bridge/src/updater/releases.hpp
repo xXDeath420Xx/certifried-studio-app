@@ -35,4 +35,7 @@ std::vector<ReleaseInfo> parseReleases(const std::string &githubJson);
 std::optional<ReleaseInfo> pickUpdate(const std::vector<ReleaseInfo> &releases, const CfVersion &current,
 				      Channel channel);
 
+// Whether a downloaded installer may be kept and installed: a prerelease only on the Beta channel.
+bool pendingAllowed(bool prerelease, Channel channel);
+
 } // namespace cf

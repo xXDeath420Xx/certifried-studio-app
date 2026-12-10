@@ -4,8 +4,13 @@
 // GitHub publishes for the asset, and runs the installer when the app closes.
 //
 // Network: only https://api.github.com/repos/<CF_UPDATE_REPO>/releases and the installer asset
-// URL GitHub returns (https://github.com/...; GitHub redirects the download to
-// *.githubusercontent.com). No credentials or auth headers are ever sent.
+// URL GitHub returns (https://github.com/<repo>/releases/download/...), which GitHub redirects
+// to objects.githubusercontent.com or release-assets.githubusercontent.com. No credentials or
+// auth headers are ever sent.
+//
+// Hashing on the check and download paths runs on a worker thread. Each async step carries the
+// "epoch" it started in; a channel switch, exit or teardown bumps the epoch, so late results
+// are dropped instead of acting on a state that no longer exists.
 
 #include "releases.hpp"
 #include "update-store.hpp"
@@ -17,7 +22,9 @@
 #include <QTimer>
 
 #include <filesystem>
+#include <functional>
 #include <optional>
+#include <string>
 
 class QFile;
 class QNetworkAccessManager;
@@ -44,16 +51,19 @@ public:
 	void setChannel(Channel channel);
 
 	const CfVersion &currentVersion() const { return current_; }
+	// Highest installed version below the current one that has an installed.json record (R23).
 	std::optional<CfVersion> rollbackVersion() const;
 	bool rollbackRequested() const { return rollbackTo_.has_value(); }
-	// Runs installed/<v>.exe when the app closes, and stops offering versions up to the
-	// current one, so the next check does not reinstall what the user rolled back from.
-	bool requestRollback();
+	// Verifies installed/<v>.exe against its installed.json record (off the UI thread); if it
+	// matches, the rollback runs when the app closes and versions up to the current one are not
+	// offered again. The outcome is reported through statusChanged.
+	void requestRollback();
 
 	QString status() const { return status_; }
 	static QString releasesPageUrl();
 
-	// Called on OBS_FRONTEND_EVENT_EXIT: launches the rollback or the verified pending installer.
+	// Called on OBS_FRONTEND_EVENT_EXIT: launches the verified rollback or pending installer.
+	// Synchronous on purpose: the app is closing.
 	void onExit();
 
 signals:
@@ -64,11 +74,18 @@ private:
 	void handleReleases(QNetworkReply *reply);
 	void download(const ReleaseInfo &release);
 	void finishDownload(QNetworkReply *reply);
+	void finalizeDownload(const ReleaseInfo &release, const QString &partPath, bool hashOk);
+	void cancelInFlight();
 	void discardPending();
 	void cleanupStalePending();
 	void setStatus(const QString &status);
 	bool launchInstaller(const std::filesystem::path &exe);
 	void saveSettings();
+	void waitForHashing();
+	// Hashes on a worker thread; done(ok) runs on this thread only if the epoch is unchanged,
+	// otherwise stale(), if given, runs instead.
+	void verifyAsync(const std::string &path, const std::string &sha256, std::function<void(bool)> done,
+			 std::function<void()> stale = {});
 
 	std::filesystem::path pluginDir_;
 	std::filesystem::path pendingDir_;
@@ -85,6 +102,8 @@ private:
 	QFile *downloadFile_ = nullptr;
 	std::optional<ReleaseInfo> downloading_;
 	qint64 downloadedBytes_ = 0;
+	int hashing_ = 0; // hashes in flight for the current epoch
+	quint64 epoch_ = 0;
 	QTimer timer_;
 	QString status_;
 };

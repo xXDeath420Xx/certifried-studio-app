@@ -114,4 +114,9 @@ std::optional<ReleaseInfo> pickUpdate(const std::vector<ReleaseInfo> &releases, 
 	return best;
 }
 
+bool pendingAllowed(bool prerelease, Channel channel)
+{
+	return !prerelease || channel == Channel::Beta;
+}
+
 } // namespace cf

@@ -179,12 +179,20 @@ std::optional<PendingUpdate> loadPending(const std::string &pendingJsonPath)
 		return std::nullopt;
 	}
 
-	return PendingUpdate{*version, sha256};
+	bool prerelease = true;
+	auto it = j->find("prerelease");
+	if (it != j->end() && it->is_boolean()) {
+		prerelease = it->get<bool>();
+	}
+
+	return PendingUpdate{*version, sha256, prerelease};
 }
 
 bool savePending(const std::string &pendingJsonPath, const PendingUpdate &p)
 {
-	return writeJsonFile(pendingJsonPath, json{{"version", formatVersion(p.version)}, {"sha256", p.sha256}});
+	return writeJsonFile(pendingJsonPath, json{{"version", formatVersion(p.version)},
+						   {"sha256", p.sha256},
+						   {"prerelease", p.prerelease}});
 }
 
 std::vector<CfVersion> listInstalledVersions(const std::string &installedDir)
@@ -213,6 +221,61 @@ std::vector<CfVersion> listInstalledVersions(const std::string &installedDir)
 		}
 	}
 	return out;
+}
+
+std::map<std::string, std::string> parseInstalledRecords(const std::string &text)
+{
+	std::map<std::string, std::string> out;
+	const json j = json::parse(text, nullptr, /*allow_exceptions=*/false);
+	if (!j.is_object()) {
+		return out;
+	}
+	for (auto it = j.begin(); it != j.end(); ++it) {
+		const auto version = parseVersion(it.key());
+		if (!version || !it.value().is_string()) {
+			continue;
+		}
+		const std::string sha256 = toLower(it.value().get<std::string>());
+		if (!isSha256Hex(sha256)) {
+			continue;
+		}
+		out[formatVersion(*version)] = sha256;
+	}
+	return out;
+}
+
+namespace {
+
+std::map<std::string, std::string> loadInstalledRecords(const std::string &installedDir)
+{
+	std::ifstream in(fs::u8path(installedDir) / "installed.json", std::ios::binary);
+	if (!in) {
+		return {};
+	}
+	std::ostringstream ss;
+	ss << in.rdbuf();
+	return parseInstalledRecords(ss.str());
+}
+
+} // namespace
+
+std::vector<CfVersion> recordedInstalledVersions(const std::string &installedDir)
+{
+	const auto records = loadInstalledRecords(installedDir);
+	std::vector<CfVersion> out;
+	for (const CfVersion &v : listInstalledVersions(installedDir)) {
+		if (records.count(formatVersion(v)) != 0) {
+			out.push_back(v);
+		}
+	}
+	return out;
+}
+
+std::string installedRecordFor(const std::string &installedDir, const CfVersion &v)
+{
+	const auto records = loadInstalledRecords(installedDir);
+	auto it = records.find(formatVersion(v));
+	return it == records.end() ? std::string() : it->second;
 }
 
 } // namespace cf

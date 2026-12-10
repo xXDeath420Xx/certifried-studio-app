@@ -79,11 +79,42 @@ int main()
 	// pending.json
 	const std::string pendingPath = (dir / "pending.json").u8string();
 	CHECK(!cf::loadPending(pendingPath));
-	CHECK(cf::savePending(pendingPath, {v6, good}));
+	CHECK(cf::savePending(pendingPath, {v6, good, /*prerelease=*/false}));
 	const auto pending = cf::loadPending(pendingPath);
 	CHECK(pending && isVersion(pending->version, "33.0.3-cf.6") && pending->sha256 == good);
+	CHECK(pending && !pending->prerelease);
+	CHECK(cf::savePending(pendingPath, {v6, good, /*prerelease=*/true}));
+	const auto pendingBeta = cf::loadPending(pendingPath);
+	CHECK(pendingBeta && pendingBeta->prerelease);
+	// A pending.json without "prerelease" is treated as a prerelease (fails closed on Stable).
+	writeFile(pendingPath, R"({"version":"33.0.3-cf.6","sha256":")" + good + R"("})");
+	const auto legacy = cf::loadPending(pendingPath);
+	CHECK(legacy && legacy->prerelease);
 	writeFile(pendingPath, R"({"version":"nope","sha256":"x"})");
 	CHECK(!cf::loadPending(pendingPath));
+
+	// installed.json (written by the installer, Task 8 / ruling R23): {"<version>": "<sha256>"}.
+	const std::string recordsJson = R"({
+		"33.0.3-cf.3": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+		"v33.0.3-cf.4": "4444444444444444444444444444444444444444444444444444444444444444",
+		"33.0.3-cf.5": ")" + good +
+					R"(",
+		"not-a-version": "5555555555555555555555555555555555555555555555555555555555555555",
+		"33.0.3-cf.8": "abc",
+		"33.0.3-cf.9": "zz5555555555555555555555555555555555555555555555555555555555555g",
+		"33.0.3-cf.10": 42
+	})";
+	const auto records = cf::parseInstalledRecords(recordsJson);
+	CHECK(records.size() == 3);
+	CHECK(records.count("33.0.3-cf.3") == 1 &&
+	      records.at("33.0.3-cf.3") == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+	CHECK(records.count("33.0.3-cf.4") == 1); // key normalised without the "v"
+	CHECK(records.count("33.0.3-cf.5") == 1 && records.at("33.0.3-cf.5") == good);
+	CHECK(records.count("not-a-version") == 0 && records.count("33.0.3-cf.8") == 0 &&
+	      records.count("33.0.3-cf.9") == 0 && records.count("33.0.3-cf.10") == 0);
+	CHECK(cf::parseInstalledRecords("").empty());
+	CHECK(cf::parseInstalledRecords("{broken").empty());
+	CHECK(cf::parseInstalledRecords("[\"33.0.3-cf.3\"]").empty());
 
 	// installed/<v>.exe listing.
 	const fs::path installed = dir / "updates" / "installed";
@@ -97,6 +128,16 @@ int main()
 	CHECK(list.size() == 2);
 	CHECK(isVersion(rollbackTarget(list, v6), "33.0.3-cf.5"));
 	CHECK(cf::listInstalledVersions((dir / "nope").u8string()).empty());
+
+	// Rollback candidates are only installers that have an installed.json record.
+	CHECK(cf::recordedInstalledVersions(installed.u8string()).empty()); // no installed.json yet
+	writeFile(installed / "installed.json",
+		  R"({"33.0.3-cf.3": ")" + good + R"(", "33.0.3-cf.7": ")" + good + R"("})");
+	const auto recorded = cf::recordedInstalledVersions(installed.u8string());
+	CHECK(recorded.size() == 1); // cf.5 has no record; cf.7 has a record but no .exe file
+	CHECK(isVersion(rollbackTarget(recorded, v6), "33.0.3-cf.3"));
+	CHECK(cf::installedRecordFor(installed.u8string(), v3) == good);
+	CHECK(cf::installedRecordFor(installed.u8string(), v5).empty());
 
 	std::error_code ec;
 	fs::remove_all(dir, ec);

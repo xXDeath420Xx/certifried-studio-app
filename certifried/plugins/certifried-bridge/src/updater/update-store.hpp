@@ -5,8 +5,9 @@
 // Layout (config root = %APPDATA%\certifried-studio-app, or the portable config folder):
 //   <root>/plugin_config/certifried-bridge/updater.json      {channel, lastCheck[, skipThrough]}
 //   <root>/plugin_config/certifried-bridge/pending/CertiFried-Studio-<v>-Setup.exe
-//   <root>/plugin_config/certifried-bridge/pending.json      {version, sha256}
+//   <root>/plugin_config/certifried-bridge/pending.json      {version, sha256, prerelease}
 //   <root>/updates/installed/<v>.exe                          written by the installer (Task 8)
+//   <root>/updates/installed/installed.json                   {"<v>": "<sha256>"}, written by the installer (R23)
 //
 // Paths are UTF-8 std::strings.
 
@@ -14,6 +15,7 @@
 #include "version.hpp"
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -44,6 +46,7 @@ bool saveSettings(const std::string &updaterJsonPath, const UpdaterSettings &s);
 struct PendingUpdate {
 	CfVersion version;
 	std::string sha256;
+	bool prerelease = true; // a pending.json without the field counts as a prerelease (fails closed)
 };
 
 std::optional<PendingUpdate> loadPending(const std::string &pendingJsonPath);
@@ -51,5 +54,16 @@ bool savePending(const std::string &pendingJsonPath, const PendingUpdate &p);
 
 // Versions of <installedDir>/<v>.exe files; other names are ignored.
 std::vector<CfVersion> listInstalledVersions(const std::string &installedDir);
+
+// installed.json -> {"<version>": "<sha256 lowercase hex>"}. Keys are normalised ("v" dropped);
+// entries whose key is not a version or whose value is not 64 hex digits are ignored, and
+// malformed JSON gives an empty map.
+std::map<std::string, std::string> parseInstalledRecords(const std::string &json);
+
+// Rollback candidates: versions with both an <installedDir>/<v>.exe file and an installed.json record.
+std::vector<CfVersion> recordedInstalledVersions(const std::string &installedDir);
+
+// The recorded sha256 for <v>, or "" when there is none.
+std::string installedRecordFor(const std::string &installedDir, const CfVersion &v);
 
 } // namespace cf

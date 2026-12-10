@@ -68,6 +68,12 @@ int main()
 	// Nothing newer than the newest.
 	CHECK(!pickUpdate(releases, *parseVersion("33.0.3-cf.7"), Channel::Beta));
 
+	// A downloaded prerelease may only be kept/installed while the channel is Beta.
+	CHECK(!cf::pendingAllowed(/*prerelease=*/true, Channel::Stable));
+	CHECK(cf::pendingAllowed(/*prerelease=*/true, Channel::Beta));
+	CHECK(cf::pendingAllowed(/*prerelease=*/false, Channel::Stable));
+	CHECK(cf::pendingAllowed(/*prerelease=*/false, Channel::Beta));
+
 	// Malformed or unexpected JSON gives nothing, never throws.
 	CHECK(parseReleases("").empty());
 	CHECK(parseReleases("{not json").empty());
