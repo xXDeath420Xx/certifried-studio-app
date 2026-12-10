@@ -1,0 +1,154 @@
+name: CertiFried Upstream Watch
+
+# Daily: if OBS Studio has a newer stable release than the default branch contains, merge it into a
+# sync/<tag> branch, check the rebrand rules, push the branch, and start a publishing build.
+# Conflicts and rebrand mismatches open an issue (once per title) instead.
+
+on:
+  schedule:
+    - cron: '0 9 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+  actions: write
+
+concurrency:
+  group: certifried-upstream-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: Check upstream OBS Studio
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      # R27: read the default branch, never hardcode it. Schedule payloads carry no repository
+      # object, so the script falls back to the API when this is empty.
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+
+      - name: Check, merge and dispatch
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ -z "${DEFAULT_BRANCH:-}" ]; then
+            DEFAULT_BRANCH=$(gh api "repos/$GH_REPO" --jq .default_branch)
+          fi
+          base="origin/$DEFAULT_BRANCH"
+
+          # Opens an issue with this title unless an open one already exists.
+          open_issue() {
+            local title="$1" body_file="$2" titles
+            titles=$(gh issue list --state open --limit 500 --json title --jq '.[].title')
+            if grep -Fxq -- "$title" <<< "$titles"; then
+              echo "issue already open: $title"
+            else
+              gh issue create --title "$title" --body-file "$body_file"
+            fi
+          }
+
+          # releases/latest returns only stable (non-prerelease, non-draft) releases.
+          tag=$(gh api repos/obsproject/obs-studio/releases/latest --jq .tag_name)
+          if ! [[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "unexpected upstream tag: '$tag'"
+            exit 1
+          fi
+          echo "latest upstream OBS Studio release: $tag; default branch: $DEFAULT_BRANCH"
+
+          git remote add upstream https://github.com/obsproject/obs-studio.git 2> /dev/null ||
+            git remote set-url upstream https://github.com/obsproject/obs-studio.git
+          if ! git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
+            git fetch --no-tags upstream "refs/tags/$tag:refs/tags/$tag"
+          fi
+
+          if git merge-base --is-ancestor "refs/tags/$tag" "$base"; then
+            echo "up to date: $DEFAULT_BRANCH already contains upstream $tag"
+            exit 0
+          fi
+          if git ls-remote --exit-code --heads origin "sync/$tag" > /dev/null; then
+            echo "sync/$tag already exists on origin; nothing to do"
+            exit 0
+          fi
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "sync/$tag" "$base"
+
+          body=$(mktemp)
+          if ! git merge --no-ff "refs/tags/$tag" -m "merge upstream $tag"; then
+            conflicts=$(git diff --name-only --diff-filter=U)
+            git merge --abort
+            {
+              echo "Merging upstream OBS Studio \`$tag\` into \`$DEFAULT_BRANCH\` stopped with conflicts. Nothing was pushed or released."
+              echo
+              echo "Conflicting files:"
+              echo
+              if [ -n "$conflicts" ]; then printf -- '- `%s`\n' $conflicts; else echo "- (none listed; the merge failed for another reason, see the run log)"; fi
+              echo
+              echo "Resolve locally: \`git fetch upstream refs/tags/$tag:refs/tags/$tag\`, \`git switch -c sync/$tag origin/$DEFAULT_BRANCH\`, \`git merge --no-ff $tag\`, fix, push \`sync/$tag\`, then run the build with publish."
+              echo
+              echo "Run: $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
+            } > "$body"
+            echo "merge conflict:"
+            echo "$conflicts"
+            open_issue "Upstream $tag: merge conflict" "$body"
+            exit 0
+          fi
+
+          git submodule update --init --recursive
+
+          rebrand_ok=true
+          report=$(mktemp)
+          if ! node certifried/build/rebrand.mjs --check > "$report" 2>&1; then
+            rebrand_ok=false
+            {
+              echo "Upstream OBS Studio \`$tag\` merged cleanly into \`sync/$tag\`, but \`node certifried/build/rebrand.mjs --check\` failed. No build was started."
+              echo
+              echo '```'
+              cat "$report"
+              echo '```'
+              echo
+              echo "Run: $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
+            } > "$body"
+            cat "$report"
+            open_issue "Upstream $tag: rebrand rules need updating" "$body"
+          fi
+
+          # Pushed either way so the branch can be inspected.
+          push_err=$(mktemp)
+          if ! git push origin "sync/$tag" 2> "$push_err"; then
+            cat "$push_err"
+            {
+              echo "Upstream OBS Studio \`$tag\` merged cleanly, but pushing \`sync/$tag\` failed. Nothing was released."
+              echo
+              echo "If the error mentions \`workflows\` permission: the merge changes files under \`.github/workflows/\`, which the workflow token may not push. Repeat the merge locally and push \`sync/$tag\` yourself, then run the build with publish."
+              echo
+              echo '```'
+              cat "$push_err"
+              echo '```'
+              echo
+              echo "Run: $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
+            } > "$body"
+            open_issue "Upstream $tag: sync branch push failed" "$body"
+            exit 1
+          fi
+
+          if [ "$rebrand_ok" = true ]; then
+            # Pushes made with GITHUB_TOKEN do not start workflows; workflow_dispatch does.
+            gh workflow run certifried-build.yaml --ref "sync/$tag" -f publish=true
+            echo "pushed sync/$tag and started a publishing build"
+          else
+            echo "pushed sync/$tag; no build started (rebrand check failed)"
+          fi

@@ -1,0 +1,89 @@
+name: CertiFried Promote
+
+# Owner-only (workflow_dispatch needs write access): turns a beta (prerelease) into the stable
+# release. Fast-forwards the default branch to the release's commit, then marks the release latest.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release tag to promote, e.g. v33.0.3-cf.21
+        type: string
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: certifried-promote
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Promote ${{ inputs.release_tag }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.release_tag }}
+      # R27: read the default branch, never hardcode it.
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      # Task 9 step 3: the CI smoke test is continue-on-error, so a passing smoke-<version>.txt
+      # (attached from a real PC with smoke.mjs --attach-to-release) is required. See PATCHES.md.
+      REQUIRE_SMOKE_FILE: 'true'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+
+      - name: Promote
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-cf\.[0-9]+$ ]]; then
+            echo "release_tag must look like v33.0.3-cf.21, got '$TAG'"
+            exit 1
+          fi
+          version="${TAG#v}"
+
+          # 1. The release exists and is a prerelease.
+          if ! prerelease=$(gh release view "$TAG" --json isPrerelease --jq .isPrerelease); then
+            echo "release $TAG not found"
+            exit 1
+          fi
+          if [ "$prerelease" != true ]; then
+            echo "release $TAG is not a prerelease; nothing to promote"
+            exit 1
+          fi
+
+          # 2. Smoke result from a real PC, while CI cannot run the smoke test as a required step.
+          if [ "$REQUIRE_SMOKE_FILE" = true ]; then
+            smoke_dir=$(mktemp -d)
+            if ! gh release download "$TAG" -p "smoke-$version.txt" -D "$smoke_dir"; then
+              echo "smoke-$version.txt is not attached to $TAG; run smoke.mjs --attach-to-release $TAG first"
+              exit 1
+            fi
+            if ! grep -Fxq 'RESULT PASS' <(tr -d '\r' < "$smoke_dir/smoke-$version.txt"); then
+              echo "smoke-$version.txt does not contain 'RESULT PASS':"
+              cat "$smoke_dir/smoke-$version.txt"
+              exit 1
+            fi
+            echo "smoke-$version.txt: RESULT PASS"
+          fi
+
+          # 3. Fast-forward the default branch to the commit the release was built from.
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          sha=$(git rev-list -n 1 "refs/tags/$TAG")
+          echo "$TAG is commit $sha"
+          if ! git merge --ff-only "$sha"; then
+            echo "$DEFAULT_BRANCH has moved; rebuild from $DEFAULT_BRANCH"
+            exit 1
+          fi
+
+          # 4. Push the default branch, then make the release stable and latest.
+          git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"
+          gh release edit "$TAG" --prerelease=false --latest
+          gh release view "$TAG" --json url,isPrerelease --jq '"promoted: " + .url + " (prerelease=" + (.isPrerelease|tostring) + ")"'

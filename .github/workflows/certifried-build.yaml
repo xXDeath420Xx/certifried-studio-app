@@ -1,0 +1,219 @@
+name: CertiFried Build
+
+# Builds CertiFried Studio for Windows x64, packages it on top of the official OBS Studio zip,
+# runs every test, builds the installer and the portable zip, and (when asked) publishes a beta
+# (prerelease) GitHub Release. See certifried/PATCHES.md for the configure overrides.
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a beta (prerelease) GitHub Release
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  windows-x64:
+    name: Windows x64
+    # Push builds only run on the default branch (R27: read it from the event, do not hardcode it).
+    if: github.event_name == 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CONFIG: RelWithDebInfo
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+
+      - name: Node tests
+        run: node --test "certifried/**/*.test.mjs"
+
+      # Must come before configure: rule R07 adds certifried/plugins to the build. Exits 2 on any
+      # mismatch, which fails the job before anything is built or published.
+      - name: Rebrand (apply)
+        run: node certifried/build/rebrand.mjs --apply
+
+      - name: Version
+        id: version
+        run: |
+          $v = node certifried/build/version.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'version.mjs failed' }
+          if ($v -notmatch '^(\d+\.\d+\.\d+)-cf\.\d+$') { throw "bad version: $v" }
+          $upstream = $Matches[1]
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "upstream=$upstream" >> $env:GITHUB_OUTPUT
+          Write-Host "CertiFried Studio $v (upstream OBS Studio $upstream)"
+
+      # Same as upstream OBS: the windows-x64 preset pins MSVC toolset 14.44, whose ATL is not on the image.
+      - name: Install MSVC 14.44 ATL
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -property installationPath
+          $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+          $argList = "modify --installPath `"$vsPath`" --add Microsoft.VisualStudio.Component.VC.14.44.17.14.ATL --quiet --norestart --nocache"
+          $proc = Start-Process -FilePath $installer -ArgumentList $argList -Wait -PassThru
+          if ($proc.ExitCode -notin 0, 3010) { throw "bad exit code: $($proc.ExitCode)" }
+          if (-not (Test-Path -Path "$vsPath\VC\Tools\MSVC\14.44*\atlmfc\include\atlbase.h")) { throw 'ATL header not found' }
+
+      - name: Restore .deps cache
+        id: deps-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: .deps
+          key: deps-windows-x64-${{ hashFiles('CMakePresets.json', 'cmake/windows/buildspec.cmake', 'cmake/common/buildspec_common.cmake') }}
+
+      # Unmodified windows-x64 preset plus our overrides (PATCHES.md). No client IDs, no GPU_PRIORITY_VAL.
+      - name: Configure
+        run: |
+          cmake --preset windows-x64 `
+            -DENABLE_WHATSNEW=OFF `
+            -DENABLE_SERVICE_UPDATES=OFF `
+            "-DCF_UPDATE_REPO=${{ github.repository }}" `
+            "-DOBS_VERSION_OVERRIDE=${{ steps.version.outputs.version }}" `
+            "-DOAUTH_BASE_URL=http://127.0.0.1/oauth-disabled/"
+          if ($LASTEXITCODE -ne 0) { throw "configure failed: $LASTEXITCODE" }
+
+      - name: Save .deps cache
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: .deps
+          key: ${{ steps.deps-cache.outputs.cache-primary-key }}
+
+      - name: Build
+        run: |
+          cmake --build --preset windows-x64 --config $env:CONFIG --parallel -- /consoleLoggerParameters:Summary /noLogo
+          if ($LASTEXITCODE -ne 0) { throw "build failed: $LASTEXITCODE" }
+
+      - name: Plugin unit tests (ctest)
+        run: |
+          ctest --test-dir build_x64/certifried/plugins -C $env:CONFIG --output-on-failure --no-tests=error
+          if ($LASTEXITCODE -ne 0) { throw "ctest failed: $LASTEXITCODE" }
+
+      - name: Install
+        run: |
+          cmake --install build_x64 --config $env:CONFIG --prefix out/install
+          if ($LASTEXITCODE -ne 0) { throw "install failed: $LASTEXITCODE" }
+
+      - name: Download official OBS Studio zip
+        id: official
+        run: |
+          $tag = '${{ steps.version.outputs.upstream }}'
+          $name = "OBS-Studio-$tag-Windows-x64.zip"
+          $digest = gh api "repos/obsproject/obs-studio/releases/tags/$tag" --jq ".assets[] | select(.name == `"$name`") | .digest"
+          if ($LASTEXITCODE -ne 0 -or $digest -notmatch '^sha256:[0-9a-f]{64}$') { throw "no sha256 digest for $name (got '$digest')" }
+          gh release download $tag -R obsproject/obs-studio -p $name -D out/official
+          if ($LASTEXITCODE -ne 0) { throw "download failed: $LASTEXITCODE" }
+          "zip=out/official/$name" >> $env:GITHUB_OUTPUT
+          "sha256=$($digest.Substring(7))" >> $env:GITHUB_OUTPUT
+
+      - name: Package
+        run: |
+          node certifried/build/package.mjs --official-zip '${{ steps.official.outputs.zip }}' --expected-sha256 '${{ steps.official.outputs.sha256 }}' --build out/install --out out/package
+          if ($LASTEXITCODE -ne 0) { throw "package failed: $LASTEXITCODE" }
+
+      - name: Scan for obsproject.com URLs
+        run: |
+          node certifried/build/scan-urls.mjs out/package
+          if ($LASTEXITCODE -ne 0) { throw "URL scan failed: $LASTEXITCODE" }
+
+      # Runs on its own scratch copy of out/package (R26).
+      # continue-on-error: decided from the first CI run, see certifried/PATCHES.md (CI smoke test).
+      - name: Smoke test
+        id: smoke
+        continue-on-error: true
+        env:
+          CF_SMOKE_LOG_DIR: ${{ github.workspace }}/out/smoke/app
+        run: |
+          New-Item -ItemType Directory -Force -Path out/smoke | Out-Null
+          node certifried/tests/smoke/smoke.mjs --package out/package 2>&1 | Tee-Object -FilePath out/smoke/smoke-output.txt
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { throw "smoke test failed: $code" }
+
+      - name: Upload smoke output and app log
+        if: always() && steps.smoke.outcome != 'skipped'
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-${{ steps.version.outputs.version }}
+          path: out/smoke
+          if-no-files-found: warn
+
+      - name: Installer
+        id: installer
+        run: |
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path -LiteralPath $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed: $LASTEXITCODE" }
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          $v = '${{ steps.version.outputs.version }}'
+          $pkg = (Resolve-Path -LiteralPath out/package).Path
+          & $iscc "/DAppVersion=$v" "/DPackageDir=$pkg" certifried\installer\certifried-studio.iss
+          if ($LASTEXITCODE -ne 0) { throw "iscc failed: $LASTEXITCODE" }
+          $setup = "out/installer/CertiFried-Studio-$v-Setup.exe"
+          if (-not (Test-Path -LiteralPath $setup)) { throw "missing $setup" }
+          "setup=$setup" >> $env:GITHUB_OUTPUT
+
+      - name: Portable zip
+        id: portable
+        run: |
+          $v = '${{ steps.version.outputs.version }}'
+          node certifried/installer/make-portable.mjs --package out/package --out out/installer --version $v
+          if ($LASTEXITCODE -ne 0) { throw "make-portable failed: $LASTEXITCODE" }
+          $zip = "out/installer/CertiFried-Studio-$v-Portable.zip"
+          if (-not (Test-Path -LiteralPath $zip)) { throw "missing $zip" }
+          "zip=$zip" >> $env:GITHUB_OUTPUT
+
+      # GITHUB_ACTIONS=true lets the test run on this disposable runner.
+      - name: Installer test
+        run: |
+          pwsh -NoProfile -File certifried/tests/installer-test.ps1 -Installer '${{ steps.installer.outputs.setup }}' -Version '${{ steps.version.outputs.version }}'
+          if ($LASTEXITCODE -ne 0) { throw "installer test failed: $LASTEXITCODE" }
+
+      - name: SHA256SUMS.txt
+        run: |
+          $lines = foreach ($f in @('${{ steps.installer.outputs.setup }}', '${{ steps.portable.outputs.zip }}')) {
+            '{0}  {1}' -f (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant(), (Split-Path -Leaf $f)
+          }
+          [System.IO.File]::WriteAllText((Join-Path $PWD 'out/installer/SHA256SUMS.txt'), (($lines -join "`n") + "`n"))
+          Get-Content out/installer/SHA256SUMS.txt
+
+      - name: Upload release files
+        uses: actions/upload-artifact@v7
+        with:
+          name: certifried-studio-${{ steps.version.outputs.version }}
+          path: |
+            ${{ steps.installer.outputs.setup }}
+            ${{ steps.portable.outputs.zip }}
+            out/installer/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish beta release
+        if: github.event_name == 'workflow_dispatch' && (inputs.publish || startsWith(github.ref_name, 'sync/'))
+        run: |
+          $v = '${{ steps.version.outputs.version }}'
+          $tag = "v$v"
+          gh release view $tag -R '${{ github.repository }}' *> $null
+          if ($LASTEXITCODE -eq 0) { throw "release $tag already exists; push a new commit to get a new version" }
+          $notes = "Beta build of CertiFried Studio $v, built on OBS Studio ${{ steps.version.outputs.upstream }}. Unsigned. Commit ${{ github.sha }}.`n`nSHA-256:`n``````n$(Get-Content -Raw out/installer/SHA256SUMS.txt)``````"
+          gh release create $tag --prerelease --target '${{ github.sha }}' --title "CertiFried Studio $v (beta)" --notes $notes -R '${{ github.repository }}' `
+            '${{ steps.installer.outputs.setup }}' '${{ steps.portable.outputs.zip }}' out/installer/SHA256SUMS.txt
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed: $LASTEXITCODE" }
+          gh release view $tag -R '${{ github.repository }}' --json url,assets --jq '.url, (.assets[] | .name + " " + .digest)'
