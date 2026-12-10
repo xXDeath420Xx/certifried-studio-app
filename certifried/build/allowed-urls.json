@@ -1,0 +1,42 @@
+[
+  {
+    "url": "https://obsproject.com",
+    "reason": "Help > Website menu item. Opens in the user browser on click (frontend/widgets/OBSBasic_MainControls.cpp on_actionWebsite_triggered)."
+  },
+  {
+    "url": "https://obsproject.com/help",
+    "reason": "Help > Help Portal menu item. Opens in the user browser on click (OBSBasic_MainControls.cpp on_actionHelpPortal_triggered)."
+  },
+  {
+    "url": "https://obsproject.com/discord",
+    "reason": "Help > Discord menu item. Opens in the user browser on click (OBSBasic_MainControls.cpp on_actionDiscord_triggered)."
+  },
+  {
+    "url": "https://obsproject.com/contribute",
+    "reason": "About box Donate link. Opens in the user browser when clicked (frontend/dialogs/OBSAbout.cpp)."
+  },
+  {
+    "url": "https://obsproject.com/developer-contributing",
+    "reason": "About box Get Involved link. Opens in the user browser when clicked (OBSAbout.cpp)."
+  },
+  {
+    "url": "https://obsproject.com/kb/encoder-missing#%1",
+    "reason": "Link in the missing-encoder message box, opens only when clicked; %1 is filled in at run time (frontend/widgets/OBSBasic_Profiles.cpp CheckForMissingEncoders)."
+  },
+  {
+    "url": "https://obsproject.com/go/legacy-plugin-locations",
+    "reason": "Link in the Plugin Manager legacy-plugin row, opens only when clicked (frontend/plugin-manager/InstalledPluginRow.cpp, setOpenExternalLinks)."
+  },
+  {
+    "url": "https://obsproject.com/visual-studio-2022-runtimes",
+    "reason": "Opened with ShellExecute only after the user presses OK in the outdated-Visual-C++-runtime dialog (frontend/obs-main.cpp vc_runtime_outdated)."
+  },
+  {
+    "url": "https://obsproject.com/tools/analyzer",
+    "reason": "Log upload dialog Analyze button, opens in the user browser on click. The dialog needs a successful log upload, which the rebrand rules disable (frontend/dialogs/LogUploadDialog.cpp openAnalyzeURL)."
+  },
+  {
+    "url": "https://obsproject.com/",
+    "reason": "Link inside the fatal default-transitions error text, opens only when clicked (frontend/widgets/OBSBasic_Transitions.cpp InitDefaultTransitions)."
+  }
+]
