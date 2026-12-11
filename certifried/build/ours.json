@@ -8,7 +8,9 @@
     "core/win-capture/win-capture.pdb",
     "obs-plugins/64bit/certifried-bridge.dll",
     "obs-plugins/64bit/certifried-bridge.pdb",
-    "bin/64bit/tls/qschannelbackend.dll"
+    "bin/64bit/tls/qschannelbackend.dll",
+    "studio-engine/node.exe",
+    "studio-engine/app/**"
   ],
   "remove": [
     "bin/64bit/obs64.exe",

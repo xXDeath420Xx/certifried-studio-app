@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Builds the release tree: official OBS zip + our own built files overlaid on top.
-//   node certifried/build/package.mjs --official-zip <zip> --expected-sha256 <hex> --build <install dir> --out out/package
+//   node certifried/build/package.mjs --official-zip <zip> --expected-sha256 <hex> --build <install dir> [--engine <studio-engine dir>] --out out/package
+// --engine <dir> adds a built studio-engine folder (certifried/build/engine.mjs) as studio-engine/** (plan Task 2.5).
 // Test-only alternative: --official-dir <dir> uses an already-extracted tree and SKIPS the digest check.
 // Never use it for a real release; --official-zip always verifies the digest first.
 // The tree is assembled in <out>.tmp-<pid> and renamed to <out> only on full success.
@@ -18,7 +19,7 @@ const readJson = (f) => JSON.parse(readFileSync(join(here, f), 'utf8'));
 
 function parseArgs(argv) {
   const opts = {};
-  const names = ['official-zip', 'official-dir', 'expected-sha256', 'build', 'out'];
+  const names = ['official-zip', 'official-dir', 'expected-sha256', 'build', 'engine', 'out'];
   for (let i = 0; i < argv.length; i++) {
     const n = argv[i].replace(/^--/, '');
     if (!argv[i].startsWith('--') || !names.includes(n)) throw new Error(`unknown argument: ${argv[i]}`);
@@ -57,7 +58,7 @@ async function main() {
   const source = opts['official-zip'] ?? opts['official-dir'];
 
   // 0. Refuse unsafe --out before anything else (never delete with unset or unsafe paths).
-  const bad = checkOutDir(opts.out, { cwd: process.cwd(), 'the repo root': repoRoot, '--build': opts.build, 'the official source': source }, opts.out.trim() === '' ? {} : dirState(resolve(opts.out)));
+  const bad = checkOutDir(opts.out, { cwd: process.cwd(), 'the repo root': repoRoot, '--build': opts.build, '--engine': opts.engine, 'the official source': source }, opts.out.trim() === '' ? {} : dirState(resolve(opts.out)));
   if (bad) { console.error(`package: ${bad}`); process.exit(2); }
   const out = resolve(opts.out);
   const tmp = `${out}.tmp-${process.pid}`;
@@ -85,7 +86,16 @@ async function main() {
 
     // 3. Plan and apply the overlay.
     const officialFiles = listFiles(tmp);
-    const builtFiles = listFiles(opts.build);
+    // Package path -> file to copy: the build, plus the engine folder under studio-engine/.
+    const sources = new Map(listFiles(opts.build).map((p) => [p, join(opts.build, p)]));
+    if (opts.engine) {
+      for (const p of listFiles(opts.engine)) {
+        const k = `studio-engine/${p}`;
+        if (sources.has(k)) throw new Error(`${k} is in both --build and --engine`);
+        sources.set(k, join(opts.engine, p));
+      }
+    }
+    const builtFiles = [...sources.keys()];
     const plan = planOverlay(officialFiles, builtFiles, readJson('ours.json'), readJson('official-required.json'));
     if (plan.errors.length) throw new Error(`overlay plan has errors:\n  ${plan.errors.join('\n  ')}`);
     // Removed files and official files covered by an add pattern (replaced wholesale) both go.
@@ -93,7 +103,7 @@ async function main() {
     for (const p of officialFiles) if (!keep.has(p)) rmSync(join(tmp, p), { force: true });
     for (const p of plan.fromBuild) {
       mkdirSync(dirname(join(tmp, p)), { recursive: true });
-      copyFileSync(join(opts.build, p), join(tmp, p));
+      copyFileSync(sources.get(p), join(tmp, p));
     }
 
     // 4. The GPU-priority DLL must be the official one.

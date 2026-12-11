@@ -77,6 +77,14 @@ jobs:
       - name: Node tests
         run: node --test "certifried/**/*.test.mjs"
 
+      # Studio inside the app (plan Task 2.5): the pinned public Studio commit on a verified Node 22, with the helper
+      # programs Studio ships (certifried/build/engine.mjs says where each comes from). Before the long build, so a pin
+      # or download problem fails fast.
+      - name: Studio engine
+        run: |
+          node certifried/build/engine.mjs --out out/engine
+          if ($LASTEXITCODE -ne 0) { throw "studio engine failed: $LASTEXITCODE" }
+
       # Must come before configure: rule R07 adds certifried/plugins to the build. Exits 2 on any
       # mismatch, which fails the job before anything is built or published.
       - name: Rebrand (apply)
@@ -164,13 +172,20 @@ jobs:
 
       - name: Package
         run: |
-          node certifried/build/package.mjs --official-zip '${{ steps.official.outputs.zip }}' --expected-sha256 '${{ steps.official.outputs.sha256 }}' --build out/install --out out/package
+          node certifried/build/package.mjs --official-zip '${{ steps.official.outputs.zip }}' --expected-sha256 '${{ steps.official.outputs.sha256 }}' --build out/install --engine out/engine/studio-engine --out out/package
           if ($LASTEXITCODE -ne 0) { throw "package failed: $LASTEXITCODE" }
 
       - name: Scan for obsproject.com URLs
         run: |
           node certifried/build/scan-urls.mjs out/package
           if ($LASTEXITCODE -ne 0) { throw "URL scan failed: $LASTEXITCODE" }
+
+      # Studio's own tests with the packaged node.exe (dev dependencies go into out/engine/source only), then the native
+      # modules and whisper-server must load from the packaged studio-engine. Reads out/package, writes nothing there.
+      - name: Studio engine tests
+        run: |
+          node certifried/build/engine.mjs --test --engine out/package/studio-engine --source out/engine/source
+          if ($LASTEXITCODE -ne 0) { throw "studio engine tests failed: $LASTEXITCODE" }
 
       # Runs on its own scratch copy of out/package (R26). Required: the runner creates a D3D11 device
       # (Microsoft Basic Render Driver), see certifried/PATCHES.md (CI smoke test).

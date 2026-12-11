@@ -103,6 +103,11 @@ Name: "{group}\Uninstall CertiFried Studio"; Filename: "{uninstallexe}"
 [Run]
 Filename: "{app}\bin\64bit\certifried-studio.exe"; WorkingDir: "{app}\bin\64bit"; Description: "{cm:LaunchProgram,CertiFried Studio (new)}"; Flags: nowait postinstall skipifsilent
 
+[InstallDelete]
+; studio-engine is replaced as a whole on every install, so files of an older engine (node_modules in particular)
+; never stay behind where Node's module lookup could still find them.
+Type: filesandordirs; Name: "{app}\studio-engine"
+
 [UninstallDelete]
 ; Files the app may create next to itself at runtime (for example Python __pycache__ folders).
 ; Safe because PrepareToInstall only allows an empty folder or an existing CertiFried Studio App folder.
@@ -110,6 +115,7 @@ Type: filesandordirs; Name: "{app}\bin"
 Type: filesandordirs; Name: "{app}\core"
 Type: filesandordirs; Name: "{app}\data"
 Type: filesandordirs; Name: "{app}\obs-plugins"
+Type: filesandordirs; Name: "{app}\studio-engine"
 Type: dirifempty; Name: "{app}"
 
 [Code]

@@ -1,0 +1,7 @@
+{
+  "studioVersion": "0.2.32",
+  "url": "https://certifriedmultitool.com/downloads/studio/CertiFried-Studio-Portable-0.2.32.exe",
+  "sha256": "14d27e141a66325a4b6ab0077569eb8b4791955b549e001d19462759b4a76899",
+  "from": "resources/app.asar.unpacked/src/voice/whisper",
+  "to": "src/voice/whisper"
+}

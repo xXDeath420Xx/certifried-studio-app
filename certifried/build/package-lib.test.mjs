@@ -144,3 +144,36 @@ test('package.mjs: GPU check failure leaves no out and no temp dir', () => {
     assert.deepEqual(readdirSync(d).sort(), ['b', 'off']);
   } finally { rmSync(d, { recursive: true, force: true }); }
 });
+
+test('package.mjs --engine installs the engine folder as studio-engine/** (ours) and refuses a clash with --build', () => {
+  const d = mkdtempSync(join(tmpdir(), 'cf-eng-pkg-'));
+  try {
+    const off = join(d, 'off'), b = join(d, 'b'), eng = join(d, 'eng'), out = join(d, 'out');
+    for (const f of JSON.parse(readFileSync(new URL('./official-required.json', import.meta.url), 'utf8'))) touch(off, f);
+    touch(off, 'bin/64bit/obs64.exe');
+    touch(off, 'bin/64bit/libobs-d3d11.dll', 'xx D3D11 GPU priority setup success xx');
+    for (const p of JSON.parse(readFileSync(new URL('./ours.json', import.meta.url), 'utf8')).add) {
+      if (!p.startsWith('studio-engine/')) touch(b, p.replace('**', 'a.txt'));
+    }
+    touch(eng, 'node.exe', 'node');
+    touch(eng, 'app/src/engine/engine-main.js', 'main');
+    const r = spawnSync(process.execPath, [script, '--official-dir', off, '--build', b, '--engine', eng, '--out', out], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(readFileSync(join(out, 'studio-engine/node.exe'), 'utf8'), 'node');
+    assert.equal(readFileSync(join(out, 'studio-engine/app/src/engine/engine-main.js'), 'utf8'), 'main');
+    const m = JSON.parse(readFileSync(join(out, 'certifried-manifest.json'), 'utf8'));
+    assert.equal(m.files['studio-engine/node.exe'], 'ours');
+
+    // Without --engine the studio-engine patterns match nothing: the plan fails and nothing is written.
+    const out2 = join(d, 'out2');
+    const r2 = spawnSync(process.execPath, [script, '--official-dir', off, '--build', b, '--out', out2], { encoding: 'utf8' });
+    assert.equal(r2.status, 2);
+    assert.match(r2.stderr, /studio-engine\/node\.exe/);
+    assert.equal(existsSync(out2), false);
+
+    touch(b, 'studio-engine/node.exe', 'other');
+    const r3 = spawnSync(process.execPath, [script, '--official-dir', off, '--build', b, '--engine', eng, '--out', join(d, 'out3')], { encoding: 'utf8' });
+    assert.equal(r3.status, 2);
+    assert.match(r3.stderr, /both --build and --engine/);
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
