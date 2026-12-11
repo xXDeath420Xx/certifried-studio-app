@@ -24,3 +24,28 @@ Problems found:
 - **No restart after a silent update or rollback.** The updater runs the installer with `/VERYSILENT`, and the `.iss` `[Run]` entry is `skipifsilent`, so nothing relaunches the app. Suggested fix: the updater passes a flag, and the installer starts the app (`nowait`) at `ssDone` when that flag is set.
 - Observation: the window title shows the upstream version `33.0.3`, not `33.0.3-cf.30`. The cf version shows in the updates dialog and the log.
 - Observation: the installer doesn't copy `scripts\`. The copied scene collection still loads `bgm-crossfader.lua` from `%APPDATA%\obs-studio\scripts` (read only), so it would break if stock OBS's folder were removed.
+
+## Task 11 Step 5 re-run (R29), 2026-12-11
+
+Owner-PC re-test of the ruling R29 fixes, again while the owner was away. Start: beta cf.30 installed per user, Beta channel, `backups\` empty, Electron Studio 0.2.31 running (7 processes). The GUI was driven as in the first run (Tools → CertiFried updates…, File → Exit; the app started through WMI `Win32_Process.Create`). No streaming, recording, replay buffer or virtual camera. Stock OBS was not started. Nothing was promoted. Built for this test: beta `v33.0.3-cf.41` (docs-only commit 857c0552f, run 48796875729, 3 assets; the duplicate push run was cancelled).
+
+| check | result | evidence |
+|-------|--------|----------|
+| cf.30 → cf.40 offered, downloaded, verified | PASS | "Update 33.0.3-cf.40 is ready and installs when you close the app." Pending installer sha256 `fad2c2db…64c7` = release digest. |
+| cf.40 installs on quit (old cf.30 updater: no restart expected) | PASS | DisplayVersion 33.0.3-cf.40 about 20 s after Exit. Not restarted, as expected (cf.30 passes no `/RELAUNCH`). Started by hand: title `CertiFried Studio 33.0.3-cf.40 - Profile: Default - Scenes: Default`. |
+| backup before cf.40 | PASS | `backups\2026-12-11_055322-before-33.0.3-cf.40`: 699 files, 27.7 MB, longest path 233. No `Cache`/`Code Cache`/`GPUCache`/`CacheStorage` dirs anywhere (both `Service Worker` dirs hold only `Database`). Cookies kept. `Default.json` in it is identical to the live one. Setup log (`%TEMP%\Setup Log 2026-12-11 #003.txt`, since the cf.30 updater passes no `/LOG`): two robocopy passes, exit code 1 each, `Installation process succeeded.`, `CertiFried: setup finished: installed 33.0.3-cf.40`, `Log closed.` |
+| rollback floor on cf.40 | PASS | Only cf.30/cf.31/cf.40 installers kept; the dialog shows a disabled "Can't roll back below 33.0.3-cf.37". |
+| cf.40 → cf.41 with the app open | PASS | "Update 33.0.3-cf.41 is ready. It installs when you close the app, and the app restarts." sha256 `1602daf3…8445` = release digest. |
+| automatic restart after the update | PASS | Exit 06:19:46. Setup ran `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RELAUNCH=1 /LOG=…\updates\last-install.log`. App running again 06:20:05 with the title `CertiFried Studio 33.0.3-cf.41 - …` (about 20 s). The log shows `setup finished: installed 33.0.3-cf.41` (06:20:05.653), then `Restarted …\certifried-studio.exe` (06:20:05.686), then `Log closed.`. The bridge logged `Updated to 33.0.3-cf.41.` and the pending folder was emptied. |
+| restarted app not elevated | PASS | Method: a C# `Add-Type` helper, `OpenProcessToken(TOKEN_QUERY)` + `GetTokenInformation(TokenElevation, TokenElevationType, TokenIntegrityLevel)`, run from a non-admin shell; owner via WMI `GetOwner`. cf.41 PID 555788: `TokenIsElevated=0`, `ElevationType=Limited(3)`, `Integrity=Medium(0x2000)`, owner `DEATH-PC\crawf`, parent = the Setup `.tmp` process. |
+| backup before cf.41 | PASS | `backups\2026-12-11_061950-before-33.0.3-cf.41`: 703 files, 31.8 MB, no cache dirs. |
+| rollback cf.41 → cf.40 | PASS | "Roll back to 33.0.3-cf.40" → confirm → "Rollback to 33.0.3-cf.40 runs when you close the app, and the app restarts." Exit 06:21:34. Setup was `updates\installed\33.0.3-cf.40.exe` with `/RELAUNCH=1`. App running again 06:21:54 on cf.40 (about 20 s): not elevated (`Limited(3)`, Medium, owner crawf). The bridge logged `Rolled back to 33.0.3-cf.40.` and skipThrough became cf.41. |
+| backup before the rollback | PASS | `backups\2026-12-11_062136-before-33.0.3-cf.40`: 701 files, 27.9 MB, no cache dirs. Log: `setup finished: installed 33.0.3-cf.40`, then `Restarted …`. |
+| settings intact | PASS | Before and after every step: profile Default, collection `Default.json` (same sha256 `D17BAF2D9FED…`), 7 scenes, 64 other sources (71 in total), current scene IN-GAME. |
+| stock OBS untouched | PASS | `%APPDATA%\obs-studio`: 8507 files, 593,824,702 bytes, `basic\scenes\*.json` combined hash `5A525633…156E`, identical at start, after cf.40, after the rollback and at the end. obs64 never ran. |
+| end state | PASS | cf.40 installed, Beta channel, closed with File → Exit (log: `Number of memory leaks: 0`). Electron Studio still running with the same 7 PIDs. |
+
+Notes:
+- skipThrough is now cf.41 because of the rollback, so cf.41 (docs only) is not offered again; the next beta will be.
+- The cf.30 → cf.40 step used cf.30's old updater, so that Setup log went to `%TEMP%` (no `/LOG`) and there was no restart, as expected. Both later steps used the new updater.
+- Evidence (screenshots, Setup logs, timelines, scripts) is kept locally, not in the repo, under `.superpowers/sdd/2026-12-10-certifried-studio-app-stage1/task11-r29-rerun-evidence/`.
