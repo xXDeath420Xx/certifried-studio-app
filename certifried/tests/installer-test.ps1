@@ -90,7 +90,7 @@ function Get-AppProcesses {
 function Wait-AppStarted([int] $Seconds) {
     $deadline = (Get-Date).AddSeconds($Seconds)
     while ((Get-Date) -lt $deadline) {
-        if ((Get-AppProcesses).Count -gt 0) { return $true }
+        if (@(Get-AppProcesses).Count -gt 0) { return $true }
         Start-Sleep -Milliseconds 250
     }
     return $false
@@ -293,7 +293,7 @@ $log2 = Join-Path $LogDir 'cf-install-2.log'
 $code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log2`"")
 Check ($code -eq 0) 'install 2: exit code 0' "exit code $code"
 Start-Sleep -Seconds 5
-Check ((Get-AppProcesses).Count -eq 0) 'install 2: app not started without /RELAUNCH=1'
+Check (@(Get-AppProcesses).Count -eq 0) 'install 2: app not started without /RELAUNCH=1'
 Check (-not ((Get-Content -LiteralPath $log2 -Raw) -match 'Restarted .*certifried-studio\.exe')) 'install 2: Setup log has no restart without /RELAUNCH=1'
 
 $backups = @(Get-ChildItem -LiteralPath $BackupsDir -Directory -Force -ErrorAction SilentlyContinue)
