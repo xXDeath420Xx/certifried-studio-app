@@ -124,3 +124,7 @@ The first runs found two real problems, both fixed before the smoke test was mad
 The smoke step uploads its output, the app logs and (if the app does not exit) a desktop screenshot as the `smoke-<version>` artifact.
 
 If a future runner image cannot create a D3D11 device, put `continue-on-error: true` back on the step with the reason here, and set `REQUIRE_SMOKE_FILE: 'true'` in `certifried-promote.yaml` so promotion needs a passing smoke file from a real PC.
+
+## Release log
+
+- 2026-12-11: a beta built from a documentation-only commit, used by plan Task 11 step 5 to test the update path (download, install on quit, roll back). It has no code change from 33.0.3-cf.30.
