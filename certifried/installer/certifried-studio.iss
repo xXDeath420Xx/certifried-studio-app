@@ -118,6 +118,9 @@ const
   { Logged when an update stops because the backup failed. The certifried-bridge updater looks for this exact
     text in the Setup log to tell the user why (kBackupFailedLogMarker in update-store.hpp). Keep both in sync. }
   BackupFailedLogMarker = 'CertiFried: update stopped: the settings backup failed';
+  { Logged at the end of a finished install, before the app is restarted; the updater reads it as the end of
+    the run (kSetupFinishedLogMarker in update-store.hpp). Keep both in sync. }
+  SetupFinishedLogMarker = 'CertiFried: setup finished';
   KeepBackups = 5;
   KeepInstallers = 3;
   { CLSID_OBS_VirtualVideo: VIRTUALCAM_GUID in CMakePresets.json, compiled in through
@@ -582,28 +585,42 @@ begin
   StringChangeEx(Result, '\', '/', True);
 end;
 
+{ True when Line holds a "path" value that looks like an OBS script (*.lua or *.py). OBS saves each loaded
+  script as "path": "<file>" in the scripts-tool module of a scene collection. }
+function IsScriptPathLine(const Line: String): Boolean;
+var
+  L: String;
+begin
+  L := LowerCase(Line);
+  Result := (Pos('"path": "', L) > 0) and ((Pos('.lua"', L) > 0) or (Pos('.py"', L) > 0));
+end;
+
 { R29(d): a copied scene collection still loads its scripts from stock OBS's %APPDATA%\obs-studio\scripts\.
   Once scripts\ is copied, this points those paths at the copy. It is a plain prefix swap, done only where it
   is unambiguous: the exact text "<%APPDATA% with forward slashes>/obs-studio/scripts/ right after a JSON
-  string's opening quote (OBS saves script paths with forward slashes), in the top-level *.json collections
-  this run copied. Anything else (scripts elsewhere, other spellings, *.json.bak) is left unchanged.
-  Files are read and written as UTF-8 (OBS writes UTF-8 JSON); a file is rewritten only if a path changed. }
-procedure PointScriptsAtCopy(const ScenesDir: String);
+  string's opening quote (OBS saves script paths with forward slashes), and only in the collections this run
+  copied: the top-level *.json files of SrcScenesDir (stock OBS), rewritten under the same name in
+  DstScenesDir. Collections that were only in CertiFried Studio's folder, *.json.bak files and every other
+  path are left unchanged. Files are read and written as UTF-8 (OBS writes UTF-8 JSON); a file is rewritten
+  only if a path changed. LeftAlone counts script paths in those collections that still point elsewhere
+  (for example into OBS Studio's install folder), so the user can be told. }
+procedure PointScriptsAtCopy(const SrcScenesDir, DstScenesDir: String; var LeftAlone: Integer);
 var
   FindRec: TFindRec;
   Lines: TArrayOfString;
   OldPrefix, NewPrefix, Path, Line: String;
   I, N, Changed: Integer;
 begin
+  LeftAlone := 0;
   OldPrefix := '"' + ForwardSlashes(UserAppData) + '/obs-studio/scripts/';
   NewPrefix := '"' + ForwardSlashes(UserAppData) + '/' + ConfigFolderName + '/scripts/';
-  if not FindFirst(ScenesDir + '\*.json', FindRec) then
+  if not FindFirst(SrcScenesDir + '\*.json', FindRec) then
     Exit;
   try
     repeat
-      Path := ScenesDir + '\' + FindRec.Name;
+      Path := DstScenesDir + '\' + FindRec.Name;
       if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) and
-         (CompareText(ExtractFileExt(FindRec.Name), '.json') = 0) then begin
+         (CompareText(ExtractFileExt(FindRec.Name), '.json') = 0) and FileExists(Path) then begin
         if not LoadStringsFromFile(Path, Lines) then
           Log('Script paths not checked (could not read): ' + Path)
         else begin
@@ -614,6 +631,10 @@ begin
             if N > 0 then begin
               Lines[I] := Line;
               Changed := Changed + N;
+            end
+            else if IsScriptPathLine(Line) then begin
+              LeftAlone := LeftAlone + 1;
+              Log('Script path left unchanged (not in OBS Studio''s scripts folder) in ' + Path + ': ' + Trim(Line));
             end;
           end;
           if Changed = 0 then
@@ -635,7 +656,9 @@ procedure CopyObsSettings;
 var
   Src, Dst: String;
   Ok, BasicOk, ScriptsOk: Boolean;
+  LeftAlone: Integer;
 begin
+  LeftAlone := 0;
   Src := ObsSettingsDir;
   Dst := SettingsDir;
   if not DirExists(Src) then begin
@@ -662,11 +685,19 @@ begin
     ScriptsOk := RoboCopyTree(Src + '\scripts', Dst + '\scripts', '');
     Ok := ScriptsOk and Ok;
     if ScriptsOk and BasicOk then
-      PointScriptsAtCopy(Dst + '\basic\scenes');
+      PointScriptsAtCopy(Src + '\basic\scenes', Dst + '\basic\scenes', LeftAlone);
   end;
   if not Ok then begin
     Log('Some OBS Studio settings could not be copied');
     SuppressibleMsgBox('Some OBS Studio settings could not be copied. The details are in the Setup log.',
+      mbInformation, MB_OK, IDOK);
+  end;
+  { R29(d) note: scripts outside OBS Studio's scripts folder are still loaded from where they are. }
+  if LeftAlone > 0 then begin
+    Log('CertiFried: ' + IntToStr(LeftAlone) + ' script path(s) outside OBS Studio''s scripts folder were left unchanged');
+    SuppressibleMsgBox('Your copied scene collections load ' + IntToStr(LeftAlone) + ' script(s) from outside ' +
+      'OBS Studio''s scripts folder (for example from OBS Studio''s install folder). CertiFried Studio keeps ' +
+      'loading them from there, so they stop working if those files are removed. The Setup log lists them.',
       mbInformation, MB_OK, IDOK);
   end;
 end;
@@ -894,6 +925,7 @@ begin
       RegisterVirtualCam;
   end
   else if CurStep = ssDone then begin
+    Log(SetupFinishedLogMarker + ': installed {#AppVersion}');
     if RelaunchRequested then
       RelaunchApp;
   end;

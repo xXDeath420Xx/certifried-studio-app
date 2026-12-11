@@ -27,7 +27,9 @@
       (/RELAUNCH=1): asserts Setup stops with a non-zero exit code before installing anything,
       logs the backup failure, leaves no backup, and starts the installed app again (R29 a, b);
     - runs it again unlocked with /RELAUNCH=1: asserts success, a second backup, the files
-      reinstalled, and the app started again (R29 a);
+      reinstalled, the finished marker before the restart, and the app started again (R29 a);
+    - copies OBS settings again: a collection that exists only in the app's folder is not
+      rewritten, the re-copied one is (fix round M3);
     - uninstalls with /VERYSILENT and asserts the app folder is gone and the settings stay;
     - asserts %APPDATA%\obs-studio and the Electron Studio folders are byte-identical
       before and after (Review Focus 4).
@@ -216,7 +218,8 @@ Check ($obsBefore -ne '') 'fixture: obs-studio snapshot is not empty'
 
 # ---------------------------------------------------------------- 1. fresh install with copyobs
 
-$code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS="copyobs"', "/LOG=`"$(Join-Path $LogDir 'cf-install-1.log')`"")
+$log1 = Join-Path $LogDir 'cf-install-1.log'
+$code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS="copyobs"', "/LOG=`"$log1`"")
 Check ($code -eq 0) 'install 1: exit code 0' "exit code $code"
 
 Check (Test-Path -LiteralPath $AppExe -PathType Leaf) 'install 1: bin\64bit\certifried-studio.exe installed' $AppExe
@@ -245,6 +248,10 @@ Check ($paths.Count -eq 2) 'install 1: copied Scripts.json still has 2 scripts' 
 Check ($paths[0] -ceq $copiedScriptPath) 'install 1: script path into obs-studio\scripts now points at the copy' $paths[0]
 Check ($paths[1] -ceq $otherScriptPath) 'install 1: script path elsewhere unchanged' $paths[1]
 Check ($scenes.name -ceq $scriptsName) 'install 1: non-ASCII collection name unchanged' $scenes.name
+# Fix round M4: the script path left unchanged is reported (a message box, suppressed here, and the log).
+$log1Text = Get-Content -LiteralPath $log1 -Raw
+Check ($log1Text.Contains("CertiFried: 1 script path(s) outside OBS Studio's scripts folder were left unchanged")) 'install 1: Setup reports the 1 script path left outside the scripts folder'
+Check ($log1Text.Contains('CertiFried: setup finished')) 'install 1: Setup log has the finished marker'
 $browserCopy = Join-Path $ConfigDir 'plugin_config\obs-browser\Default'
 Check (Test-Path -LiteralPath (Join-Path $browserCopy 'Local Storage\leveldb\000003.log') -PathType Leaf) 'install 1: obs-browser Local Storage copied'
 Check (-not (Test-Path -LiteralPath (Join-Path $browserCopy 'Cache'))) 'install 1: obs-browser Cache not copied'
@@ -345,6 +352,7 @@ finally {
 Check ($code -ne 0) 'install 3 (backup fails): Setup stops with a non-zero exit code' "exit code $code"
 $log3Text = Get-Content -LiteralPath $log3 -Raw
 Check ($log3Text.Contains('CertiFried: update stopped: the settings backup failed')) 'install 3: Setup log says the backup failed'
+Check (-not $log3Text.Contains('CertiFried: setup finished')) 'install 3: Setup log has no finished marker'
 Check ((Get-Item -LiteralPath $AppExe).LastWriteTimeUtc -eq $sentinelTime) 'install 3: nothing installed (installed files unchanged)'
 $backups = @(Get-ChildItem -LiteralPath $BackupsDir -Directory -Force)
 Check ($backups.Count -eq 1) 'install 3: the incomplete backup was removed' "$($backups.Count) folders under backups\"
@@ -361,12 +369,32 @@ Check ($code -eq 0) 'install 4 (/RELAUNCH=1): exit code 0' "exit code $code"
 Check ((Get-Item -LiteralPath $AppExe).LastWriteTimeUtc -ne $sentinelTime) 'install 4: files installed'
 $backups = @(Get-ChildItem -LiteralPath $BackupsDir -Directory -Force)
 Check ($backups.Count -eq 2) 'install 4: a second backup' "$($backups.Count) folders under backups\"
-Check ((Get-Content -LiteralPath $log4 -Raw) -match 'Restarted .*certifried-studio\.exe') 'install 4: Setup log says the app was started again'
+$log4Text = Get-Content -LiteralPath $log4 -Raw
+Check ($log4Text -match 'Restarted .*certifried-studio\.exe') 'install 4: Setup log says the app was started again'
+Check ($log4Text.Contains("CertiFried: setup finished: installed $Version")) 'install 4: Setup log has the finished marker before the restart'
+Check ($log4Text.IndexOf('CertiFried: setup finished') -lt $log4Text.IndexOf('Restarted ')) 'install 4: finished marker is logged before the app is restarted'
 Check (Wait-AppStarted 60) 'install 4: the app is running again after the update'
 Stop-App
 Assert-InstalledRecord 'install 4'
 
-# ---------------------------------------------------------------- 5. uninstall
+# ---------------------------------------------------------------- 5. copy OBS settings again (fix round M3)
+
+# A collection that exists only in CertiFried Studio's folder must not be rewritten, even if it
+# loads a script from OBS Studio's scripts folder; the collections copied from OBS Studio are.
+$ownOnly = Join-Path $ConfigDir 'basic\scenes\OwnOnly.json'
+$ownOnlyText = "{`n    `"name`": `"OwnOnly`",`n    `"modules`": {`n        `"scripts-tool`": [`n" +
+    "            {`n                `"path`": `"$obsScriptPath`",`n                `"settings`": {}`n            }`n" +
+    "        ]`n    }`n}"
+Write-Utf8 $ownOnly $ownOnlyText
+$ownOnlyHash = (Get-FileHash -LiteralPath $ownOnly -Algorithm SHA256).Hash
+$code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS="copyobs"', "/LOG=`"$(Join-Path $LogDir 'cf-install-5.log')`"")
+Check ($code -eq 0) 'install 5 (copyobs again): exit code 0' "exit code $code"
+Check ((Get-FileHash -LiteralPath $ownOnly -Algorithm SHA256).Hash -eq $ownOnlyHash) 'install 5: a collection not copied from OBS Studio is not rewritten'
+$scenes = [System.IO.File]::ReadAllText($copiedScriptsJson, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+Check (@($scenes.modules.'scripts-tool')[0].path -ceq $copiedScriptPath) 'install 5: the re-copied collection points at the copied scripts again'
+Check (@(Get-AppProcesses).Count -eq 0) 'install 5: app not started without /RELAUNCH=1'
+
+# ---------------------------------------------------------------- 6. uninstall
 
 $uninstaller = @(Get-ChildItem -LiteralPath $AppDir -File -Filter 'unins*.exe' | Sort-Object Name)
 Check ($uninstaller.Count -ge 1) 'uninstall: uninstaller exists' $AppDir
@@ -380,7 +408,7 @@ Check (-not (Test-Path -LiteralPath $AppDir)) 'uninstall: app folder removed' $A
 Check (-not (Test-Path -LiteralPath $StartMenuGroup)) 'uninstall: Start menu group removed' $StartMenuGroup
 Check (Test-Path -LiteralPath (Join-Path $ConfigDir 'basic') -PathType Container) 'uninstall: settings kept (silent uninstall answers No)'
 
-# ---------------------------------------------------------------- 6. untouched folders (Review Focus 4)
+# ---------------------------------------------------------------- 7. untouched folders (Review Focus 4)
 
 Check (((Get-TreeHashes $ObsDir) -join "`n") -ceq $obsBefore) '%APPDATA%\obs-studio is byte-identical before and after'
 Check (((Get-TreeHashes $ElectronConfigDir) -join "`n") -ceq $electronConfigBefore) '%APPDATA%\CertiFried Studio untouched'
