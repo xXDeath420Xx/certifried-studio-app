@@ -139,6 +139,34 @@ int main()
 	CHECK(cf::installedRecordFor(installed.u8string(), v3) == good);
 	CHECK(cf::installedRecordFor(installed.u8string(), v5).empty());
 
+	// install-attempt.json (R29): did the update or rollback started on exit actually install?
+	const std::string attemptPath = (dir / "install-attempt.json").u8string();
+	CHECK(!cf::loadInstallAttempt(attemptPath));
+	CHECK(cf::saveInstallAttempt(attemptPath, {v5, v6, /*rollback=*/false}));
+	const auto attempt = cf::loadInstallAttempt(attemptPath);
+	CHECK(attempt && isVersion(attempt->from, "33.0.3-cf.5") && isVersion(attempt->to, "33.0.3-cf.6") &&
+	      !attempt->rollback);
+	CHECK(attempt && cf::attemptOutcome(*attempt, v6) == cf::AttemptOutcome::Installed);
+	CHECK(attempt && cf::attemptOutcome(*attempt, v5) == cf::AttemptOutcome::NotInstalled);
+	CHECK(attempt && cf::attemptOutcome(*attempt, v3) == cf::AttemptOutcome::Unrelated);
+	CHECK(cf::saveInstallAttempt(attemptPath, {v6, v5, /*rollback=*/true}));
+	const auto rollbackAttempt = cf::loadInstallAttempt(attemptPath);
+	CHECK(rollbackAttempt && rollbackAttempt->rollback);
+	CHECK(rollbackAttempt && cf::attemptOutcome(*rollbackAttempt, v5) == cf::AttemptOutcome::Installed);
+	CHECK(rollbackAttempt && cf::attemptOutcome(*rollbackAttempt, v6) == cf::AttemptOutcome::NotInstalled);
+	writeFile(attemptPath, R"({"from":"33.0.3-cf.5","to":"33.0.3-cf.6","kind":"other"})");
+	CHECK(!cf::loadInstallAttempt(attemptPath));
+	writeFile(attemptPath, R"({"from":"33.0.3-cf.5","kind":"update"})");
+	CHECK(!cf::loadInstallAttempt(attemptPath));
+	writeFile(attemptPath, "{broken");
+	CHECK(!cf::loadInstallAttempt(attemptPath));
+
+	// The marker line the installer logs when the settings backup fails (certifried-studio.iss).
+	CHECK(cf::installLogSaysBackupFailed(
+		"2026-12-11 12:00:00.000   CertiFried: update stopped: the settings backup failed\r\n"));
+	CHECK(!cf::installLogSaysBackupFailed("2026-12-11 12:00:00.000   Installation process succeeded.\r\n"));
+	CHECK(!cf::installLogSaysBackupFailed(""));
+
 	std::error_code ec;
 	fs::remove_all(dir, ec);
 

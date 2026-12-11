@@ -3,6 +3,7 @@
 #include <obs-module.h>
 
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QFuture>
 #include <QFutureWatcher>
@@ -33,7 +34,9 @@ constexpr int kDownloadStallTimeoutMs = 5 * 60 * 1000;
 constexpr qint64 kMaxReleasesJsonBytes = 8 * 1024 * 1024;
 constexpr qint64 kMaxInstallerBytes = 1024LL * 1024 * 1024;
 
-const QStringList kInstallerArgs = {"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"};
+// /RELAUNCH=1: certifried-studio.iss starts the app again when it is done (R29). The installer
+// is per-user and never elevated; it starts the app as the original user either way.
+const QStringList kInstallerArgs = {"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RELAUNCH=1"};
 
 QString qpath(const fs::path &p)
 {
@@ -108,6 +111,8 @@ Updater::Updater(const fs::path &pluginConfigDir, const fs::path &configRoot, co
 	  pendingJson_(pluginConfigDir / "pending.json"),
 	  settingsJson_(pluginConfigDir / "updater.json"),
 	  installedDir_(configRoot / "updates" / "installed"),
+	  attemptJson_(pluginConfigDir / "install-attempt.json"),
+	  installLog_(configRoot / "updates" / "last-install.log"),
 	  current_(current)
 {
 	settings_ = loadSettings(u8(settingsJson_));
@@ -132,9 +137,69 @@ QString Updater::releasesPageUrl()
 
 void Updater::start()
 {
+	reportLastInstall();
 	cleanupStalePending();
 	checkIfDue();
 	timer_.start();
+}
+
+QString Updater::takeStartupNotice()
+{
+	QString notice;
+	notice.swap(startupNotice_);
+	return notice;
+}
+
+// R29: the installer runs detached after the app has gone, so its result is read here, at the next
+// start. A failed update is not retried on the next exit (that would rerun it at every close); the
+// next scheduled check downloads it again.
+void Updater::reportLastInstall()
+{
+	const auto attempt = loadInstallAttempt(u8(attemptJson_));
+	std::error_code ec;
+	fs::remove(attemptJson_, ec);
+	if (!attempt) {
+		return;
+	}
+
+	const QString to = qversion(attempt->to);
+	switch (attemptOutcome(*attempt, current_)) {
+	case AttemptOutcome::Unrelated:
+		return;
+	case AttemptOutcome::Installed:
+		setStatus(attempt->rollback ? QStringLiteral("Rolled back to %1.").arg(to)
+					    : QStringLiteral("Updated to %1.").arg(to));
+		return;
+	case AttemptOutcome::NotInstalled:
+		break;
+	}
+
+	std::string logText;
+	{
+		QFile log(qpath(installLog_));
+		if (log.open(QIODevice::ReadOnly)) {
+			logText = log.read(4 * 1024 * 1024).toStdString();
+		}
+	}
+	const QString logPath = QDir::toNativeSeparators(qpath(installLog_));
+	const QString why = installLogSaysBackupFailed(logText)
+				    ? QStringLiteral("Setup could not back up your settings first, so it stopped "
+						     "without changing anything.")
+				    : QStringLiteral("Setup did not finish.");
+	const QString what = attempt->rollback ? QStringLiteral("The rollback to %1 did not run.").arg(to)
+					       : QStringLiteral("The update to %1 was not installed.").arg(to);
+
+	QString message = QStringLiteral("%1 %2 You are still on %3. The Setup log is %4.")
+				  .arg(what, why, qversion(current_), logPath);
+	if (!attempt->rollback) {
+		discardPending();
+		message += QStringLiteral(" The next update check will try again.");
+	}
+	blog(LOG_WARNING, "[certifried-bridge] %s %s did not install; still on %s",
+	     attempt->rollback ? "rollback to" : "update to", formatVersion(attempt->to).c_str(),
+	     formatVersion(current_).c_str());
+	startupNotice_ = message;
+	setStatus(message);
 }
 
 void Updater::checkIfDue()
@@ -304,8 +369,8 @@ void Updater::handleReleases(QNetworkReply *reply)
 			const ReleaseInfo release = *update;
 			verifyAsync(u8(exe), pending->sha256, [this, release](bool ok) {
 				if (ok) {
-					setStatus(QStringLiteral(
-							  "Update %1 is ready and installs when you close the app.")
+					setStatus(QStringLiteral("Update %1 is ready. It installs when you close "
+								 "the app, and the app restarts.")
 							  .arg(qversion(release.version)));
 				} else {
 					download(release);
@@ -435,7 +500,7 @@ void Updater::finalizeDownload(const ReleaseInfo &release, const QString &partPa
 		return;
 	}
 
-	setStatus(QStringLiteral("Update %1 is ready and installs when you close the app.")
+	setStatus(QStringLiteral("Update %1 is ready. It installs when you close the app, and the app restarts.")
 			  .arg(qversion(release.version)));
 }
 
@@ -496,14 +561,29 @@ void Updater::requestRollback()
 		}
 		saveSettings();
 		discardPending();
-		setStatus(QStringLiteral("Rollback to %1 runs when you close the app.").arg(qversion(version)));
+		setStatus(QStringLiteral("Rollback to %1 runs when you close the app, and the app restarts.")
+				  .arg(qversion(version)));
 	});
 }
 
-bool Updater::launchInstaller(const fs::path &exe)
+bool Updater::launchInstaller(const fs::path &exe, const CfVersion &target, bool rollback)
 {
+	std::error_code ec;
+	fs::create_directories(installLog_.parent_path(), ec);
+	// An old log must never be read as this run's result.
+	fs::remove(installLog_, ec);
+	if (!saveInstallAttempt(u8(attemptJson_), InstallAttempt{current_, target, rollback})) {
+		blog(LOG_WARNING, "[certifried-bridge] could not save install-attempt.json");
+	}
+
+	QStringList args = kInstallerArgs;
+	args << QStringLiteral("/LOG=%1").arg(QDir::toNativeSeparators(qpath(installLog_)));
+
 	qint64 pid = 0;
-	const bool ok = QProcess::startDetached(qpath(exe), kInstallerArgs, qpath(exe.parent_path()), &pid);
+	const bool ok = QProcess::startDetached(qpath(exe), args, qpath(exe.parent_path()), &pid);
+	if (!ok) {
+		fs::remove(attemptJson_, ec);
+	}
 	if (ok) {
 		blog(LOG_INFO, "[certifried-bridge] started installer %s (pid %lld)", u8(exe.filename()).c_str(),
 		     static_cast<long long>(pid));
@@ -537,7 +617,7 @@ void Updater::onExit()
 			     formatVersion(*rollbackTo_).c_str());
 			return;
 		}
-		launchInstaller(exe);
+		launchInstaller(exe, *rollbackTo_, /*rollback=*/true);
 		return;
 	}
 
@@ -560,7 +640,7 @@ void Updater::onExit()
 		return;
 	}
 
-	launchInstaller(exe);
+	launchInstaller(exe, pending->version, /*rollback=*/false);
 }
 
 } // namespace cf

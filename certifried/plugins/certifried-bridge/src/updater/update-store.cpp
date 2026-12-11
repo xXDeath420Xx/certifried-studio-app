@@ -278,4 +278,42 @@ std::string installedRecordFor(const std::string &installedDir, const CfVersion 
 	return it == records.end() ? std::string() : it->second;
 }
 
+std::optional<InstallAttempt> loadInstallAttempt(const std::string &path)
+{
+	const auto j = readJsonFile(path);
+	if (!j) {
+		return std::nullopt;
+	}
+	const auto from = parseVersion(stringField(*j, "from"));
+	const auto to = parseVersion(stringField(*j, "to"));
+	const std::string kind = stringField(*j, "kind");
+	if (!from || !to || (kind != "update" && kind != "rollback")) {
+		return std::nullopt;
+	}
+	return InstallAttempt{*from, *to, kind == "rollback"};
+}
+
+bool saveInstallAttempt(const std::string &path, const InstallAttempt &a)
+{
+	return writeJsonFile(path, json{{"from", formatVersion(a.from)},
+					{"to", formatVersion(a.to)},
+					{"kind", a.rollback ? "rollback" : "update"}});
+}
+
+AttemptOutcome attemptOutcome(const InstallAttempt &a, const CfVersion &running)
+{
+	if (compareVersions(running, a.to) == 0) {
+		return AttemptOutcome::Installed;
+	}
+	if (compareVersions(running, a.from) == 0) {
+		return AttemptOutcome::NotInstalled;
+	}
+	return AttemptOutcome::Unrelated;
+}
+
+bool installLogSaysBackupFailed(const std::string &logText)
+{
+	return logText.find(kBackupFailedLogMarker) != std::string::npos;
+}
+
 } // namespace cf

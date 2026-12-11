@@ -8,6 +8,8 @@
 //   <root>/plugin_config/certifried-bridge/pending.json      {version, sha256, prerelease}
 //   <root>/updates/installed/<v>.exe                          written by the installer (Task 8)
 //   <root>/updates/installed/installed.json                   {"<v>": "<sha256>"}, written by the installer (R23)
+//   <root>/plugin_config/certifried-bridge/install-attempt.json  {from, to, kind}, see InstallAttempt (R29)
+//   <root>/updates/last-install.log                           Setup log of the last update or rollback (R29)
 //
 // Paths are UTF-8 std::strings.
 
@@ -65,5 +67,32 @@ std::vector<CfVersion> recordedInstalledVersions(const std::string &installedDir
 
 // The recorded sha256 for <v>, or "" when there is none.
 std::string installedRecordFor(const std::string &installedDir, const CfVersion &v);
+
+// Written just before the updater starts an installer on exit, read and removed at the next start,
+// so the app can tell whether that update or rollback actually installed (R29). The installer
+// runs detached after the app has gone, so nothing else reports its result.
+struct InstallAttempt {
+	CfVersion from;
+	CfVersion to;
+	bool rollback = false;
+};
+
+std::optional<InstallAttempt> loadInstallAttempt(const std::string &path); // nullopt when missing or malformed
+bool saveInstallAttempt(const std::string &path, const InstallAttempt &a);
+
+enum class AttemptOutcome {
+	Installed,    // the running version is the one the installer was to install
+	NotInstalled, // still the version that started the installer: it stopped or failed
+	Unrelated,    // some other version (installed by hand since): nothing to report
+};
+
+AttemptOutcome attemptOutcome(const InstallAttempt &a, const CfVersion &running);
+
+// The line certifried-studio.iss logs when it stops an update because the settings backup failed
+// (spec 10.7: never install without a backup). Keep both in sync.
+inline constexpr const char *kBackupFailedLogMarker = "CertiFried: update stopped: the settings backup failed";
+
+// True when the Setup log text contains kBackupFailedLogMarker.
+bool installLogSaysBackupFailed(const std::string &logText);
 
 } // namespace cf

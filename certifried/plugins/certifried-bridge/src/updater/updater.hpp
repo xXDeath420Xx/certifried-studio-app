@@ -62,8 +62,13 @@ public:
 	QString status() const { return status_; }
 	static QString releasesPageUrl();
 
+	// After start(): a message for the user when the update or rollback started at the last exit
+	// did not install (R29), otherwise empty. Returned once.
+	QString takeStartupNotice();
+
 	// Called on OBS_FRONTEND_EVENT_EXIT: launches the verified rollback or pending installer.
-	// Synchronous on purpose: the app is closing.
+	// Synchronous on purpose: the app is closing. The installer restarts the app when it is done
+	// (/RELAUNCH=1, never elevated) and logs to <root>/updates/last-install.log.
 	void onExit();
 
 signals:
@@ -79,7 +84,8 @@ private:
 	void discardPending();
 	void cleanupStalePending();
 	void setStatus(const QString &status);
-	bool launchInstaller(const std::filesystem::path &exe);
+	void reportLastInstall();
+	bool launchInstaller(const std::filesystem::path &exe, const CfVersion &target, bool rollback);
 	void saveSettings();
 	void waitForHashing();
 	// Hashes on a worker thread; done(ok) runs on this thread only if the epoch is unchanged,
@@ -92,7 +98,10 @@ private:
 	std::filesystem::path pendingJson_;
 	std::filesystem::path settingsJson_;
 	std::filesystem::path installedDir_;
+	std::filesystem::path attemptJson_;
+	std::filesystem::path installLog_;
 	CfVersion current_;
+	QString startupNotice_;
 	UpdaterSettings settings_;
 	std::optional<CfVersion> rollbackTo_;
 

@@ -8,6 +8,7 @@
 #include <obs-module.h>
 
 #include <QMainWindow>
+#include <QMessageBox>
 #include <QPointer>
 
 #include <filesystem>
@@ -50,12 +51,28 @@ void openUpdatesDialog(void *)
 	g_dialog->activateWindow();
 }
 
+// R29: an update or rollback started at the last exit did not install. Non-modal, so loading
+// and streaming are never blocked by it.
+void showStartupNotice(const QString &text)
+{
+	if (text.isEmpty()) {
+		return;
+	}
+	auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+	auto *box = new QMessageBox(QMessageBox::Warning, QStringLiteral("CertiFried updates"), text,
+				    QMessageBox::Ok, main);
+	box->setAttribute(Qt::WA_DeleteOnClose);
+	box->setTextInteractionFlags(Qt::TextSelectableByMouse);
+	box->open();
+}
+
 void onFrontendEvent(enum obs_frontend_event event, void *)
 {
 	switch (event) {
 	case OBS_FRONTEND_EVENT_FINISHED_LOADING:
 		if (g_updater) {
 			g_updater->start();
+			showStartupNotice(g_updater->takeStartupNotice());
 		}
 		break;
 	case OBS_FRONTEND_EVENT_EXIT:
