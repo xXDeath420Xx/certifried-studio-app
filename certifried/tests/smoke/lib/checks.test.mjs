@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady,
+  isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies,
 } from './checks.mjs';
 
 test('isHybridMp4Header: ftyp at bytes 4-7', () => {
@@ -104,4 +104,17 @@ test('isNotReady: obs-websocket code 207 (OBS still loading) only', () => {
   assert.equal(isNotReady(new Error('GetVersion failed: code 204')), false);
   assert.equal(isNotReady(new Error('request GetVersion timed out')), false);
   assert.equal(isNotReady(null), false);
+});
+
+test('engineReadies: the bridge\'s ready lines, in order, with pid and page port', () => {
+  const log = [
+    '12:00:00.001: [certifried-bridge] loaded 33.0.3-cf.41',
+    '12:00:01.000: [certifried-bridge] studio-engine started (pid 4242)',
+    '12:00:02.000: [certifried-bridge] studio-engine ready (pid 4242, page port 51234)',
+    '12:00:03.000: [studio-engine] studio-engine ready (pid 1, page port 2)', // the engine's own text never counts
+    '12:00:09.000: [certifried-bridge] studio-engine ready (pid 5151, page port 51300)\r',
+  ].join('\n');
+  assert.deepEqual(engineReadies(log), [{ pid: 4242, port: 51234 }, { pid: 5151, port: 51300 }]);
+  assert.deepEqual(engineReadies(''), []);
+  assert.deepEqual(engineReadies(null), []);
 });

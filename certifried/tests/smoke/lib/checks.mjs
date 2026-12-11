@@ -73,3 +73,16 @@ export function titleOk(title, version) {
 export function isNotReady(err) {
   return /failed: code 207(\D|$)/.test(err?.message ?? '');
 }
+
+// The bridge's "studio-engine ready" lines in the app log (Task 2.6, engine/supervisor.cpp), in order. A restarted
+// engine adds a line with a new pid.
+const ENGINE_READY_RE = /\[certifried-bridge\] studio-engine ready \(pid (\d+), page port (\d+)\)/;
+
+export function engineReadies(text) {
+  const out = [];
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const m = line.match(ENGINE_READY_RE);
+    if (m) out.push({ pid: Number(m[1]), port: Number(m[2]) });
+  }
+  return out;
+}

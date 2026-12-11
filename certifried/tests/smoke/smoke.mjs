@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from '../../tools/measure/lib/obs-client.mjs';
-import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady } from './lib/checks.mjs';
+import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies } from './lib/checks.mjs';
 import { prepareFixture, makePassword } from './lib/fixture.mjs';
 import { parseArgs, formatReport, attachCommand, smokeFileText } from './lib/report.mjs';
 
@@ -104,6 +104,70 @@ function readHead(file, n) {
   try { const b = Buffer.alloc(n); const got = readSync(fd, b, 0, n, 0); return b.subarray(0, got); } finally { closeSync(fd); }
 }
 
+// StopRecord can answer before the recording output has finished stopping. Closing the window then shows the
+// "Active Outputs" confirmation and the app never exits, so wait for the output to stop.
+async function waitRecordStopped(client) {
+  for (let i = 0; i < 20; i++) {
+    try { if (!(await client.request('GetRecordStatus')).outputActive) return; } catch { return; }
+    await sleep(500);
+  }
+}
+
+// Task 2.6 (plan Review Focus 1): studio-engine crashes while a recording runs. The recording must keep going and the
+// bridge must have a new engine ready within 5 s. The engine's pid is the one the bridge started and put in its job,
+// from its "studio-engine ready (pid N, ...)" log line; killing that process is what a crash looks like from outside.
+// "Keeps growing" is the output's byte count (GetRecordStatus outputBytes: every encoded packet), because hybrid MP4
+// writes to the file only once per fragment; the finished file must also be larger than it was at the kill.
+async function engineCrashWhileRecording(client, child, logsDir, recDir) {
+  const readies = () => {
+    const log = newestLog(logsDir);
+    return log ? engineReadies(readFileSync(log, 'utf8')) : [];
+  };
+  const firstDeadline = Date.now() + 60000;
+  while (readies().length === 0) {
+    if (Date.now() > firstDeadline || child.exitCode !== null) return { pass: false, detail: 'studio-engine never reported ready (60 s)' };
+    await sleep(500);
+  }
+  const before = readies();
+  const enginePid = before[before.length - 1].pid;
+  const existing = new Set(readdirSync(recDir));
+  await client.request('StartRecord');
+  let file = null;
+  for (let i = 0; i < 40 && !file; i++) {
+    await sleep(250);
+    file = readdirSync(recDir).find((f) => !existing.has(f)) ?? null;
+  }
+  await sleep(2000);
+  const sizeAtKill = file ? statSync(join(recDir, file)).size : 0;
+  const bytesAtKill = (await client.request('GetRecordStatus')).outputBytes;
+  const killedAt = Date.now();
+  let killError = null;
+  try { process.kill(enginePid); } catch (e) { killError = e.code ?? 'error'; }
+
+  let back = null;
+  while (!killError && !back && Date.now() - killedAt <= 5000) {
+    const now = readies();
+    const last = now[now.length - 1];
+    if (now.length > before.length && last.pid !== enginePid) back = { ms: Date.now() - killedAt, pid: last.pid };
+    else await sleep(200);
+  }
+  await sleep(Math.max(0, 3000 - (Date.now() - killedAt)));
+  const status = await client.request('GetRecordStatus');
+  await client.request('StopRecord');
+  await waitRecordStopped(client);
+  let sizeAtEnd = 0;
+  for (let i = 0; i < 20 && file; i++) {
+    sizeAtEnd = statSync(join(recDir, file)).size;
+    if (sizeAtEnd > sizeAtKill) break;
+    await sleep(500);
+  }
+  const pass = !killError && !!back && status.outputActive === true && status.outputBytes > bytesAtKill && sizeAtEnd > sizeAtKill;
+  const detail = killError ? `could not end studio-engine (pid ${enginePid}): ${killError}`
+    : `engine ${back ? `back in ${(back.ms / 1000).toFixed(1)} s (pid ${enginePid} -> ${back.pid})` : 'NOT back within 5 s'}; `
+      + `recording active=${status.outputActive} bytes ${bytesAtKill} -> ${status.outputBytes}; file ${file ? `${sizeAtKill} -> ${sizeAtEnd}` : 'missing'}`;
+  return { pass, detail };
+}
+
 const SCRATCH_PREFIX = 'cf-smoke-pkg-';
 
 // Only ever removes the mkdtemp directory this run created.
@@ -122,7 +186,7 @@ async function run(args) {
     const pkg = join(scratchRoot, 'package');
     cpSync(src, pkg, { recursive: true });
     const password = makePassword();
-    const { configRoot } = prepareFixture({ packageDir: pkg, fixtureDir: join(HERE, 'fixture'), password });
+    const { configRoot, recordingsDir } = prepareFixture({ packageDir: pkg, fixtureDir: join(HERE, 'fixture'), password });
     const binDir = join(pkg, 'bin', '64bit');
     const exe = join(binDir, 'certifried-studio.exe');
     if (!existsSync(exe)) throw new Error(`missing ${exe}`);
@@ -168,16 +232,23 @@ async function run(args) {
           const s = await client.request('GetStats');
           add('stats', s.renderTotalFrames > 250, `renderTotalFrames=${s.renderTotalFrames}`);
         } catch (e) { add('stats', false, e.message); }
-        // StopRecord can answer before the recording output has finished stopping. Closing the window then
-        // shows the "Active Outputs" confirmation and the app never exits, so wait for the output to stop
-        // and give the UI a moment to see the stop signal.
-        for (let i = 0; i < 20; i++) {
-          try { if (!(await client.request('GetRecordStatus')).outputActive) break; } catch { break; }
-          await sleep(500);
+        await waitRecordStopped(client);
+
+        // 10 engine-crash-while-output-active
+        try {
+          const r = await engineCrashWhileRecording(client, child, join(configRoot, 'logs'), recordingsDir);
+          add('engine-crash-while-output-active', r.pass, r.detail);
+          console.log(`smoke: engine-crash-while-output-active: ${r.detail}`); // the timings, also when it passes
+        } catch (e) {
+          add('engine-crash-while-output-active', false, e.message);
+          try { await client.request('StopRecord'); } catch { /* not recording */ }
+          await waitRecordStopped(client);
         }
+        // Give the UI a moment to see the stop signal before the window is closed.
         await sleep(2000);
       } else {
         add('record', false, 'no websocket'); add('stats', false, 'no websocket');
+        add('engine-crash-while-output-active', false, 'no websocket');
       }
 
       // 9 clean-exit

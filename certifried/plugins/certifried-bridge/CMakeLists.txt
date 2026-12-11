@@ -3,12 +3,23 @@ cmake_minimum_required(VERSION 3.28...3.30)
 find_package(Qt6 REQUIRED Core Widgets Network)
 find_package(nlohmann_json 3.11 REQUIRED)
 
-# Pure updater logic (versions, GitHub release JSON, pending/installed bookkeeping, SHA-256).
-# No libobs, so the unit tests link without OBS.
+# Pure logic with no libobs, so the unit tests link without OBS: the updater (versions, GitHub release JSON,
+# pending/installed bookkeeping, SHA-256) and the studio-engine link (frames, restart backoff, host methods and
+# message routing, handshake and engine-log lines).
 add_library(certifried-bridge-core STATIC)
 target_sources(
   certifried-bridge-core
   PRIVATE
+    src/engine/backoff.cpp
+    src/engine/backoff.hpp
+    src/engine/engine-config.cpp
+    src/engine/engine-config.hpp
+    src/engine/frame.cpp
+    src/engine/frame.hpp
+    src/engine/host-link.cpp
+    src/engine/host-link.hpp
+    src/engine/host-methods.cpp
+    src/engine/host-methods.hpp
     src/updater/releases.cpp
     src/updater/releases.hpp
     src/updater/update-store.cpp
@@ -25,6 +36,8 @@ add_library(certifried-bridge MODULE)
 target_sources(
   certifried-bridge
   PRIVATE
+    src/engine/supervisor.cpp
+    src/engine/supervisor.hpp
     src/plugin-main.cpp
     src/updater/updater.cpp
     src/updater/updater.hpp
@@ -37,7 +50,7 @@ target_compile_definitions(
 )
 target_link_libraries(
   certifried-bridge
-  PRIVATE certifried-bridge-core OBS::libobs OBS::frontend-api Qt::Widgets Qt::Network
+  PRIVATE certifried-bridge-core OBS::libobs OBS::frontend-api Qt::Widgets Qt::Network bcrypt
 )
 
 configure_file(cmake/windows/obs-module.rc.in certifried-bridge.rc)

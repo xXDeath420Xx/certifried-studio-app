@@ -1,5 +1,8 @@
-// certifried-bridge: CertiFried Studio's own plugin. Stage 1 holds the GitHub Releases updater.
+// certifried-bridge: CertiFried Studio's own plugin: the GitHub Releases updater (stage 1) and studio-engine, Studio's
+// engine, supervised in a job object and linked over stdio (Task 2.6, engine/supervisor.hpp).
 
+#include "engine/host-methods.hpp"
+#include "engine/supervisor.hpp"
 #include "updater/updater.hpp"
 #include "updater/updates-dialog.hpp"
 #include "updater/version.hpp"
@@ -7,11 +10,17 @@
 #include <obs-frontend-api.h>
 #include <obs-module.h>
 
+#include <QCoreApplication>
 #include <QMainWindow>
 #include <QMessageBox>
+#include <QMetaObject>
 #include <QPointer>
 
+#include <atomic>
 #include <filesystem>
+#include <functional>
+#include <memory>
+#include <set>
 #include <string>
 
 #ifndef CF_BRIDGE_VERSION
@@ -27,7 +36,7 @@ MODULE_EXPORT const char *obs_module_name(void)
 
 MODULE_EXPORT const char *obs_module_description(void)
 {
-	return "CertiFried Studio integration: updates from GitHub Releases";
+	return "CertiFried Studio integration: updates from GitHub Releases, and Studio's engine";
 }
 
 namespace {
@@ -36,6 +45,30 @@ namespace fs = std::filesystem;
 
 cf::Updater *g_updater = nullptr;
 QPointer<cf::UpdatesDialog> g_dialog;
+
+fs::path g_configRoot;
+// The engine's requests, by method. Tasks 2.7-2.10 register handlers; anything else answers 'unknown_method'.
+cf::HostMethods g_hostMethods;
+std::unique_ptr<cf::Supervisor> g_engine;
+// What the Studio dock (Task 2.7) shows while the engine is not ready: "Studio is starting…", "…restarting…".
+cf::EngineStatus g_engineStatus;
+std::set<std::string> g_unhandledLogged;
+// False from OBS_FRONTEND_EVENT_EXIT on: work posted by the engine's threads is then dropped.
+const auto g_uiAlive = std::make_shared<std::atomic<bool>>(true);
+
+// Runs fn on the Qt thread (the supervisor's callbacks come from its own threads).
+void onUi(std::function<void()> fn)
+{
+	auto alive = g_uiAlive;
+	QMetaObject::invokeMethod(
+		qApp,
+		[alive, fn = std::move(fn)]() {
+			if (alive->load()) {
+				fn();
+			}
+		},
+		Qt::QueuedConnection);
+}
 
 void openUpdatesDialog(void *)
 {
@@ -53,19 +86,87 @@ void openUpdatesDialog(void *)
 
 // R29: an update or rollback started at the last exit did not install. Truly non-modal (not
 // open(), which is window-modal), so the main window stays usable: the owner may be live.
-void showStartupNotice(const QString &text)
+// Also used for the engine's notices and errors.
+void showNotice(const QString &title, const QString &text)
 {
 	if (text.isEmpty()) {
 		return;
 	}
 	auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
-	auto *box = new QMessageBox(QMessageBox::Warning, QStringLiteral("CertiFried updates"), text,
-				    QMessageBox::Ok, main);
+	auto *box = new QMessageBox(QMessageBox::Warning, title, text, QMessageBox::Ok, main);
 	box->setAttribute(Qt::WA_DeleteOnClose);
 	box->setTextInteractionFlags(Qt::TextSelectableByMouse);
 	box->setModal(false);
 	box->setWindowModality(Qt::NonModal);
 	box->show();
+}
+
+void showStartupNotice(const QString &text)
+{
+	showNotice(QStringLiteral("CertiFried updates"), text);
+}
+
+// <app>\bin\64bit\certifried-studio.exe -> <app>\studio-engine; userData and logs under the config root.
+void startEngine()
+{
+	if (g_engine || g_configRoot.empty()) {
+		return;
+	}
+	cf::EngineConfig cfg;
+	cfg.hostExe = fs::path(QCoreApplication::applicationFilePath().toStdWString()).make_preferred();
+	cfg.engineDir = cfg.hostExe.parent_path().parent_path().parent_path() / L"studio-engine";
+	cfg.userData = g_configRoot / L"studio";
+	cfg.logsDir = g_configRoot / L"logs";
+	cfg.wsConfig = g_configRoot / L"plugin_config" / L"obs-websocket" / L"config.json";
+	cfg.appVersion = CF_BRIDGE_VERSION;
+	if (!cf::Supervisor::filesPresent(cfg)) {
+		blog(LOG_INFO, "[certifried-bridge] this build has no studio-engine; Studio stays off");
+		return;
+	}
+
+	cf::Supervisor::Callbacks cb;
+	cb.status = [](const cf::EngineStatus &status) {
+		onUi([status]() {
+			if (!status.text.empty() && status.text != g_engineStatus.text) {
+				blog(LOG_INFO, "[certifried-bridge] %s", status.text.c_str());
+			}
+			g_engineStatus = status;
+		});
+	};
+	cb.request = [](const std::string &method, const nlohmann::json &params, cf::Reply reply) {
+		onUi([method, params, reply]() {
+			if (!g_hostMethods.dispatch(method, params, reply) && g_unhandledLogged.insert(method).second) {
+				blog(LOG_INFO,
+				     "[certifried-bridge] studio-engine asked for '%s', which this build does not handle yet",
+				     method.c_str());
+			}
+		});
+	};
+	cb.event = [](const std::string &event, const nlohmann::json &data) {
+		if (event == "dialog.error" && data.is_object()) {
+			const QString title =
+				QString::fromStdString(data.value("title", std::string("CertiFried Studio")));
+			const QString content = QString::fromStdString(data.value("content", std::string()));
+			onUi([title, content]() { showNotice(title, content); });
+		}
+	};
+	cb.notice = [](const std::string &text) {
+		const QString t = QString::fromStdString(text);
+		onUi([t]() { showNotice(QStringLiteral("CertiFried Studio"), t); });
+	};
+
+	g_engine = std::make_unique<cf::Supervisor>(std::move(cfg), std::move(cb));
+	g_engine->start();
+}
+
+// host.quit, up to 5 s for the engine to exit, then its job is closed. Blocks the Qt thread for that long at most.
+void stopEngine(std::chrono::milliseconds grace)
+{
+	g_uiAlive->store(false);
+	if (g_engine) {
+		g_engine->stop(grace);
+		g_engine.reset();
+	}
 }
 
 void onFrontendEvent(enum obs_frontend_event event, void *)
@@ -76,8 +177,11 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 			g_updater->start();
 			showStartupNotice(g_updater->takeStartupNotice());
 		}
+		startEngine();
 		break;
 	case OBS_FRONTEND_EVENT_EXIT:
+		// Before the updater: an update started at exit replaces studio-engine's files.
+		stopEngine(cf::Supervisor::kQuitGrace);
 		if (g_dialog) {
 			delete g_dialog.data();
 		}
@@ -127,6 +231,14 @@ bool obs_module_load(void)
 {
 	blog(LOG_INFO, "[certifried-bridge] loaded %s", CF_BRIDGE_VERSION);
 
+	fs::path pluginDir, configRoot;
+	if (!resolvePaths(pluginDir, configRoot)) {
+		blog(LOG_WARNING, "[certifried-bridge] no usable config folder; updater and Studio off");
+		return true;
+	}
+	g_configRoot = configRoot;
+	obs_frontend_add_event_callback(onFrontendEvent, nullptr);
+
 	const auto current = cf::parseVersion(CF_BRIDGE_VERSION);
 	if (!current) {
 		blog(LOG_WARNING, "[certifried-bridge] version '%s' is not <x.y.z>-cf.<n>; updater off",
@@ -134,21 +246,16 @@ bool obs_module_load(void)
 		return true;
 	}
 
-	fs::path pluginDir, configRoot;
-	if (!resolvePaths(pluginDir, configRoot)) {
-		blog(LOG_WARNING, "[certifried-bridge] no usable config folder; updater off");
-		return true;
-	}
-
 	g_updater = new cf::Updater(pluginDir, configRoot, *current);
 	obs_frontend_add_tools_menu_item("CertiFried updates…", openUpdatesDialog, nullptr);
-	obs_frontend_add_event_callback(onFrontendEvent, nullptr);
 	return true;
 }
 
 void obs_module_unload(void)
 {
 	obs_frontend_remove_event_callback(onFrontendEvent, nullptr);
+	// Normally already stopped at OBS_FRONTEND_EVENT_EXIT. If that never came, close the job now.
+	stopEngine(std::chrono::milliseconds(0));
 	// The Updater is deleted on OBS_FRONTEND_EVENT_EXIT while Qt is still running. If that event
 	// never came, it is left alone: deleting Qt objects after the application is gone is unsafe.
 }
