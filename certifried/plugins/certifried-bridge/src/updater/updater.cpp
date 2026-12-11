@@ -152,21 +152,25 @@ QString Updater::takeStartupNotice()
 
 // R29: the installer runs detached after the app has gone, so its result is read here, at the next
 // start. A failed update is not retried on the next exit (that would rerun it at every close); the
-// next scheduled check downloads it again.
+// next scheduled check downloads it again. Nothing is reported or discarded until the Setup log shows
+// that Setup ended (fix round M5): a manual start while a silent install is still running must not
+// throw away a good download or report a failure that did not happen.
 void Updater::reportLastInstall()
 {
-	const auto attempt = loadInstallAttempt(u8(attemptJson_));
 	std::error_code ec;
-	fs::remove(attemptJson_, ec);
-	if (!attempt) {
+	const auto attempt = loadInstallAttempt(u8(attemptJson_));
+	if (!attempt || !attemptIsFresh(*attempt, QDateTime::currentSecsSinceEpoch())) {
+		fs::remove(attemptJson_, ec); // missing, malformed or stale (fix round M1)
 		return;
 	}
 
 	const QString to = qversion(attempt->to);
 	switch (attemptOutcome(*attempt, current_)) {
 	case AttemptOutcome::Unrelated:
+		fs::remove(attemptJson_, ec);
 		return;
 	case AttemptOutcome::Installed:
+		fs::remove(attemptJson_, ec);
 		setStatus(attempt->rollback ? QStringLiteral("Rolled back to %1.").arg(to)
 					    : QStringLiteral("Updated to %1.").arg(to));
 		return;
@@ -174,18 +178,29 @@ void Updater::reportLastInstall()
 		break;
 	}
 
-	std::string logText;
-	{
-		QFile log(qpath(installLog_));
-		if (log.open(QIODevice::ReadOnly)) {
-			logText = log.read(4 * 1024 * 1024).toStdString();
-		}
+	const InstallLogState logState = parseInstallLog(readInstallLogTail());
+	if (logState == InstallLogState::NotFinished) {
+		// Setup may still be running; keep the record (and the download) for the next start.
+		blog(LOG_INFO, "[certifried-bridge] the installer for %s has not finished yet; nothing to report",
+		     formatVersion(attempt->to).c_str());
+		return;
 	}
+	fs::remove(attemptJson_, ec);
+
 	const QString logPath = QDir::toNativeSeparators(qpath(installLog_));
-	const QString why = installLogSaysBackupFailed(logText)
-				    ? QStringLiteral("Setup could not back up your settings first, so it stopped "
-						     "without changing anything.")
-				    : QStringLiteral("Setup did not finish.");
+	QString why;
+	switch (logState) {
+	case InstallLogState::BackupFailed:
+		why = QStringLiteral("Setup could not back up your settings first, so it stopped without changing "
+				     "anything.");
+		break;
+	case InstallLogState::Succeeded:
+		why = QStringLiteral("Setup reported a finished install, but this is still the earlier version.");
+		break;
+	default:
+		why = QStringLiteral("Setup did not finish.");
+		break;
+	}
 	const QString what = attempt->rollback ? QStringLiteral("The rollback to %1 did not run.").arg(to)
 					       : QStringLiteral("The update to %1 was not installed.").arg(to);
 
@@ -200,6 +215,21 @@ void Updater::reportLastInstall()
 	     formatVersion(current_).c_str());
 	startupNotice_ = message;
 	setStatus(message);
+}
+
+// The last MB of the Setup log: the end markers are written last (fix round M6).
+std::string Updater::readInstallLogTail() const
+{
+	constexpr qint64 kTailBytes = 1024 * 1024;
+	QFile log(qpath(installLog_));
+	if (!log.open(QIODevice::ReadOnly)) {
+		return {};
+	}
+	const qint64 size = log.size();
+	if (size > kTailBytes && !log.seek(size - kTailBytes)) {
+		return {};
+	}
+	return log.readAll().toStdString();
 }
 
 void Updater::checkIfDue()
@@ -528,14 +558,24 @@ void Updater::cleanupStalePending()
 
 std::optional<CfVersion> Updater::rollbackVersion() const
 {
-	return rollbackTarget(recordedInstalledVersions(u8(installedDir_)), current_);
+	return rollbackTarget(recordedInstalledVersions(u8(installedDir_)), current_, kMinRollbackVersion);
+}
+
+bool Updater::rollbackOnlyBelowMinimum() const
+{
+	const auto recorded = recordedInstalledVersions(u8(installedDir_));
+	return !rollbackTarget(recorded, current_, kMinRollbackVersion) && rollbackTarget(recorded, current_);
 }
 
 void Updater::requestRollback()
 {
 	const auto target = rollbackVersion();
 	if (!target) {
-		setStatus(QStringLiteral("No verified earlier version to roll back to."));
+		setStatus(rollbackOnlyBelowMinimum()
+				  ? QStringLiteral("Can't roll back below %1: earlier installers can't back up your "
+						   "settings safely.")
+					    .arg(qversion(kMinRollbackVersion))
+				  : QStringLiteral("No verified earlier version to roll back to."));
 		return;
 	}
 
@@ -572,7 +612,7 @@ bool Updater::launchInstaller(const fs::path &exe, const CfVersion &target, bool
 	fs::create_directories(installLog_.parent_path(), ec);
 	// An old log must never be read as this run's result.
 	fs::remove(installLog_, ec);
-	if (!saveInstallAttempt(u8(attemptJson_), InstallAttempt{current_, target, rollback})) {
+	if (!saveInstallAttempt(u8(attemptJson_), InstallAttempt{current_, target, rollback, QDateTime::currentSecsSinceEpoch()})) {
 		blog(LOG_WARNING, "[certifried-bridge] could not save install-attempt.json");
 	}
 

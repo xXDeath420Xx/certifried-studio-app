@@ -52,7 +52,10 @@ public:
 
 	const CfVersion &currentVersion() const { return current_; }
 	// Highest installed version below the current one that has an installed.json record (R23).
+	// Never below kMinRollbackVersion (older installers can't back up safely).
 	std::optional<CfVersion> rollbackVersion() const;
+	// True when the only earlier installers kept are below kMinRollbackVersion.
+	bool rollbackOnlyBelowMinimum() const;
 	bool rollbackRequested() const { return rollbackTo_.has_value(); }
 	// Verifies installed/<v>.exe against its installed.json record (off the UI thread); if it
 	// matches, the rollback runs when the app closes and versions up to the current one are not
@@ -85,6 +88,7 @@ private:
 	void cleanupStalePending();
 	void setStatus(const QString &status);
 	void reportLastInstall();
+	std::string readInstallLogTail() const;
 	bool launchInstaller(const std::filesystem::path &exe, const CfVersion &target, bool rollback);
 	void saveSettings();
 	void waitForHashing();

@@ -74,11 +74,24 @@ UpdatesDialog::UpdatesDialog(Updater *updater, QWidget *parent) : QDialog(parent
 void UpdatesDialog::refreshRollback()
 {
 	const auto target = updater_->rollbackVersion();
-	rollback_->setVisible(target.has_value());
 	if (target) {
+		rollback_->setVisible(true);
 		rollback_->setText(
 			QStringLiteral("Roll back to %1").arg(QString::fromStdString(formatVersion(*target))));
+		rollback_->setToolTip(QString());
 		rollback_->setEnabled(!updater_->rollbackRequested());
+		return;
+	}
+	// Only installers older than kMinRollbackVersion are kept: say why there is no rollback.
+	const bool blocked = updater_->rollbackOnlyBelowMinimum();
+	rollback_->setVisible(blocked);
+	if (blocked) {
+		const QString min = QString::fromStdString(formatVersion(kMinRollbackVersion));
+		rollback_->setText(QStringLiteral("Can't roll back below %1").arg(min));
+		rollback_->setToolTip(QStringLiteral("Installers older than %1 can't back up your settings "
+						     "safely, so they are not offered for rollback.")
+					      .arg(min));
+		rollback_->setEnabled(false);
 	}
 }
 

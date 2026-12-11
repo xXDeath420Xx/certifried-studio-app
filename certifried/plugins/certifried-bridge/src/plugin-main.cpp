@@ -51,8 +51,8 @@ void openUpdatesDialog(void *)
 	g_dialog->activateWindow();
 }
 
-// R29: an update or rollback started at the last exit did not install. Non-modal, so loading
-// and streaming are never blocked by it.
+// R29: an update or rollback started at the last exit did not install. Truly non-modal (not
+// open(), which is window-modal), so the main window stays usable: the owner may be live.
 void showStartupNotice(const QString &text)
 {
 	if (text.isEmpty()) {
@@ -63,7 +63,9 @@ void showStartupNotice(const QString &text)
 				    QMessageBox::Ok, main);
 	box->setAttribute(Qt::WA_DeleteOnClose);
 	box->setTextInteractionFlags(Qt::TextSelectableByMouse);
-	box->open();
+	box->setModal(false);
+	box->setWindowModality(Qt::NonModal);
+	box->show();
 }
 
 void onFrontendEvent(enum obs_frontend_event event, void *)

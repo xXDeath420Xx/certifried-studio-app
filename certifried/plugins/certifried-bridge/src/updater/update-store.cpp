@@ -97,11 +97,15 @@ std::string stringField(const json &obj, const char *key)
 
 } // namespace
 
-std::optional<CfVersion> rollbackTarget(const std::vector<CfVersion> &installed, const CfVersion &current)
+std::optional<CfVersion> rollbackTarget(const std::vector<CfVersion> &installed, const CfVersion &current,
+					 const std::optional<CfVersion> &minimum)
 {
 	std::optional<CfVersion> best;
 	for (const CfVersion &v : installed) {
 		if (compareVersions(v, current) >= 0) {
+			continue;
+		}
+		if (minimum && compareVersions(v, *minimum) < 0) {
 			continue;
 		}
 		if (!best || compareVersions(v, *best) > 0) {
@@ -287,17 +291,25 @@ std::optional<InstallAttempt> loadInstallAttempt(const std::string &path)
 	const auto from = parseVersion(stringField(*j, "from"));
 	const auto to = parseVersion(stringField(*j, "to"));
 	const std::string kind = stringField(*j, "kind");
-	if (!from || !to || (kind != "update" && kind != "rollback")) {
+	auto startedAt = j->find("startedAt");
+	if (!from || !to || (kind != "update" && kind != "rollback") || startedAt == j->end() ||
+	    !startedAt->is_number_integer() || startedAt->get<std::int64_t>() <= 0) {
 		return std::nullopt;
 	}
-	return InstallAttempt{*from, *to, kind == "rollback"};
+	return InstallAttempt{*from, *to, kind == "rollback", startedAt->get<std::int64_t>()};
 }
 
 bool saveInstallAttempt(const std::string &path, const InstallAttempt &a)
 {
 	return writeJsonFile(path, json{{"from", formatVersion(a.from)},
 					{"to", formatVersion(a.to)},
-					{"kind", a.rollback ? "rollback" : "update"}});
+					{"kind", a.rollback ? "rollback" : "update"},
+					{"startedAt", a.startedAt}});
+}
+
+bool attemptIsFresh(const InstallAttempt &a, std::int64_t now)
+{
+	return a.startedAt > 0 && a.startedAt <= now + 5 * 60 && now - a.startedAt <= kInstallAttemptMaxAgeSecs;
 }
 
 AttemptOutcome attemptOutcome(const InstallAttempt &a, const CfVersion &running)
@@ -311,9 +323,18 @@ AttemptOutcome attemptOutcome(const InstallAttempt &a, const CfVersion &running)
 	return AttemptOutcome::Unrelated;
 }
 
-bool installLogSaysBackupFailed(const std::string &logText)
+InstallLogState parseInstallLog(const std::string &logText)
 {
-	return logText.find(kBackupFailedLogMarker) != std::string::npos;
+	if (logText.find(kBackupFailedLogMarker) != std::string::npos) {
+		return InstallLogState::BackupFailed;
+	}
+	if (logText.find(kSetupFinishedLogMarker) != std::string::npos) {
+		return InstallLogState::Succeeded;
+	}
+	if (logText.find(kInnoLogClosedMarker) != std::string::npos) {
+		return InstallLogState::EndedOther;
+	}
+	return InstallLogState::NotFinished;
 }
 
 } // namespace cf

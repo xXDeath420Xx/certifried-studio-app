@@ -35,6 +35,22 @@ int main()
 	CHECK(!rollbackTarget({}, v6));
 	CHECK(isVersion(rollbackTarget({v3, v5, v6}, v5), "33.0.3-cf.3"));
 
+	// Fix round I1: never below the minimum rollback version (the first R29 installer, cf.37).
+	const auto v30 = *parseVersion("33.0.3-cf.30");
+	const auto v31 = *parseVersion("33.0.3-cf.31");
+	const auto v37 = *parseVersion("33.0.3-cf.37");
+	const auto v38 = *parseVersion("33.0.3-cf.38");
+	const auto v39 = *parseVersion("33.0.3-cf.39");
+	CHECK(isVersion(std::optional<cf::CfVersion>(cf::kMinRollbackVersion), "33.0.3-cf.37"));
+	CHECK(!rollbackTarget({v30, v31}, v37, cf::kMinRollbackVersion)); // only pre-R29 installers kept
+	CHECK(isVersion(rollbackTarget({v30, v31}, v37), "33.0.3-cf.31"));  // what the minimum blocks
+	CHECK(!rollbackTarget({v30, v31, v37}, v37, cf::kMinRollbackVersion));
+	CHECK(isVersion(rollbackTarget({v30, v31, v37}, v38, cf::kMinRollbackVersion), "33.0.3-cf.37"));
+	CHECK(isVersion(rollbackTarget({v31, v37, v38}, v39, cf::kMinRollbackVersion), "33.0.3-cf.38"));
+	CHECK(isVersion(rollbackTarget({*parseVersion("33.1.0-cf.1")}, *parseVersion("33.1.0-cf.2"),
+				       cf::kMinRollbackVersion),
+			"33.1.0-cf.1")); // a later upstream line is above the minimum
+
 	const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
 	const fs::path dir = fs::temp_directory_path() / ("cf-bridge-test-" + std::to_string(stamp));
 	fs::create_directories(dir);
@@ -142,14 +158,15 @@ int main()
 	// install-attempt.json (R29): did the update or rollback started on exit actually install?
 	const std::string attemptPath = (dir / "install-attempt.json").u8string();
 	CHECK(!cf::loadInstallAttempt(attemptPath));
-	CHECK(cf::saveInstallAttempt(attemptPath, {v5, v6, /*rollback=*/false}));
+	const std::int64_t t0 = 1765400000;
+	CHECK(cf::saveInstallAttempt(attemptPath, {v5, v6, /*rollback=*/false, t0}));
 	const auto attempt = cf::loadInstallAttempt(attemptPath);
 	CHECK(attempt && isVersion(attempt->from, "33.0.3-cf.5") && isVersion(attempt->to, "33.0.3-cf.6") &&
-	      !attempt->rollback);
+	      !attempt->rollback && attempt->startedAt == t0);
 	CHECK(attempt && cf::attemptOutcome(*attempt, v6) == cf::AttemptOutcome::Installed);
 	CHECK(attempt && cf::attemptOutcome(*attempt, v5) == cf::AttemptOutcome::NotInstalled);
 	CHECK(attempt && cf::attemptOutcome(*attempt, v3) == cf::AttemptOutcome::Unrelated);
-	CHECK(cf::saveInstallAttempt(attemptPath, {v6, v5, /*rollback=*/true}));
+	CHECK(cf::saveInstallAttempt(attemptPath, {v6, v5, /*rollback=*/true, t0}));
 	const auto rollbackAttempt = cf::loadInstallAttempt(attemptPath);
 	CHECK(rollbackAttempt && rollbackAttempt->rollback);
 	CHECK(rollbackAttempt && cf::attemptOutcome(*rollbackAttempt, v5) == cf::AttemptOutcome::Installed);
@@ -160,12 +177,35 @@ int main()
 	CHECK(!cf::loadInstallAttempt(attemptPath));
 	writeFile(attemptPath, "{broken");
 	CHECK(!cf::loadInstallAttempt(attemptPath));
+	// Fix round M1: a record without startedAt (as written by cf.37) is not acted on.
+	writeFile(attemptPath, R"({"from":"33.0.3-cf.5","to":"33.0.3-cf.6","kind":"update"})");
+	CHECK(!cf::loadInstallAttempt(attemptPath));
+	writeFile(attemptPath, R"({"from":"33.0.3-cf.5","to":"33.0.3-cf.6","kind":"update","startedAt":0})");
+	CHECK(!cf::loadInstallAttempt(attemptPath));
+	// Fresh for a day after it was written; 5 minutes of clock skew allowed.
+	const cf::InstallAttempt fresh{v5, v6, false, t0};
+	CHECK(cf::attemptIsFresh(fresh, t0));
+	CHECK(cf::attemptIsFresh(fresh, t0 + 60));
+	CHECK(cf::attemptIsFresh(fresh, t0 + cf::kInstallAttemptMaxAgeSecs));
+	CHECK(!cf::attemptIsFresh(fresh, t0 + cf::kInstallAttemptMaxAgeSecs + 1));
+	CHECK(cf::attemptIsFresh(fresh, t0 - 60));
+	CHECK(!cf::attemptIsFresh(fresh, t0 - 10 * 60));
+	CHECK(!cf::attemptIsFresh(cf::InstallAttempt{v5, v6, false, 0}, t0));
 
-	// The marker line the installer logs when the settings backup fails (certifried-studio.iss).
-	CHECK(cf::installLogSaysBackupFailed(
-		"2026-12-11 12:00:00.000   CertiFried: update stopped: the settings backup failed\r\n"));
-	CHECK(!cf::installLogSaysBackupFailed("2026-12-11 12:00:00.000   Installation process succeeded.\r\n"));
-	CHECK(!cf::installLogSaysBackupFailed(""));
+	// Fix round M5/M6: the Setup log's end markers (certifried-studio.iss and Inno Setup).
+	const std::string running = "2026-12-11 12:00:00.000   Log opened.\r\n"
+				    "2026-12-11 12:00:01.000   robocopy exit code 1\r\n";
+	CHECK(cf::parseInstallLog("") == cf::InstallLogState::NotFinished);
+	CHECK(cf::parseInstallLog(running) == cf::InstallLogState::NotFinished);
+	CHECK(cf::parseInstallLog(running + "2026-12-11 12:00:02.000   CertiFried: update stopped: the settings "
+					    "backup failed\r\n") == cf::InstallLogState::BackupFailed);
+	CHECK(cf::parseInstallLog(running + "2026-12-11 12:00:02.000   CertiFried: update stopped: the settings "
+					    "backup failed\r\n2026-12-11 12:00:03.000   Log closed.\r\n") ==
+	      cf::InstallLogState::BackupFailed);
+	CHECK(cf::parseInstallLog(running + "2026-12-11 12:00:09.000   CertiFried: setup finished: installed "
+					    "33.0.3-cf.38\r\n") == cf::InstallLogState::Succeeded);
+	CHECK(cf::parseInstallLog(running + "2026-12-11 12:00:09.000   Log closed.\r\n") ==
+	      cf::InstallLogState::EndedOther);
 
 	std::error_code ec;
 	fs::remove_all(dir, ec);

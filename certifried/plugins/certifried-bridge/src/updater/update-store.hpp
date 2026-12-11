@@ -24,8 +24,14 @@
 
 namespace cf {
 
-// The highest installed version below current.
-std::optional<CfVersion> rollbackTarget(const std::vector<CfVersion> &installed, const CfVersion &current);
+// The first version whose installer is safe to roll back to (R29 fix round, I1): it backs up long paths
+// without browser caches, stops instead of installing without a backup, and restarts the app on
+// /RELAUNCH=1. Kept installers of older versions are never offered for rollback.
+inline constexpr CfVersion kMinRollbackVersion{33, 0, 3, 37};
+
+// The highest installed version below current, and not below minimum when one is given.
+std::optional<CfVersion> rollbackTarget(const std::vector<CfVersion> &installed, const CfVersion &current,
+					 const std::optional<CfVersion> &minimum = std::nullopt);
 
 // True only if the file exists, can be read completely, and its SHA-256 equals expectedHex
 // (64 hex digits, case-insensitive). Anything else, including an empty or malformed
@@ -75,10 +81,17 @@ struct InstallAttempt {
 	CfVersion from;
 	CfVersion to;
 	bool rollback = false;
+	std::int64_t startedAt = 0; // unix seconds when the installer was started
 };
 
-std::optional<InstallAttempt> loadInstallAttempt(const std::string &path); // nullopt when missing or malformed
+// nullopt when missing or malformed, including a record without startedAt.
+std::optional<InstallAttempt> loadInstallAttempt(const std::string &path);
 bool saveInstallAttempt(const std::string &path, const InstallAttempt &a);
+
+// A record is acted on only within a day of being written (clock skew of 5 minutes allowed), so one
+// left behind, e.g. by a rollback to a bridge that never reads it, can't cause a false notice later.
+inline constexpr std::int64_t kInstallAttemptMaxAgeSecs = 24 * 60 * 60;
+bool attemptIsFresh(const InstallAttempt &a, std::int64_t now);
 
 enum class AttemptOutcome {
 	Installed,    // the running version is the one the installer was to install
@@ -88,11 +101,21 @@ enum class AttemptOutcome {
 
 AttemptOutcome attemptOutcome(const InstallAttempt &a, const CfVersion &running);
 
-// The line certifried-studio.iss logs when it stops an update because the settings backup failed
-// (spec 10.7: never install without a backup). Keep both in sync.
+// Lines certifried-studio.iss writes to the Setup log, before it restarts the app (keep in sync):
+// the update stopped because the settings backup failed (spec 10.7: never install without a backup),
+// or Setup finished installing (ssDone). Inno Setup itself ends every log with "Log closed.".
 inline constexpr const char *kBackupFailedLogMarker = "CertiFried: update stopped: the settings backup failed";
+inline constexpr const char *kSetupFinishedLogMarker = "CertiFried: setup finished";
+inline constexpr const char *kInnoLogClosedMarker = "Log closed.";
 
-// True when the Setup log text contains kBackupFailedLogMarker.
-bool installLogSaysBackupFailed(const std::string &logText);
+enum class InstallLogState {
+	NotFinished,  // no end marker (Setup still running, never started, or killed): don't act on it yet
+	BackupFailed, // stopped before installing because the backup failed
+	Succeeded,    // Setup reported a finished install
+	EndedOther,   // Setup ended without either line (cancelled or a fatal error)
+};
+
+// Reads the end of a Setup log (pass the tail; the markers are near the end).
+InstallLogState parseInstallLog(const std::string &logText);
 
 } // namespace cf
