@@ -35,7 +35,7 @@ import { pipeline } from 'node:stream/promises';
 import { checkOutDir, OUT_MARKER, sha256File } from './package-lib.mjs';
 import {
   parseStudioPin, parseNodePin, parseWhisperPin, extractStudio, verifySha256, shasumFor, checkNativeModules,
-  unneededPackages, studioExcludes, isExcluded, testArgs,
+  unneededPackages, studioExcludes, isExcluded, testArgs, skipArgs, CI_SKIPS,
 } from './engine-lib.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -294,6 +294,8 @@ function test(opts) {
   const env = { ...process.env };
   delete env.GITHUB_ACTIONS;
   const args = testArgs(pkg.scripts?.test ?? '');
+  for (const s of CI_SKIPS) log(`skipped by name: "${s.name}": ${s.reason}`);
+  args.unshift(...skipArgs(CI_SKIPS));
   log(`Studio tests: ${relative(process.cwd(), nodeBin)} ${args.join(' ')}`);
   run(nodeBin, args, { cwd: source, env });
 

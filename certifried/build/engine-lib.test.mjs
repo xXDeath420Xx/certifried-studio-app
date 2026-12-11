@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import {
   parseStudioPin, parseNodePin, parseWhisperPin, studioMember, extractStudio, verifySha256, shasumFor,
-  checkNativeModules, NATIVE_MODULES, unneededPackages, studioExcludes, isExcluded, testArgs,
+  checkNativeModules, NATIVE_MODULES, unneededPackages, studioExcludes, isExcluded, testArgs, skipArgs, CI_SKIPS,
 } from './engine-lib.mjs';
 
 const readPin = (name) => JSON.parse(readFileSync(new URL(`../engine/${name}`, import.meta.url), 'utf8'));
@@ -215,4 +215,14 @@ test("testArgs turns Studio's npm test script into node arguments", () => {
   assert.deepEqual(testArgs('node --test --test-force-exit --test-concurrency=1 "test/*.test.js"'), ['--test', '--test-force-exit', '--test-concurrency=1', 'test/*.test.js']);
   assert.throws(() => testArgs('jest'), /node/);
   assert.throws(() => testArgs('node --test && rm -rf x'), /shell/);
+});
+
+test('skipArgs skips exactly the named tests, each with a reason', () => {
+  const args = skipArgs([{ name: 'a (b) c?', reason: 'r' }, { name: 'x.y', reason: 'r' }]);
+  assert.deepEqual(args, ['--test-skip-pattern=^a \\(b\\) c\\?$', '--test-skip-pattern=^x\\.y$']);
+  const re = new RegExp(args[0].slice('--test-skip-pattern='.length));
+  assert.equal(re.test('a (b) c?'), true);
+  assert.equal(re.test('a (b) c? and more'), false);
+  assert.throws(() => skipArgs([{ name: 'n' }]), /reason/);
+  for (const s of CI_SKIPS) assert.ok(s.name && s.reason, JSON.stringify(s));
 });

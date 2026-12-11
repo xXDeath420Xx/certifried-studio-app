@@ -225,3 +225,20 @@ export function testArgs(script) {
   if (args.shift() !== 'node') throw new Error(`test script does not start with node: ${script}`);
   return args;
 }
+
+// Studio tests skipped by exact name in `engine.mjs --test` (CI), each because the hosted runner cannot provide what
+// it needs. Nothing here may concern studio-engine itself: the shipped tree is checked by every other test.
+export const CI_SKIPS = [
+  {
+    name: 'the real helper recognises phrases spoken by a Windows voice, offline',
+    reason: "Windows System.Speech recognition of a synthesized voice through src/voice/speech-helper.ps1 (Windows PowerShell, not the bundled node) hears nothing on the hosted runner (run 48835640082: heard []); the same helper passes the runner's '0.2.10, the real helper with log all speech' test, and this test passes on a desktop PC",
+  },
+];
+
+// --test-skip-pattern arguments (Node 22) matching exactly these test names.
+export function skipArgs(skips) {
+  return skips.map((s) => {
+    if (!s?.reason) throw new Error(`skipped test without a reason: ${s?.name}`);
+    return `--test-skip-pattern=^${s.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
+  });
+}
