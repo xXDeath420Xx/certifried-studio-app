@@ -282,7 +282,7 @@ certifried/
   - Check on load, then every 6 h, against `https://api.github.com/repos/${CF_UPDATE_REPO}/releases?per_page=20` (`CF_UPDATE_REPO` is a compile definition from CMake).
   - Download, then `verifyFileSha256`. On a mismatch, delete and log `[certifried-bridge] update rejected: hash mismatch`.
   - On `OBS_FRONTEND_EVENT_EXIT`, if `pending.json` verifies, launch the installer detached with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RELAUNCH=1 /LOG=<root>\updates\last-install.log` (ruling R29: the installer restarts the app when done; at the next start the bridge reads `install-attempt.json` and tells the user if the update did not install).
-  - The Tools-menu action `CertiFried updates…` opens a dialog with: channel selector, "Check now", status line, "Roll back to <v>" (shown only when `rollbackTarget` exists; runs `installed/<v>.exe` the same way on exit), and "Open releases page".
+  - The Tools-menu action `CertiFried updates…` opens a dialog with: channel selector, "Check now", status line, "Roll back to <v>" (shown only when `rollbackTarget` exists; runs `installed/<v>.exe` the same way on exit; never offered below 33.0.3-cf.37, the first installer with the R29 backup and restart), and "Open releases page".
 - The log line `[certifried-bridge] loaded <version>` is written on module load. The smoke test relies on it.
 
 - [ ] **Step 1: Write failing tests.** These are CTest executables with plain `assert`-style checks; a non-zero return means fail.
