@@ -68,3 +68,8 @@ export function titleOk(title, version) {
   }
   return true;
 }
+
+// obs-websocket answers requests with code 207 (NotReady) while OBS is still loading, even after it accepts connections.
+export function isNotReady(err) {
+  return /failed: code 207(\D|$)/.test(err?.message ?? '');
+}

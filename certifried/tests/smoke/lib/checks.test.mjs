@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList,
+  isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady,
 } from './checks.mjs';
 
 test('isHybridMp4Header: ftyp at bytes 4-7', () => {
@@ -96,4 +96,12 @@ test('titleOk', () => {
   assert.equal(titleOk('CertiFried Studio (Studio Mode) 33.0.3-cf.32 - Profile: Smoke', '33.0.3-cf.32'), false);
   // An unknown version (no manifest) only checks the product name.
   assert.equal(titleOk('CertiFried Studio 33.0.3 - Profile: Smoke', 'unknown'), true);
+});
+
+test('isNotReady: obs-websocket code 207 (OBS still loading) only', () => {
+  assert.equal(isNotReady(new Error('GetVersion failed: code 207 (OBS is not ready to perform the request.)')), true);
+  assert.equal(isNotReady(new Error('GetVersion failed: code 2070')), false);
+  assert.equal(isNotReady(new Error('GetVersion failed: code 204')), false);
+  assert.equal(isNotReady(new Error('request GetVersion timed out')), false);
+  assert.equal(isNotReady(null), false);
 });

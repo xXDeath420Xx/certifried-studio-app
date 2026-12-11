@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from '../../tools/measure/lib/obs-client.mjs';
-import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList } from './lib/checks.mjs';
+import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady } from './lib/checks.mjs';
 import { prepareFixture, makePassword } from './lib/fixture.mjs';
 import { parseArgs, formatReport, attachCommand, smokeFileText } from './lib/report.mjs';
 
@@ -37,6 +37,17 @@ async function connectWithRetries(opts, child, totalMs = 60000) {
     try { return await connectObs(opts, { timeoutMs: 3000 }); } catch (e) { lastErr = e; await sleep(1000); }
   }
   throw new Error(`websocket not reachable within ${totalMs / 1000}s: ${lastErr?.message}`);
+}
+
+// Repeats a request while OBS answers "not ready" (code 207, still loading), up to totalMs.
+async function requestWhenReady(client, type, child, totalMs = 60000) {
+  const deadline = Date.now() + totalMs;
+  for (;;) {
+    try { return await client.request(type); } catch (e) {
+      if (!isNotReady(e) || Date.now() >= deadline || child.exitCode !== null) throw e;
+      await sleep(1000);
+    }
+  }
 }
 
 async function waitForTitle(child, version, totalMs = 30000) {
@@ -130,7 +141,7 @@ async function run(args) {
       // 2 websocket
       try {
         client = await connectWithRetries({ url: 'ws://127.0.0.1:4455', password }, child);
-        const v = await client.request('GetVersion');
+        const v = await requestWhenReady(client, 'GetVersion', child);
         add('websocket', typeof v.obsVersion === 'string' || typeof v.obsWebSocketVersion === 'string', 'GetVersion returned no version');
       } catch (e) { add('websocket', false, spawnError ? `spawn failed: ${spawnError.code ?? 'error'}` : e.message); }
 
