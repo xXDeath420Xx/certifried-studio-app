@@ -96,3 +96,38 @@ export function parseProcessInfo(json) {
   if (!v || typeof v.Name !== 'string' || !Number.isInteger(v.ParentProcessId)) return null;
   return { Name: v.Name, ParentProcessId: v.ParentProcessId };
 }
+
+// The <title> of an HTML page (Studio's renderer index.html), with &amp; &lt; &gt; &quot; &#39; decoded and
+// whitespace folded. Null when there is none.
+export function htmlTitle(html) {
+  const m = String(html ?? '').match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  if (!m) return null;
+  const decoded = m[1].replace(/&(amp|lt|gt|quot|#39);/g, (_, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[e]);
+  return decoded.replace(/\s+/g, ' ').trim();
+}
+
+// Task 2.7: the Studio dock check, from the smoke vendor's answers (bridge src/smoke/smoke-vendor.hpp):
+//   dock   {studioDock, visible, loaded, pageTitle, status}   probe  {done, result: {ok, state} | {ok:false, error}}
+// Passes when the dock exists, its page loaded with Studio's own <title>, and window.studio.call('state:get') in the
+// dock answered ok with a state.
+export function dockCheck({ dock, probe, expectedTitle }) {
+  const fail = (detail) => ({ pass: false, detail });
+  if (!dock || !dock.studioDock) return fail('no dock certifried-studio');
+  if (!dock.loaded) return fail(`page not loaded (visible=${!!dock.visible}, showing "${dock.status ?? ''}")`);
+  if (!expectedTitle) return fail('no <title> in the packaged index.html to compare with');
+  if (dock.pageTitle !== expectedTitle) return fail(`title "${dock.pageTitle}", expected "${expectedTitle}"`);
+  if (!probe || !probe.done) return fail('state:get did not answer in the dock');
+  const r = probe.result ?? {};
+  if (r.ok !== true || r.state !== true) return fail(`state:get failed: ${r.error ?? JSON.stringify(r)}`);
+  return { pass: true, detail: `dock certifried-studio ${dock.visible ? 'visible' : 'hidden'}, title "${dock.pageTitle}", state:get ok` };
+}
+
+// Task 2.7: things that must never be written to disk, found in a file's text (read as latin1): studio-engine's
+// /auth?t=<64 hex> address and the dock's session cookie (cf_t_<port>, a session cookie Chromium never saves).
+export function secretHits(text) {
+  const s = String(text ?? '');
+  const hits = [];
+  if (/auth\?t=[0-9a-f]{64}/i.test(s)) hits.push('auth token');
+  if (/cf_t_\d{1,5}/.test(s)) hits.push('session cookie');
+  return hits;
+}

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo,
+  htmlTitle, dockCheck, secretHits,
 } from './checks.mjs';
 
 test('isHybridMp4Header: ftyp at bytes 4-7', () => {
@@ -126,4 +127,44 @@ test('parseProcessInfo: Win32_Process Name and ParentProcessId as JSON', () => {
   assert.equal(parseProcessInfo('not json'), null);
   assert.equal(parseProcessInfo('{"Name":"node.exe"}'), null);
   assert.equal(parseProcessInfo('null'), null);
+});
+
+test('htmlTitle: the <title> of a page, entities decoded, whitespace folded', () => {
+  assert.equal(htmlTitle('<!doctype html><html><head><meta charset="utf-8">\n<title>CertiFried Studio</title></head>'), 'CertiFried Studio');
+  assert.equal(htmlTitle('<TITLE lang="en">  A &amp; B\n  C </TITLE>'), 'A & B C');
+  assert.equal(htmlTitle('<html><body>no title</body></html>'), null);
+  assert.equal(htmlTitle(null), null);
+});
+
+test('dockCheck: dock there, page loaded with Studio\'s title, state:get ok', () => {
+  const dock = { studioDock: true, visible: true, loaded: true, pageTitle: 'CertiFried Studio', status: '' };
+  assert.deepEqual(dockCheck({ dock, probe: { done: true, result: { ok: true, state: true } }, expectedTitle: 'CertiFried Studio' }),
+    { pass: true, detail: 'dock certifried-studio visible, title "CertiFried Studio", state:get ok' });
+});
+
+test('dockCheck: each way it can fail says why', () => {
+  const ok = { studioDock: true, visible: true, loaded: true, pageTitle: 'CertiFried Studio', status: '' };
+  const good = { done: true, result: { ok: true, state: true } };
+  const run = (dock, probe = good, expectedTitle = 'CertiFried Studio') => dockCheck({ dock, probe, expectedTitle });
+  assert.equal(run(null).pass, false);
+  assert.match(run({ studioDock: false }).detail, /no dock certifried-studio/);
+  assert.match(run({ ...ok, loaded: false, status: 'Studio is starting…' }).detail, /page not loaded.*Studio is starting…/);
+  assert.match(run({ ...ok, pageTitle: 'Other' }).detail, /title "Other".*expected "CertiFried Studio"/);
+  assert.match(run(ok, good, null).detail, /no <title>/);
+  assert.match(run(ok, { done: false }).detail, /state:get did not answer/);
+  assert.match(run(ok, { done: true, result: { ok: false, error: 'disconnected' } }).detail, /state:get failed: disconnected/);
+  assert.match(run(ok, { done: true, result: { ok: true, state: false } }).detail, /state:get failed/);
+  assert.equal(run(ok, null).pass, false);
+});
+
+test('secretHits: a Studio /auth token or a session cookie name in a file', () => {
+  const tok = 'a'.repeat(64);
+  assert.deepEqual(secretHits(''), []);
+  assert.deepEqual(secretHits('GET /index.html 200; session cf_ (no port)'), []);
+  assert.deepEqual(secretHits(`http://127.0.0.1:51234/auth?t=${tok}`), ['auth token']);
+  assert.deepEqual(secretHits(Buffer.from(`xx\u0000/auth?t=${tok.toUpperCase()}\u0000`, 'latin1').toString('latin1')), ['auth token']);
+  assert.deepEqual(secretHits('cookie cf_t_51234=deadbeef'), ['session cookie']);
+  assert.deepEqual(secretHits(`/auth?t=${tok} cf_t_1`), ['auth token', 'session cookie']);
+  // a shorter value after t= is not the engine's token
+  assert.deepEqual(secretHits('auth?t=abc'), []);
 });

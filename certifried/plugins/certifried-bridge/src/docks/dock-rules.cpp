@@ -1,0 +1,320 @@
+#include "docks/dock-rules.hpp"
+
+#include "engine/engine-config.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <set>
+
+namespace cf {
+
+namespace {
+
+using json = nlohmann::json;
+
+constexpr std::size_t kMaxUrl = 2048;
+constexpr std::size_t kMaxTitleChars = 80;
+constexpr const char *kDockPath = "/stream/bot/dock/"; // Studio's obs-docks.js DOCK_PATH
+
+std::string lower(std::string s)
+{
+	std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+	return s;
+}
+
+bool startsWith(const std::string &s, const char *prefix)
+{
+	return s.rfind(prefix, 0) == 0;
+}
+
+bool validPort(int port)
+{
+	return port >= 1 && port <= 65535;
+}
+
+bool isControl(unsigned char c)
+{
+	return c < 0x20 || c == 0x7f;
+}
+
+// [a-z0-9][a-z0-9-]{0,31}, and never "studio" (its object name would be the Studio dock's).
+bool validDockId(const std::string &id)
+{
+	if (id.empty() || id.size() > 32 || id == "studio") {
+		return false;
+	}
+	for (std::size_t i = 0; i < id.size(); i++) {
+		const char c = id[i];
+		const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (c == '-' && i > 0);
+		if (!ok) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// 1-80 characters (UTF-8 code points), no control characters.
+bool validTitle(const std::string &title)
+{
+	std::size_t chars = 0;
+	for (unsigned char c : title) {
+		if (isControl(c)) {
+			return false;
+		}
+		if ((c & 0xC0) != 0x80) {
+			chars++;
+		}
+	}
+	return chars >= 1 && chars <= kMaxTitleChars;
+}
+
+// An http(s) URL of a dock page: a good origin, and /stream/bot/dock/ in its path (before any query or fragment).
+bool validDockUrl(const std::string &url)
+{
+	if (url.size() > kMaxUrl || urlOrigin(url).empty()) {
+		return false;
+	}
+	const std::size_t authority = url.find("://") + 3;
+	const std::size_t pathStart = url.find('/', authority);
+	if (pathStart == std::string::npos) {
+		return false;
+	}
+	const std::size_t pathEnd = url.find_first_of("?#", pathStart);
+	const std::string path =
+		url.substr(pathStart, pathEnd == std::string::npos ? std::string::npos : pathEnd - pathStart);
+	return path.find(kDockPath) != std::string::npos;
+}
+
+const std::string *stringField(const json &object, const char *key)
+{
+	const auto it = object.find(key);
+	return it != object.end() && it->is_string() ? &it->get_ref<const std::string &>() : nullptr;
+}
+
+} // namespace
+
+std::string studioAuthUrl(int port, const std::string &token)
+{
+	if (!validPort(port) || !tokenShapeOk(token)) {
+		return std::string();
+	}
+	return "http://127.0.0.1:" + std::to_string(port) + "/auth?t=" + token;
+}
+
+std::string studioPageUrl(int port)
+{
+	return validPort(port) ? "http://127.0.0.1:" + std::to_string(port) + "/index.html" : std::string();
+}
+
+std::string studioOrigin(int port)
+{
+	return validPort(port) ? "http://127.0.0.1:" + std::to_string(port) : std::string();
+}
+
+std::string urlOrigin(const std::string &url)
+{
+	for (unsigned char c : url) {
+		if (c <= 0x20 || c == 0x7f || c == '\\') {
+			return std::string();
+		}
+	}
+	const std::string low = lower(url);
+	std::string scheme;
+	if (startsWith(low, "http://")) {
+		scheme = "http";
+	} else if (startsWith(low, "https://")) {
+		scheme = "https";
+	} else {
+		return std::string();
+	}
+	const std::size_t start = scheme.size() + 3;
+	const std::size_t end = low.find_first_of("/?#", start);
+	const std::string authority = low.substr(start, end == std::string::npos ? std::string::npos : end - start);
+	if (authority.empty() || authority.find('@') != std::string::npos) {
+		return std::string();
+	}
+
+	std::string host = authority;
+	std::string port;
+	const std::size_t colon = authority.rfind(':');
+	if (colon != std::string::npos) {
+		host = authority.substr(0, colon);
+		port = authority.substr(colon + 1);
+		if (port.empty() || port.size() > 5 ||
+		    !std::all_of(port.begin(), port.end(), [](char c) { return c >= '0' && c <= '9'; })) {
+			return std::string();
+		}
+		const int n = std::stoi(port);
+		if (!validPort(n)) {
+			return std::string();
+		}
+		port = std::to_string(n);
+		if ((scheme == "http" && n == 80) || (scheme == "https" && n == 443)) {
+			port.clear();
+		}
+	}
+	if (host.empty()) {
+		return std::string();
+	}
+	for (char c : host) {
+		const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_';
+		if (!ok) {
+			return std::string();
+		}
+	}
+	return scheme + "://" + host + (port.empty() ? std::string() : ":" + port);
+}
+
+Navigation classifyNavigation(const std::string &url, const std::string &allowedOrigin)
+{
+	const std::string low = lower(url);
+	if (low == "about:blank") {
+		return Navigation::Blank;
+	}
+	if (startsWith(low, "data:")) {
+		return Navigation::LoadError;
+	}
+	if (startsWith(low, "devtools:") || startsWith(low, "chrome-devtools:")) {
+		return Navigation::Ignore;
+	}
+	const std::string origin = urlOrigin(url);
+	if (origin.empty()) {
+		return Navigation::Blocked;
+	}
+	return !allowedOrigin.empty() && origin == allowedOrigin ? Navigation::Allowed : Navigation::External;
+}
+
+bool studioMayOpenExternally(const std::string &url)
+{
+	const std::string origin = urlOrigin(url);
+	if (!startsWith(origin, "https://")) {
+		return false;
+	}
+	const std::string host = origin.substr(8); // no port: https on 443 only
+	const std::string site = "certifriedmultitool.com";
+	return host == site || (host.size() > site.size() + 1 &&
+				host.compare(host.size() - site.size() - 1, std::string::npos, "." + site) == 0);
+}
+
+bool isPageTitle(const std::string &title)
+{
+	const auto first = title.find_first_not_of(" \t");
+	if (first == std::string::npos) {
+		return false;
+	}
+	const auto last = title.find_last_not_of(" \t");
+	const std::string trimmed = title.substr(first, last - first + 1);
+	// CEF shows the address (perhaps without "http://") while a page has no title of its own: one word holding ':'
+	// or '/'.
+	const bool oneWord = trimmed.find_first_of(" \t") == std::string::npos;
+	return !(oneWord && trimmed.find_first_of(":/") != std::string::npos);
+}
+
+std::string parseDocksSet(const json &params, std::vector<ServerDock> &out)
+{
+	if (!params.is_object()) {
+		return "docks.set needs {docks:[...]}";
+	}
+	const auto list = params.find("docks");
+	if (list == params.end() || !list->is_array()) {
+		return "docks.set needs {docks:[...]}";
+	}
+	if (list->size() > kMaxServerDocks) {
+		return "too many docks";
+	}
+	std::vector<ServerDock> docks;
+	std::set<std::string> ids;
+	for (const json &entry : *list) {
+		if (!entry.is_object()) {
+			return "a dock is not an object";
+		}
+		const std::string *id = stringField(entry, "id");
+		const std::string *title = stringField(entry, "title");
+		const std::string *url = stringField(entry, "url");
+		if (!id || !validDockId(*id)) {
+			return "a dock id is not [a-z0-9-]";
+		}
+		if (!ids.insert(*id).second) {
+			return "a dock id is used twice";
+		}
+		if (!title || !validTitle(*title)) {
+			return "a dock title is empty, too long or has control characters";
+		}
+		if (!url || !validDockUrl(*url)) {
+			return "a dock address is not a CertiFried dock page";
+		}
+		docks.push_back({*id, *title, *url});
+	}
+	out = std::move(docks);
+	return std::string();
+}
+
+std::string serverDockObjectName(const std::string &id)
+{
+	return "certifried-" + id;
+}
+
+std::string dockMemoryText(const DockMemory &memory)
+{
+	json docks = json::array();
+	for (const ServerDock &d : memory.serverDocks) {
+		docks.push_back(json{{"id", d.id}, {"title", d.title}}); // never the URL (it holds the dock key)
+	}
+	return json{{"version", 1}, {"studioPlaced", memory.studioPlaced}, {"serverDocks", docks}}.dump(2) + "\n";
+}
+
+DockMemory parseDockMemory(const std::string &text)
+{
+	DockMemory memory;
+	const json j = json::parse(text, nullptr, false);
+	if (!j.is_object()) {
+		return memory;
+	}
+	const auto placed = j.find("studioPlaced");
+	memory.studioPlaced = placed != j.end() && placed->is_boolean() && placed->get<bool>();
+	const auto docks = j.find("serverDocks");
+	if (docks == j.end() || !docks->is_array()) {
+		return memory;
+	}
+	std::set<std::string> ids;
+	for (const json &entry : *docks) {
+		if (memory.serverDocks.size() >= kMaxServerDocks) {
+			break;
+		}
+		if (!entry.is_object()) {
+			continue;
+		}
+		const std::string *id = stringField(entry, "id");
+		const std::string *title = stringField(entry, "title");
+		if (!id || !validDockId(*id) || !title || !validTitle(*title) || !ids.insert(*id).second) {
+			continue;
+		}
+		memory.serverDocks.push_back({*id, *title, std::string()});
+	}
+	return memory;
+}
+
+std::string smokeProbeScript()
+{
+	// Plain ES5 so it runs whatever the page is; never throws into the page.
+	return std::string("(function(){var p='") + kSmokeProbePrefix +
+	       "';var old=document.title;"
+	       "var done=function(r){document.title=p+JSON.stringify(r);setTimeout(function(){document.title=old;},50);};"
+	       "var err=function(e){return String((e&&e.message)||e).slice(0,200);};"
+	       "try{if(!window.studio||typeof window.studio.call!=='function'){done({ok:false,error:'no window.studio'});"
+	       "return;}"
+	       "window.studio.call('state:get').then(function(x){done({ok:!!(x&&x.ok===true),"
+	       "state:!!(x&&x.state&&typeof x.state==='object')});},function(e){done({ok:false,error:err(e)});});"
+	       "}catch(e){done({ok:false,error:err(e)});}})();";
+}
+
+json parseSmokeProbeTitle(const std::string &title)
+{
+	if (!startsWith(title, kSmokeProbePrefix)) {
+		return json(json::value_t::discarded);
+	}
+	json j = json::parse(title.substr(std::char_traits<char>::length(kSmokeProbePrefix)), nullptr, false);
+	return j.is_object() ? j : json(json::value_t::discarded);
+}
+
+} // namespace cf

@@ -69,6 +69,9 @@ public:
 		std::function<void(const std::string &method, const nlohmann::json &params, Reply reply)> request;
 		// Engine events other than engine.log (engine.ready, dialog.error, ...).
 		std::function<void(const std::string &event, const nlohmann::json &data)> event;
+		// engine.ready, with that engine's page port (0 when unusable) and token, for the Studio dock's /auth URL
+		// (Task 2.7). Called before `event`. Never log the token.
+		std::function<void(int httpPort, const std::string &token)> ready;
 		// 3 failures in 10 minutes: show `text` without blocking anything.
 		std::function<void(const std::string &text)> notice;
 	};

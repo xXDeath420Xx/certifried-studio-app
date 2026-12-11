@@ -1,10 +1,16 @@
-// certifried-bridge: CertiFried Studio's own plugin: the GitHub Releases updater (stage 1) and studio-engine, Studio's
-// engine, supervised in a job object and linked over stdio (Task 2.6, engine/supervisor.hpp).
+// certifried-bridge: CertiFried Studio's own plugin: the GitHub Releases updater (stage 1), studio-engine, Studio's
+// engine, supervised in a job object and linked over stdio (Task 2.6, engine/supervisor.hpp), and Studio's dock, the
+// CertiFried server docks and Studio's tray items (Task 2.7, docks/studio-docks.hpp, tray/tray-items.hpp).
 
+#include "docks/dock-rules.hpp"
+#include "docks/studio-docks.hpp"
 #include "engine/host-link.hpp"
 #include "engine/host-methods.hpp"
 #include "engine/host-shell.hpp"
 #include "engine/supervisor.hpp"
+#include "smoke/smoke-vendor.hpp"
+#include "tray/tray-items.hpp"
+#include "tray/tray-rules.hpp"
 #include "updater/updater.hpp"
 #include "updater/updates-dialog.hpp"
 #include "updater/version.hpp"
@@ -24,6 +30,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <vector>
 
 #ifndef CF_BRIDGE_VERSION
 #error "CF_BRIDGE_VERSION must be defined by CMake (the app version, e.g. 33.0.3-cf.4)"
@@ -49,12 +56,17 @@ cf::Updater *g_updater = nullptr;
 QPointer<cf::UpdatesDialog> g_dialog;
 
 fs::path g_configRoot;
+fs::path g_pluginDir; // <config root>\plugin_config\certifried-bridge
 // The engine's requests, by method. Tasks 2.7-2.10 register handlers; anything else answers 'unknown_method'.
 cf::HostMethods g_hostMethods;
 std::shared_ptr<cf::ShellWorker> g_shell; // shell.open / shell.launch run here, outside the engine's job
 std::unique_ptr<cf::Supervisor> g_engine;
-// What the Studio dock (Task 2.7) shows while the engine is not ready: "Studio is starting…", "…restarting…".
+// The engine's last status ("Studio is starting…", "…restarting…"); the Studio dock shows its text meanwhile.
 cf::EngineStatus g_engineStatus;
+// Task 2.7. Made at obs_module_post_load (docks) and at the first tray.set (tray). Qt thread only.
+std::unique_ptr<cf::Docks> g_docks;
+std::unique_ptr<cf::TrayItems> g_tray;
+std::shared_ptr<cf::DockSmokeState> g_smoke; // CF_SMOKE=1 only
 std::set<std::string> g_unhandledLogged;
 // False from OBS_FRONTEND_EVENT_EXIT on: work posted by the engine's threads is then dropped.
 const auto g_uiAlive = std::make_shared<std::atomic<bool>>(true);
@@ -116,11 +128,8 @@ void showStartupNotice(const QString &text)
 }
 
 // <app>\bin\64bit\certifried-studio.exe -> <app>\studio-engine; userData and logs under the config root.
-void startEngine()
+cf::EngineConfig engineConfig()
 {
-	if (g_engine || g_configRoot.empty()) {
-		return;
-	}
 	cf::EngineConfig cfg;
 	cfg.hostExe = fs::path(QCoreApplication::applicationFilePath().toStdWString()).make_preferred();
 	cfg.engineDir = cfg.hostExe.parent_path().parent_path().parent_path() / L"studio-engine";
@@ -128,6 +137,62 @@ void startEngine()
 	cfg.logsDir = g_configRoot / L"logs";
 	cfg.wsConfig = g_configRoot / L"plugin_config" / L"obs-websocket" / L"config.json";
 	cfg.appVersion = CF_BRIDGE_VERSION;
+	return cfg;
+}
+
+// A web link a dock page tried to open in itself: the person's browser, through shell.open's rules and worker.
+void openExternal(const std::string &url)
+{
+	g_hostMethods.dispatch("shell.open", nlohmann::json{{"target", url}}, cf::Reply());
+}
+
+// Task 2.7's host methods (Qt thread): tray.set, docks.set, window.show.
+void addDockMethods()
+{
+	g_hostMethods.add("tray.set", [](const nlohmann::json &params, cf::Reply reply) {
+		std::vector<cf::TrayItem> items;
+		const std::string why = cf::parseTraySet(params, items);
+		if (!why.empty()) {
+			reply.fail("bad_params", why);
+			return;
+		}
+		if (!g_tray) {
+			g_tray = std::make_unique<cf::TrayItems>([](const std::string &id) {
+				if (g_engine) {
+					g_engine->sendEvent("tray.click", nlohmann::json{{"id", id}});
+				}
+			});
+			g_tray->setEngineRunning(g_engineStatus.state == cf::EngineState::Ready);
+		}
+		g_tray->set(items);
+		reply.ok(nlohmann::json::object());
+	});
+	g_hostMethods.add("docks.set", [](const nlohmann::json &params, cf::Reply reply) {
+		std::vector<cf::ServerDock> docks;
+		const std::string why = cf::parseDocksSet(params, docks);
+		if (!why.empty()) {
+			reply.fail("bad_params", why);
+			return;
+		}
+		if (g_docks) {
+			g_docks->setServerDocks(docks);
+		}
+		reply.ok(nlohmann::json::object());
+	});
+	g_hostMethods.add("window.show", [](const nlohmann::json &, cf::Reply reply) {
+		if (g_docks) {
+			g_docks->showStudio();
+		}
+		reply.ok(nlohmann::json::object());
+	});
+}
+
+void startEngine()
+{
+	if (g_engine || g_configRoot.empty()) {
+		return;
+	}
+	cf::EngineConfig cfg = engineConfig();
 	try {
 		blog(LOG_INFO, "[certifried-bridge] Studio data: %s", cfg.userData.u8string().c_str());
 	} catch (...) {
@@ -144,6 +209,19 @@ void startEngine()
 				blog(LOG_INFO, "[certifried-bridge] %s", status.text.c_str());
 			}
 			g_engineStatus = status;
+			if (g_docks) {
+				g_docks->engineStatus(status);
+			}
+			if (g_tray) {
+				g_tray->setEngineRunning(status.state == cf::EngineState::Ready);
+			}
+		});
+	};
+	cb.ready = [](int port, const std::string &token) {
+		onUi([port, token]() {
+			if (g_docks) {
+				g_docks->engineReady(port, token);
+			}
 		});
 	};
 	cb.request = [](const std::string &method, const nlohmann::json &params, cf::Reply reply) {
@@ -169,8 +247,9 @@ void startEngine()
 	};
 
 	g_shell = cf::addShellMethods(g_hostMethods);
-	// The engine asking the app to quit as a whole (Studio's tray "Quit"). Task 2.7 decides what the tray does; until
-	// then the app says no. An engine that exits 0 on its own is still restarted.
+	addDockMethods();
+	// The engine asking the app to quit as a whole. Studio's tray "Quit" is not shown in the app (ruling R9: the app's
+	// own Exit quits), so the app says no. An engine that exits 0 on its own is still restarted.
 	g_hostMethods.add("app.quit", [](const nlohmann::json &, cf::Reply reply) {
 		blog(LOG_INFO, "[certifried-bridge] studio-engine asked the app to quit; not supported yet");
 		reply.ok(nlohmann::json{{"ok", false}, {"code", "not_supported"}});
@@ -200,9 +279,21 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 			g_updater->start();
 			showStartupNotice(g_updater->takeStartupNotice());
 		}
+		if (g_docks) {
+			g_docks->finishedLoading();
+		}
 		startEngine();
 		break;
 	case OBS_FRONTEND_EVENT_EXIT:
+		// The docks' browsers close while CEF still runs; the tray submenu goes with the menus.
+		if (g_tray) {
+			g_tray->close();
+			g_tray.reset();
+		}
+		if (g_docks) {
+			g_docks->close();
+			g_docks.reset();
+		}
 		// Before the updater: an update started at exit replaces studio-engine's files.
 		stopEngine(cf::Supervisor::kQuitGrace);
 		if (g_dialog) {
@@ -267,6 +358,9 @@ bool obs_module_load(void)
 		blog(LOG_WARNING, "[certifried-bridge] the config folder could not be made absolute; Studio off");
 		g_configRoot.clear();
 	}
+	if (!g_configRoot.empty()) {
+		g_pluginDir = g_configRoot / L"plugin_config" / L"certifried-bridge";
+	}
 	obs_frontend_add_event_callback(onFrontendEvent, nullptr);
 
 	const auto current = cf::parseVersion(CF_BRIDGE_VERSION);
@@ -281,9 +375,39 @@ bool obs_module_load(void)
 	return true;
 }
 
+// After every module has loaded and before OBS restores its dock layout (frontend/plugin-manager/PluginManager.cpp,
+// then OBSBasic::OBSInit's restoreState): the docks must exist by then for their place to be restored.
+void obs_module_post_load(void)
+{
+	if (g_pluginDir.empty()) {
+		return;
+	}
+	if (cf::smokeMode()) {
+		g_smoke = std::make_shared<cf::DockSmokeState>();
+	}
+	cf::Docks::Setup setup;
+	setup.memoryFile = g_pluginDir / L"docks.json";
+	setup.studio = cf::Supervisor::filesPresent(engineConfig());
+	setup.openExternal = openExternal;
+	setup.smoke = g_smoke;
+	g_docks = std::make_unique<cf::Docks>(std::move(setup));
+	if (g_smoke) {
+		cf::registerSmokeVendor(g_smoke, []() {
+			onUi([]() {
+				if (g_docks) {
+					g_docks->runSmokeProbe();
+				}
+			});
+		});
+	}
+}
+
 void obs_module_unload(void)
 {
 	obs_frontend_remove_event_callback(onFrontendEvent, nullptr);
+	// Normally gone at OBS_FRONTEND_EVENT_EXIT. If that never came, Qt may already be gone: never delete them now.
+	(void)g_docks.release();
+	(void)g_tray.release();
 	// Normally already stopped at OBS_FRONTEND_EVENT_EXIT. If that never came, close the job now.
 	stopEngine(std::chrono::milliseconds(0));
 	// The Updater is deleted on OBS_FRONTEND_EVENT_EXIT while Qt is still running. If that event

@@ -1053,6 +1053,9 @@ void Supervisor::onEngineEvent(EngineInstance &inst, const std::string &event, c
 		const int port = parseReadyPort(data);
 		blog(LOG_INFO, "[certifried-bridge] studio-engine ready (pid %lu, page port %d)", inst.pid, port);
 		setStatus(EngineState::Ready, port, std::string(), inst.pid);
+		if (callbacks_.ready) {
+			callbacks_.ready(port, inst.token);
+		}
 	}
 	if (callbacks_.event) {
 		callbacks_.event(event, data);

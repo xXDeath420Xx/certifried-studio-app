@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from '../../tools/measure/lib/obs-client.mjs';
-import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo } from './lib/checks.mjs';
+import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, dockCheck, secretHits } from './lib/checks.mjs';
 import { prepareFixture, makePassword } from './lib/fixture.mjs';
 import { parseArgs, formatReport, attachCommand, smokeFileText } from './lib/report.mjs';
 
@@ -173,6 +173,54 @@ async function engineCrashWhileRecording(client, child, logsDir, recDir) {
   return { pass, detail };
 }
 
+// Task 2.7: the bridge's smoke vendor (it exists only because the app runs with CF_SMOKE=1).
+async function smokeVendor(client, requestType) {
+  return (await client.request('CallVendorRequest', { vendorName: 'certifried-smoke', requestType, requestData: {} }))?.responseData ?? {};
+}
+
+// The Studio dock: it exists, its page loaded with Studio's own <title>, and window.studio.call('state:get') run in the
+// dock answers ok. Waits up to totalMs for the page (the first engine start can take a while).
+async function studioDockCheck(client, child, expectedTitle, totalMs = 60000) {
+  const deadline = Date.now() + totalMs;
+  let dock = null;
+  while (Date.now() < deadline && child.exitCode === null) {
+    dock = await smokeVendor(client, 'dock');
+    if (dock.loaded) break;
+    await sleep(500);
+  }
+  let probe = null;
+  if (dock?.loaded && (await smokeVendor(client, 'probe')).started) {
+    const probeDeadline = Date.now() + 15000;
+    while (Date.now() < probeDeadline) {
+      probe = await smokeVendor(client, 'probe-result');
+      if (probe.done) break;
+      await sleep(250);
+    }
+  }
+  return dockCheck({ dock, probe, expectedTitle });
+}
+
+// Task 2.7: the dock's /auth?t=<token> address and its session cookie are never written to disk (OBS ini/json files,
+// obs-browser's profile folders, logs): every file under the config root, after the app has exited.
+function secretsOnDisk(root) {
+  const found = [];
+  const walk = (dir) => {
+    let entries = [];
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const full = join(dir, e.name);
+      if (e.isDirectory()) { walk(full); continue; }
+      if (!e.isFile()) continue;
+      try {
+        if (statSync(full).size > 64 * 1024 * 1024) continue;
+        for (const hit of secretHits(readFileSync(full).toString('latin1'))) found.push(`${hit} in ${full.slice(root.length + 1)}`);
+      } catch { /* unreadable: not ours to judge */ }
+    }
+  };
+  walk(root);
+  return found;
+}
+
 const SCRATCH_PREFIX = 'cf-smoke-pkg-';
 
 // Only ever removes the mkdtemp directory this run created.
@@ -199,7 +247,11 @@ async function run(args) {
     let version = 'unknown';
     try { version = JSON.parse(readFileSync(join(pkg, 'certifried-manifest.json'), 'utf8')).version ?? 'unknown'; } catch { /* manifest optional */ }
 
-    const child = spawn(exe, ['--multi', '--profile', 'Smoke', '--collection', 'Smoke'], { cwd: binDir, stdio: 'ignore', windowsHide: false });
+    let studioTitle = null;
+    try { studioTitle = htmlTitle(readFileSync(join(pkg, 'studio-engine', 'app', 'src', 'renderer', 'index.html'), 'utf8')); } catch { /* no engine: the dock check fails */ }
+
+    // CF_SMOKE=1: the bridge registers its smoke vendor (certifried-smoke); a normal start never has it.
+    const child = spawn(exe, ['--multi', '--profile', 'Smoke', '--collection', 'Smoke'], { cwd: binDir, stdio: 'ignore', windowsHide: false, env: { ...process.env, CF_SMOKE: '1' } });
     let spawnError = null;
     child.on('error', (e) => { spawnError = e; });
     const exited = new Promise((r) => { child.once('exit', r); child.once('error', r); });
@@ -239,6 +291,13 @@ async function run(args) {
         } catch (e) { add('stats', false, e.message); }
         await waitRecordStopped(client);
 
+        // 11 studio-dock (Task 2.7)
+        try {
+          const r = await studioDockCheck(client, child, studioTitle);
+          add('studio-dock', r.pass, r.detail);
+          console.log(`smoke: studio-dock: ${r.detail}`);
+        } catch (e) { add('studio-dock', false, e.message); }
+
         // 10 engine-crash-while-output-active
         try {
           const r = await engineCrashWhileRecording(client, child, join(configRoot, 'logs'), recordingsDir);
@@ -249,11 +308,21 @@ async function run(args) {
           try { await client.request('StopRecord'); } catch { /* not recording */ }
           await waitRecordStopped(client);
         }
+
+        // 12 studio-dock-after-restart (Task 2.7): the restarted engine has a new port and token; the same dock
+        // opens /auth again and Studio works in it.
+        try {
+          const r = await studioDockCheck(client, child, studioTitle, 30000);
+          add('studio-dock-after-restart', r.pass, r.detail);
+          console.log(`smoke: studio-dock-after-restart: ${r.detail}`);
+        } catch (e) { add('studio-dock-after-restart', false, e.message); }
         // Give the UI a moment to see the stop signal before the window is closed.
         await sleep(2000);
       } else {
         add('record', false, 'no websocket'); add('stats', false, 'no websocket');
+        add('studio-dock', false, 'no websocket');
         add('engine-crash-while-output-active', false, 'no websocket');
+        add('studio-dock-after-restart', false, 'no websocket');
       }
 
       // 9 clean-exit
@@ -272,6 +341,10 @@ async function run(args) {
     // 8 no-network
     const off = [...new Set(sampler.offenders)];
     add('no-network', off.length === 0 && sampler.samples() >= 5, off.length ? `non-loopback: ${off.join(', ')}` : `only ${sampler.samples()} samples taken`);
+
+    // 13 no-secrets-on-disk (Task 2.7), after the app is gone
+    const secrets = secretsOnDisk(configRoot);
+    add('no-secrets-on-disk', secrets.length === 0, secrets.slice(0, 5).join(' | '));
 
     // 1 portable-config
     const logsDir = join(configRoot, 'logs');

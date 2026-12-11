@@ -4,12 +4,14 @@ find_package(Qt6 REQUIRED Core Widgets Network)
 find_package(nlohmann_json 3.11 REQUIRED)
 
 # Pure logic with no libobs, so the unit tests link without OBS: the updater (versions, GitHub release JSON,
-# pending/installed bookkeeping, SHA-256) and the studio-engine link (frames, restart backoff, host methods and
-# message routing, handshake and engine-log lines).
+# pending/installed bookkeeping, SHA-256), the studio-engine link (frames, restart backoff, host methods and
+# message routing, handshake and engine-log lines), and the docks' and tray items' rules.
 add_library(certifried-bridge-core STATIC)
 target_sources(
   certifried-bridge-core
   PRIVATE
+    src/docks/dock-rules.cpp
+    src/docks/dock-rules.hpp
     src/engine/backoff.cpp
     src/engine/backoff.hpp
     src/engine/engine-config.cpp
@@ -22,6 +24,8 @@ target_sources(
     src/engine/host-methods.hpp
     src/engine/shell-rules.cpp
     src/engine/shell-rules.hpp
+    src/tray/tray-rules.cpp
+    src/tray/tray-rules.hpp
     src/updater/releases.cpp
     src/updater/releases.hpp
     src/updater/update-store.cpp
@@ -38,11 +42,17 @@ add_library(certifried-bridge MODULE)
 target_sources(
   certifried-bridge
   PRIVATE
+    src/docks/studio-docks.cpp
+    src/docks/studio-docks.hpp
     src/engine/host-shell.cpp
     src/engine/host-shell.hpp
     src/engine/supervisor.cpp
     src/engine/supervisor.hpp
     src/plugin-main.cpp
+    src/smoke/smoke-vendor.cpp
+    src/smoke/smoke-vendor.hpp
+    src/tray/tray-items.cpp
+    src/tray/tray-items.hpp
     src/updater/updater.cpp
     src/updater/updater.hpp
     src/updater/updates-dialog.cpp
@@ -52,9 +62,22 @@ target_compile_definitions(
   certifried-bridge
   PRIVATE CF_UPDATE_REPO="${CF_UPDATE_REPO}" CF_BRIDGE_VERSION="${OBS_VERSION}"
 )
+# The docks use OBS's own browser panels (obs-browser's QCef, plugins/obs-browser/panel/browser-panel.hpp; its
+# QCefWidget signals are moc'd here, as in the frontend). The smoke vendor uses obs-websocket's header-only API.
+if(NOT TARGET OBS::browser-panels)
+  message(FATAL_ERROR "certifried-bridge needs OBS::browser-panels (ENABLE_BROWSER and ENABLE_BROWSER_PANELS)")
+endif()
+target_include_directories(certifried-bridge PRIVATE "${CMAKE_SOURCE_DIR}/plugins/obs-websocket/lib")
 target_link_libraries(
   certifried-bridge
-  PRIVATE certifried-bridge-core OBS::libobs OBS::frontend-api Qt::Widgets Qt::Network bcrypt
+  PRIVATE
+    certifried-bridge-core
+    OBS::libobs
+    OBS::frontend-api
+    OBS::browser-panels
+    Qt::Widgets
+    Qt::Network
+    bcrypt
 )
 
 configure_file(cmake/windows/obs-module.rc.in certifried-bridge.rc)
