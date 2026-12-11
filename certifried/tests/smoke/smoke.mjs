@@ -39,13 +39,13 @@ async function connectWithRetries(opts, child, totalMs = 60000) {
   throw new Error(`websocket not reachable within ${totalMs / 1000}s: ${lastErr?.message}`);
 }
 
-async function waitForTitle(child, totalMs = 30000) {
+async function waitForTitle(child, version, totalMs = 30000) {
   const pid = child.pid;
   const deadline = Date.now() + totalMs;
   let title = '';
   while (Date.now() < deadline && child.exitCode === null) {
     try { title = (await ps(`(Get-Process -Id ${pid}).MainWindowTitle`)).trim(); } catch { title = ''; }
-    if (titleOk(title)) return title;
+    if (titleOk(title, version)) return title;
     await sleep(1000);
   }
   return title;
@@ -135,8 +135,8 @@ async function run(args) {
       } catch (e) { add('websocket', false, spawnError ? `spawn failed: ${spawnError.code ?? 'error'}` : e.message); }
 
       // 3 title
-      const title = await waitForTitle(child);
-      add('title', titleOk(title), `title was "${title}"`);
+      const title = await waitForTitle(child, version);
+      add('title', titleOk(title, version), `title was "${title}" (expected "CertiFried Studio ${version} - ...")`);
 
       if (client) {
         // 4 record, 5 stats

@@ -59,6 +59,12 @@ export function checkLog(text, allowedFailures = []) {
   return { bridgeLoaded, moduleFailures };
 }
 
-export function titleOk(title) {
-  return typeof title === 'string' && title.startsWith('CertiFried Studio ');
+// With a known <x.y.z>-cf.<n> version, the title must show it in full (plan Task 11 step 1, rule R14):
+// "CertiFried Studio 33.0.3-cf.32 - Profile: ...". OBS's own version string would be only "33.0.3".
+export function titleOk(title, version) {
+  if (typeof title !== 'string' || !title.startsWith('CertiFried Studio ')) return false;
+  if (typeof version === 'string' && /^\d+\.\d+\.\d+-cf\.\d+$/.test(version)) {
+    return title.startsWith(`CertiFried Studio ${version} - `);
+  }
+  return true;
 }

@@ -89,4 +89,11 @@ test('titleOk', () => {
   assert.equal(titleOk('CertiFried Studio'), false);
   assert.equal(titleOk(''), false);
   assert.equal(titleOk(undefined), false);
+  // With the package version, the full cf version must be in the title.
+  assert.equal(titleOk('CertiFried Studio 33.0.3-cf.32 - Profile: Smoke - Scenes: Smoke', '33.0.3-cf.32'), true);
+  assert.equal(titleOk('CertiFried Studio 33.0.3 - Profile: Smoke - Scenes: Smoke', '33.0.3-cf.32'), false);
+  assert.equal(titleOk('CertiFried Studio 33.0.3-cf.320 - Profile: Smoke', '33.0.3-cf.32'), false);
+  assert.equal(titleOk('CertiFried Studio (Studio Mode) 33.0.3-cf.32 - Profile: Smoke', '33.0.3-cf.32'), false);
+  // An unknown version (no manifest) only checks the product name.
+  assert.equal(titleOk('CertiFried Studio 33.0.3 - Profile: Smoke', 'unknown'), true);
 });

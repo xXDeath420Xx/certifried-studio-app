@@ -13,6 +13,9 @@
     { "id": "R10", "file": "frontend/widgets/OBSBasic.cpp", "find": "name << \"Studio \";", "replace": "name << \"(Studio Mode) \";", "count": 1, "why": "Window title in Studio Mode" },
     { "id": "R11", "file": "frontend/widgets/OBSBasic_SysTray.cpp", "find": "trayIcon->setToolTip(\"OBS Studio\");", "replace": "trayIcon->setToolTip(\"CertiFried Studio\");", "count": 1, "why": "Tray tooltip" },
     { "id": "R12", "file": "frontend/widgets/OBSBasic_SysTray.cpp", "find": "showMessage(\"OBS Studio\",", "replace": "showMessage(\"CertiFried Studio\",", "count": 1, "why": "Tray notification balloon title" },
+    { "id": "R13", "file": "frontend/cmake/os-windows.cmake", "find": "target_compile_definitions(obs-studio PRIVATE PSAPI_VERSION=2)", "replace": "target_compile_definitions(obs-studio PRIVATE PSAPI_VERSION=2 CF_APP_VERSION=\"${OBS_VERSION}\")", "count": 1, "why": "Our full version (e.g. 33.0.3-cf.32) for the frontend; obs_get_version_string() comes from the official obs.dll and says 33.0.3" },
+    { "id": "R14", "file": "frontend/widgets/OBSBasic.cpp", "find": "name << App()->GetVersionString(false);", "replace": "name << CF_APP_VERSION;", "count": 1, "why": "Window title shows the full version (plan Task 11 step 1)" },
+    { "id": "R15", "file": "frontend/dialogs/OBSAbout.cpp", "find": "QString ver = obs_get_version_string();", "replace": "QString ver = CF_APP_VERSION;", "count": 1, "why": "About box shows the full version" },
 
     { "id": "C01", "file": "frontend/OBSApp.cpp", "find": "\"obs-studio/", "replace": "\"certifried-studio-app/", "count": 18, "why": "Own config folder (all 18 are config paths)" },
     { "id": "C02", "file": "frontend/OBSApp.cpp", "find": "\"/obs-studio/", "replace": "\"/certifried-studio-app/", "count": 3, "why": "Own config folder: user.ini and global.ini paths" },
