@@ -61,6 +61,9 @@ struct DockSmokeState {
 	std::string status;                   // the waiting text shown, or "" while the page shows
 	int probeRuns = 0;                    // probes started
 	nlohmann::json probe;                 // the last probe answer, or null
+	int urlEvents = 0;                    // the Studio dock's page: navigations seen
+	int titleEvents = 0;                  // the Studio dock's page: titles seen
+	bool browser = false;                 // the Studio dock's browser widget exists
 	std::vector<std::string> serverDocks; // object names of the server docks that exist
 	std::vector<std::string> trayLabels;  // the "CertiFried Studio" submenu's items (written by plugin-main)
 	std::string trayPlace;                // "tray", "tools" or "" (no submenu yet)
@@ -87,6 +90,10 @@ public:
 	void runScript(const std::string &script);
 
 	bool loaded() const { return loaded_; }
+	// For the smoke test's diagnostics: events seen from the page since the app started.
+	int urlEvents() const { return urlEvents_; }
+	int titleEvents() const { return titleEvents_; }
+	bool hasBrowser() const { return browser_ != nullptr; }
 	const QString &pageTitle() const { return pageTitle_; }
 	const QString &statusText() const { return statusText_; }
 
@@ -113,10 +120,13 @@ private:
 	std::string allowedOrigin_;
 	std::string homeUrl_;
 	bool awaiting_ = false; // opened, its page has not loaded yet
+	bool started_ = false;  // since the last open(), the page started loading (its own site)
 	bool failed_ = false;   // the last load failed (obs-browser's error page was replaced by about:blank)
 	bool loaded_ = false;
 	int retries_ = 0;
 	bool loggedLoad_ = false;
+	int urlEvents_ = 0;
+	int titleEvents_ = 0;
 };
 
 class Docks {

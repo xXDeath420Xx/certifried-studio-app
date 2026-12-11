@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo,
-  htmlTitle, dockCheck, secretHits, trayCheck, serverDocksCheck,
+  htmlTitle, dockCheck, secretHits, trayCheck, serverDocksCheck, vendorList,
 } from './checks.mjs';
 
 test('isHybridMp4Header: ftyp at bytes 4-7', () => {
@@ -150,6 +150,7 @@ test('dockCheck: each way it can fail says why', () => {
   assert.match(run({ studioDock: false }).detail, /no dock certifried-studio/);
   assert.match(run({ ...ok, loaded: false, status: 'Studio is starting…' }).detail, /page not loaded.*Studio is starting…/);
   assert.match(run({ ...ok, pageTitle: 'Other' }).detail, /title "Other".*expected "CertiFried Studio"/);
+  assert.match(run({ ...ok, pageTitle: '', browser: true, urlEvents: 2, titleEvents: 0 }).detail, /\[visible=true browser=true navigations=2 titles=0\]$/);
   assert.match(run(ok, good, null).detail, /no <title>/);
   assert.match(run(ok, { done: false }).detail, /state:get did not answer/);
   assert.match(run(ok, { done: true, result: { ok: false, error: 'disconnected' } }).detail, /state:get failed: disconnected/);
@@ -173,6 +174,10 @@ test('trayCheck: Studio\'s items in the app\'s menu, without Studio\'s Quit', ()
   const labels = ['Open CertiFried Studio', 'CertiFried: Not connected · OBS: Connected', 'Stop all sounds', 'Reconnect', 'Updates: up to date', 'Check for updates'];
   assert.deepEqual(trayCheck({ trayLabels: labels, trayPlace: 'tray' }), { pass: true, detail: '6 items in the tray menu, no Quit' });
   assert.equal(trayCheck({ trayLabels: labels, trayPlace: 'tools' }).pass, true);
+  // as the vendor sends them: [{label}]
+  assert.equal(trayCheck({ trayLabels: labels.map((label) => ({ label })), trayPlace: 'tray' }).pass, true);
+  assert.deepEqual(vendorList([{ name: 'a' }, 'b', { x: 1 }, null], 'name'), ['a', 'b']);
+  assert.deepEqual(vendorList(undefined, 'name'), []);
   assert.match(trayCheck({ trayLabels: [...labels, 'Quit'], trayPlace: 'tray' }).detail, /Quit is shown/);
   assert.match(trayCheck({ trayLabels: ['Stop all sounds'], trayPlace: 'tray' }).detail, /no "Open CertiFried Studio"/);
   assert.match(trayCheck({ trayLabels: [], trayPlace: '' }).detail, /no tray items/);

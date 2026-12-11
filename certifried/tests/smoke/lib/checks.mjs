@@ -111,7 +111,8 @@ export function htmlTitle(html) {
 // Passes when the dock exists, its page loaded with Studio's own <title>, and window.studio.call('state:get') in the
 // dock answered ok with a state.
 export function dockCheck({ dock, probe, expectedTitle }) {
-  const fail = (detail) => ({ pass: false, detail });
+  const diag = dock ? ` [visible=${!!dock.visible} browser=${!!dock.browser} navigations=${dock.urlEvents ?? '?'} titles=${dock.titleEvents ?? '?'}]` : '';
+  const fail = (detail) => ({ pass: false, detail: `${detail}${diag}` });
   if (!dock || !dock.studioDock) return fail('no dock certifried-studio');
   if (!dock.loaded) return fail(`page not loaded (visible=${!!dock.visible}, showing "${dock.status ?? ''}")`);
   if (!expectedTitle) return fail('no <title> in the packaged index.html to compare with');
@@ -132,9 +133,14 @@ export function secretHits(text) {
   return hits;
 }
 
+// The smoke vendor's lists come as [{label}] / [{name}] (obs_data keeps arrays of objects only); plain strings too.
+export function vendorList(list, key) {
+  return Array.isArray(list) ? list.map((x) => (typeof x === 'string' ? x : x?.[key])).filter((x) => typeof x === 'string') : [];
+}
+
 // Task 2.7: Studio's tray items (tray.set at engine start) in the app's tray menu or Tools menu, without Quit (R9).
 export function trayCheck(dock) {
-  const labels = Array.isArray(dock?.trayLabels) ? dock.trayLabels : [];
+  const labels = vendorList(dock?.trayLabels, 'label');
   const fail = (detail) => ({ pass: false, detail });
   if (!labels.length) return fail(`no tray items (place "${dock?.trayPlace ?? ''}")`);
   if (labels.some((l) => String(l).trim() === 'Quit')) return fail('Studio\'s Quit is shown (ruling R9: the app\'s own Exit quits)');

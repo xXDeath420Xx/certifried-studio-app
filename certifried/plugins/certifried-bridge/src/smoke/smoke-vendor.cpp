@@ -29,13 +29,23 @@ void onDock(obs_data_t *, obs_data_t *response, void *priv)
 {
 	auto *v = static_cast<Vendor *>(priv);
 	nlohmann::json j;
+	// obs_data keeps arrays of objects only: lists of strings go out as [{name}] / [{label}].
+	nlohmann::json serverDocks = nlohmann::json::array();
+	nlohmann::json trayLabels = nlohmann::json::array();
 	{
 		std::lock_guard<std::mutex> lock(v->state->mutex);
-		j = {{"studioDock", v->state->studioDock},   {"visible", v->state->visible},
-		     {"loaded", v->state->loaded},           {"pageTitle", v->state->pageTitle},
-		     {"status", v->state->status},           {"probeRuns", v->state->probeRuns},
-		     {"serverDocks", v->state->serverDocks}, {"trayLabels", v->state->trayLabels},
-		     {"trayPlace", v->state->trayPlace}};
+		for (const std::string &name : v->state->serverDocks) {
+			serverDocks.push_back({{"name", name}});
+		}
+		for (const std::string &label : v->state->trayLabels) {
+			trayLabels.push_back({{"label", label}});
+		}
+		j = {{"studioDock", v->state->studioDock}, {"visible", v->state->visible},
+		     {"loaded", v->state->loaded},         {"pageTitle", v->state->pageTitle},
+		     {"status", v->state->status},         {"probeRuns", v->state->probeRuns},
+		     {"urlEvents", v->state->urlEvents},   {"titleEvents", v->state->titleEvents},
+		     {"browser", v->state->browser},       {"serverDocks", serverDocks},
+		     {"trayLabels", trayLabels},           {"trayPlace", v->state->trayPlace}};
 	}
 	respond(response, j);
 }

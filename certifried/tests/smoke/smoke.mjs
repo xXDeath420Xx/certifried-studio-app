@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from '../../tools/measure/lib/obs-client.mjs';
-import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, dockCheck, secretHits, trayCheck, serverDocksCheck } from './lib/checks.mjs';
+import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, dockCheck, secretHits, trayCheck, serverDocksCheck, vendorList } from './lib/checks.mjs';
 import { prepareFixture, makePassword } from './lib/fixture.mjs';
 import { parseArgs, formatReport, attachCommand, smokeFileText } from './lib/report.mjs';
 
@@ -184,7 +184,7 @@ async function serverDocksSmoke(client, configRoot) {
   const waitDocks = async (want) => {
     let names = [];
     for (let i = 0; i < 40; i++) {
-      names = (await smokeVendor(client, 'dock')).serverDocks ?? [];
+      names = vendorList((await smokeVendor(client, 'dock')).serverDocks, 'name');
       if (want(names)) break;
       await sleep(250);
     }
@@ -317,6 +317,7 @@ async function run(args) {
           const r = await studioDockCheck(client, child, studioTitle);
           add('studio-dock', r.pass, r.detail);
           console.log(`smoke: studio-dock: ${r.detail}`);
+          await screenshotForCi('studio-dock.png'); // CI diagnostics only
         } catch (e) { add('studio-dock', false, e.message); }
 
         // 14 tray-items, 15 server-docks (Task 2.7)

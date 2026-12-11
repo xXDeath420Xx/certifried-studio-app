@@ -3,7 +3,8 @@
 // The smoke test's obs-websocket vendor "certifried-smoke" (Task 2.7). It exists only when the app was started with
 // CF_SMOKE=1 (certifried/tests/smoke/smoke.mjs); a normal start registers nothing. Requests (CallVendorRequest):
 //
-//   dock          -> {studioDock, visible, loaded, pageTitle, status, probeRuns, serverDocks, trayLabels, trayPlace}
+//   dock          -> {studioDock, visible, loaded, pageTitle, status, probeRuns, urlEvents, titleEvents, browser,
+//                     serverDocks:[{name}], trayLabels:[{label}], trayPlace}   (obs_data keeps arrays of objects only)
 //   probe         -> {started}   runs window.studio.call('state:get') in the Studio dock (only once its page loaded)
 //   probe-result  -> {done, result}   result: {ok, state} or {ok:false, error}, once the page has answered
 //   docks-set     {clear?}  -> {started}   a fake docks.set through the bridge's own docks.set handler: the fixed

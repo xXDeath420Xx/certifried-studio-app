@@ -24,6 +24,7 @@ namespace {
 
 constexpr int kFallbackMs = 8000; // a page that never sets a title of its own is shown after this
 constexpr int kRetryFirstMs = 5000;
+constexpr int kHiddenHeight = 1; // the page's widget while the status text shows
 constexpr int kRetryMaxMs = 60000;
 constexpr const char *kStudioCookies = "certifried_studio_dock";
 constexpr const char *kServerCookies = "certifried_server_docks";
@@ -72,14 +73,17 @@ DockPage::DockPage(const std::string &name, const QString &waitingText, OpenExte
 		}
 		failed_ = false;
 		awaiting_ = true;
+		started_ = false;
 		browser_->setURL(url_);
 		fallback_->start(kFallbackMs);
 	});
 
 	fallback_ = new QTimer(this);
 	fallback_->setSingleShot(true);
+	// A page that started loading its own site but never set a title is shown anyway. One that never started (its
+	// dock is hidden, so obs-browser has not made the browser yet) keeps waiting: its first title shows it.
 	connect(fallback_, &QTimer::timeout, this, [this]() {
-		if (awaiting_ && !failed_) {
+		if (awaiting_ && !failed_ && started_) {
 			reveal();
 		}
 	});
@@ -99,8 +103,9 @@ void DockPage::showStatus(const QString &text)
 	label_->setText(statusText_);
 	label_->show();
 	if (browser_) {
-		// Hidden by size only: the widget stays "visible", so obs-browser still creates and loads the page.
-		browser_->setMaximumHeight(0);
+		// Hidden by size only: the widget stays shown, so obs-browser still creates and loads the page. One pixel, not
+		// zero: Qt unmaps a native child window with an empty size.
+		browser_->setMaximumHeight(kHiddenHeight);
 	}
 	emit changed();
 }
@@ -119,6 +124,7 @@ void DockPage::open(QCef *cef, QCefCookieManager *cookies, const std::string &ur
 	failed_ = false;
 	loaded_ = false;
 	awaiting_ = true;
+	started_ = false;
 	if (!browser_) {
 		browser_ = cef->create_widget(this, url_, cookies);
 		if (!browser_) {
@@ -126,14 +132,14 @@ void DockPage::open(QCef *cef, QCefCookieManager *cookies, const std::string &ur
 			showStatus(kNoBrowser);
 			return;
 		}
-		browser_->setMaximumHeight(0);
+		browser_->setMaximumHeight(kHiddenHeight);
 		layout()->addWidget(browser_);
 		static_cast<QVBoxLayout *>(layout())->setStretchFactor(browser_, 1);
 		// Queued, as the frontend's own browser docks do: obs-browser emits these from CEF's threads.
 		connect(browser_, &QCefWidget::urlChanged, this, &DockPage::onUrl, Qt::QueuedConnection);
 		connect(browser_, &QCefWidget::titleChanged, this, &DockPage::onTitle, Qt::QueuedConnection);
 	} else {
-		browser_->setMaximumHeight(0);
+		browser_->setMaximumHeight(kHiddenHeight);
 		browser_->setURL(url_);
 	}
 	label_->show();
@@ -154,7 +160,17 @@ void DockPage::onUrl(const QString &url)
 		return;
 	}
 	const std::string u = url.toStdString(); // may hold the token: never logged
-	switch (classifyNavigation(u, allowedOrigin_)) {
+	urlEvents_++;
+	emit changed();
+	const Navigation nav = classifyNavigation(u, allowedOrigin_);
+	if (nav == Navigation::Allowed && awaiting_ && !started_) {
+		started_ = true;
+		blog(LOG_INFO, "[certifried-bridge] the dock '%s' is loading its page", name_.c_str());
+		if (!fallback_->isActive()) {
+			fallback_->start(kFallbackMs);
+		}
+	}
+	switch (nav) {
 	case Navigation::Allowed:
 	case Navigation::Blank:
 	case Navigation::Ignore:
@@ -169,7 +185,7 @@ void DockPage::onUrl(const QString &url)
 		loaded_ = false;
 		fallback_->stop();
 		browser_->setURL("about:blank");
-		browser_->setMaximumHeight(0);
+		browser_->setMaximumHeight(kHiddenHeight);
 		statusText_ = kDidNotLoad;
 		label_->setText(statusText_);
 		label_->show();
@@ -194,16 +210,17 @@ void DockPage::onUrl(const QString &url)
 void DockPage::onTitle(const QString &title)
 {
 	emit titleSeen(title);
+	titleEvents_++;
 	const std::string t = title.toStdString();
-	if (failed_ || t.rfind(kSmokeProbePrefix, 0) == 0 || !isPageTitle(t)) {
-		return; // never a URL (CEF shows the address, which may hold the token, while a page has no title)
+	// Never a URL as the title: CEF shows the address (which may hold the token) while a page has none.
+	if (!failed_ && t.rfind(kSmokeProbePrefix, 0) != 0 && isPageTitle(t)) {
+		pageTitle_ = title;
+		if (awaiting_) {
+			reveal(); // emits changed()
+			return;
+		}
 	}
-	pageTitle_ = title;
-	if (awaiting_) {
-		reveal();
-	} else {
-		emit changed();
-	}
+	emit changed();
 }
 
 void DockPage::reveal()
@@ -331,6 +348,7 @@ void Docks::finishedLoading()
 	dock->move(frame.topLeft());
 	dock->show();
 	dock->raise();
+	blog(LOG_INFO, "[certifried-bridge] first start with the Studio dock: shown as a window over the main window");
 	memory_.studioPlaced = true;
 	saveMemory();
 	updateSmoke();
@@ -366,6 +384,9 @@ void Docks::engineReady(int port, const std::string &token)
 		}
 		QCefCookieManager *store = cookies(studioCookies_, kStudioCookies);
 		page->open(cef_, store, url, studioOrigin(port), studioPageUrl(port));
+		blog(LOG_INFO,
+		     "[certifried-bridge] the Studio dock opens Studio's page on port %d (own cookie store: %s)", port,
+		     store ? "yes" : "no");
 	});
 }
 
@@ -576,6 +597,9 @@ void Docks::updateSmoke()
 	setup_.smoke->loaded = studio_ && studio_->loaded();
 	setup_.smoke->pageTitle = studio_ ? studio_->pageTitle().toStdString() : std::string();
 	setup_.smoke->status = studio_ ? studio_->statusText().toStdString() : std::string();
+	setup_.smoke->urlEvents = studio_ ? studio_->urlEvents() : 0;
+	setup_.smoke->titleEvents = studio_ ? studio_->titleEvents() : 0;
+	setup_.smoke->browser = studio_ && studio_->hasBrowser();
 }
 
 } // namespace cf
