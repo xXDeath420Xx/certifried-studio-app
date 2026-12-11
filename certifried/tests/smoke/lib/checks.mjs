@@ -131,3 +131,31 @@ export function secretHits(text) {
   if (/cf_t_\d{1,5}/.test(s)) hits.push('session cookie');
   return hits;
 }
+
+// Task 2.7: Studio's tray items (tray.set at engine start) in the app's tray menu or Tools menu, without Quit (R9).
+export function trayCheck(dock) {
+  const labels = Array.isArray(dock?.trayLabels) ? dock.trayLabels : [];
+  const fail = (detail) => ({ pass: false, detail });
+  if (!labels.length) return fail(`no tray items (place "${dock?.trayPlace ?? ''}")`);
+  if (labels.some((l) => String(l).trim() === 'Quit')) return fail('Studio\'s Quit is shown (ruling R9: the app\'s own Exit quits)');
+  if (!labels.includes('Open CertiFried Studio')) return fail(`no "Open CertiFried Studio" among ${JSON.stringify(labels)}`);
+  if (!['tray', 'tools'].includes(dock.trayPlace)) return fail(`the submenu is nowhere (place "${dock.trayPlace}")`);
+  return { pass: true, detail: `${labels.length} items in the ${dock.trayPlace === 'tray' ? 'tray menu' : 'Tools menu'}, no Quit` };
+}
+
+// Task 2.7: the bridge's docks.set handler, driven by the smoke vendor's fixed list (activity, chat). `added`: the
+// server dock object names after it, `memoryText`: plugin_config/certifried-bridge/docks.json then, `cleared`: the
+// names after docks.set [].
+export function serverDocksCheck({ added, memoryText, cleared }) {
+  const want = ['certifried-activity', 'certifried-chat'];
+  const fail = (detail) => ({ pass: false, detail });
+  const got = [...(added ?? [])].sort();
+  if (JSON.stringify(got) !== JSON.stringify(want)) return fail(`made: ${got.join(', ') || 'none'} (expected ${want.join(', ')})`);
+  if (memoryText == null) return fail('no docks.json');
+  if (/https?:|sbk_|stream\/bot\/dock/.test(memoryText)) return fail('docks.json holds an address (dock key)');
+  let ids = [];
+  try { ids = (JSON.parse(memoryText).serverDocks ?? []).map((d) => d.id).sort(); } catch { /* listed as missing below */ }
+  if (JSON.stringify(ids) !== JSON.stringify(['activity', 'chat'])) return fail(`docks.json does not list activity and chat (${JSON.stringify(ids)})`);
+  if ((cleared ?? []).length) return fail(`still there after []: ${cleared.join(', ')}`);
+  return { pass: true, detail: `${want.join(', ')} made, remembered without addresses, then removed` };
+}

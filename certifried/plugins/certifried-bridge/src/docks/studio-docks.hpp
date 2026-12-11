@@ -56,11 +56,14 @@ struct DockSmokeState {
 	std::mutex mutex;
 	bool studioDock = false; // the dock exists
 	bool visible = false;
-	bool loaded = false;   // Studio's page has loaded (its own title arrived)
-	std::string pageTitle; // the page's own title (never a URL)
-	std::string status;    // the waiting text shown, or "" while the page shows
-	int probeRuns = 0;     // probes started
-	nlohmann::json probe;  // the last probe answer, or null
+	bool loaded = false;                  // Studio's page has loaded (its own title arrived)
+	std::string pageTitle;                // the page's own title (never a URL)
+	std::string status;                   // the waiting text shown, or "" while the page shows
+	int probeRuns = 0;                    // probes started
+	nlohmann::json probe;                 // the last probe answer, or null
+	std::vector<std::string> serverDocks; // object names of the server docks that exist
+	std::vector<std::string> trayLabels;  // the "CertiFried Studio" submenu's items (written by plugin-main)
+	std::string trayPlace;                // "tray", "tools" or "" (no submenu yet)
 };
 
 // One dock's widget: a status text until its page has loaded, then the page.

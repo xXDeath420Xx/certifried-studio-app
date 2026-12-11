@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo,
-  htmlTitle, dockCheck, secretHits,
+  htmlTitle, dockCheck, secretHits, trayCheck, serverDocksCheck,
 } from './checks.mjs';
 
 test('isHybridMp4Header: ftyp at bytes 4-7', () => {
@@ -167,4 +167,25 @@ test('secretHits: a Studio /auth token or a session cookie name in a file', () =
   assert.deepEqual(secretHits(`/auth?t=${tok} cf_t_1`), ['auth token', 'session cookie']);
   // a shorter value after t= is not the engine's token
   assert.deepEqual(secretHits('auth?t=abc'), []);
+});
+
+test('trayCheck: Studio\'s items in the app\'s menu, without Studio\'s Quit', () => {
+  const labels = ['Open CertiFried Studio', 'CertiFried: Not connected · OBS: Connected', 'Stop all sounds', 'Reconnect', 'Updates: up to date', 'Check for updates'];
+  assert.deepEqual(trayCheck({ trayLabels: labels, trayPlace: 'tray' }), { pass: true, detail: '6 items in the tray menu, no Quit' });
+  assert.equal(trayCheck({ trayLabels: labels, trayPlace: 'tools' }).pass, true);
+  assert.match(trayCheck({ trayLabels: [...labels, 'Quit'], trayPlace: 'tray' }).detail, /Quit is shown/);
+  assert.match(trayCheck({ trayLabels: ['Stop all sounds'], trayPlace: 'tray' }).detail, /no "Open CertiFried Studio"/);
+  assert.match(trayCheck({ trayLabels: [], trayPlace: '' }).detail, /no tray items/);
+  assert.equal(trayCheck(null).pass, false);
+});
+
+test('serverDocksCheck: a docks.set makes certifried-<id> docks, remembered by id and title only; [] removes them', () => {
+  const memory = JSON.stringify({ version: 1, studioPlaced: true, serverDocks: [{ id: 'activity', title: 'CertiFried Activity' }, { id: 'chat', title: 'CertiFried Chat' }] });
+  const good = { added: ['certifried-activity', 'certifried-chat'], memoryText: memory, cleared: [] };
+  assert.deepEqual(serverDocksCheck(good), { pass: true, detail: 'certifried-activity, certifried-chat made, remembered without addresses, then removed' });
+  assert.match(serverDocksCheck({ ...good, added: ['certifried-chat'] }).detail, /made: certifried-chat/);
+  assert.match(serverDocksCheck({ ...good, memoryText: memory.replace('"CertiFried Chat"}', '"CertiFried Chat","url":"https://x.test/stream/bot/dock/chat?key=sbk_x"}') }).detail, /docks\.json holds an address/);
+  assert.match(serverDocksCheck({ ...good, memoryText: null }).detail, /no docks\.json/);
+  assert.match(serverDocksCheck({ ...good, memoryText: '{"serverDocks":[]}' }).detail, /docks\.json does not list/);
+  assert.match(serverDocksCheck({ ...good, cleared: ['certifried-chat'] }).detail, /still there after \[\]: certifried-chat/);
 });

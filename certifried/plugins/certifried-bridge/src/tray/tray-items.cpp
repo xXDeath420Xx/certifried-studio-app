@@ -91,6 +91,11 @@ void TrayItems::set(const std::vector<TrayItem> &items)
 	menu_->setEnabled(running_ && !items.empty());
 }
 
+const char *TrayItems::place() const
+{
+	return separator_ ? "tray" : toolsAction_ ? "tools" : "";
+}
+
 void TrayItems::setEngineRunning(bool running)
 {
 	running_ = running;

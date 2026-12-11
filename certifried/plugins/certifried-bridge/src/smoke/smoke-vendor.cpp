@@ -11,7 +11,7 @@ namespace {
 
 struct Vendor {
 	std::shared_ptr<DockSmokeState> state;
-	std::function<void()> runProbe;
+	SmokeActions actions;
 };
 
 Vendor *g_vendor = nullptr; // lives until the process ends: obs-websocket may call it until it unloads
@@ -31,9 +31,11 @@ void onDock(obs_data_t *, obs_data_t *response, void *priv)
 	nlohmann::json j;
 	{
 		std::lock_guard<std::mutex> lock(v->state->mutex);
-		j = {{"studioDock", v->state->studioDock}, {"visible", v->state->visible},
-		     {"loaded", v->state->loaded},         {"pageTitle", v->state->pageTitle},
-		     {"status", v->state->status},         {"probeRuns", v->state->probeRuns}};
+		j = {{"studioDock", v->state->studioDock},   {"visible", v->state->visible},
+		     {"loaded", v->state->loaded},           {"pageTitle", v->state->pageTitle},
+		     {"status", v->state->status},           {"probeRuns", v->state->probeRuns},
+		     {"serverDocks", v->state->serverDocks}, {"trayLabels", v->state->trayLabels},
+		     {"trayPlace", v->state->trayPlace}};
 	}
 	respond(response, j);
 }
@@ -51,8 +53,8 @@ void onProbe(obs_data_t *, obs_data_t *response, void *priv)
 			v->state->probeRuns++;
 		}
 	}
-	if (loaded && v->runProbe) {
-		v->runProbe();
+	if (loaded && v->actions.runProbe) {
+		v->actions.runProbe();
 	}
 	respond(response, nlohmann::json{{"started", loaded}});
 }
@@ -68,14 +70,40 @@ void onProbeResult(obs_data_t *, obs_data_t *response, void *priv)
 	respond(response, j);
 }
 
+void onDocksSet(obs_data_t *request, obs_data_t *response, void *priv)
+{
+	auto *v = static_cast<Vendor *>(priv);
+	const bool clear = request && obs_data_get_bool(request, "clear");
+	if (v->actions.docksSet) {
+		v->actions.docksSet(testDocksSetParams(clear));
+	}
+	respond(response, nlohmann::json{{"started", !!v->actions.docksSet}});
+}
+
 } // namespace
+
+nlohmann::json testDocksSetParams(bool clear)
+{
+	nlohmann::json docks = nlohmann::json::array();
+	if (!clear) {
+		// Made-up keys on the real site's dock pages: the shape Studio sends. Never opened (the docks stay hidden).
+		const std::string key = "sbk_smoketestsmoketest00";
+		docks.push_back({{"id", "activity"},
+				 {"title", "CertiFried Activity"},
+				 {"url", "https://certifriedmultitool.com/stream/bot/dock/activity?key=" + key}});
+		docks.push_back({{"id", "chat"},
+				 {"title", "CertiFried Chat"},
+				 {"url", "https://certifriedmultitool.com/stream/bot/dock/chat?key=" + key}});
+	}
+	return nlohmann::json{{"docks", docks}};
+}
 
 bool smokeMode()
 {
 	return qEnvironmentVariable("CF_SMOKE") == QStringLiteral("1");
 }
 
-void registerSmokeVendor(std::shared_ptr<DockSmokeState> state, std::function<void()> runProbe)
+void registerSmokeVendor(std::shared_ptr<DockSmokeState> state, SmokeActions actions)
 {
 	if (!smokeMode() || g_vendor || !state) {
 		return;
@@ -85,10 +113,11 @@ void registerSmokeVendor(std::shared_ptr<DockSmokeState> state, std::function<vo
 		blog(LOG_WARNING, "[certifried-bridge] smoke: the obs-websocket vendor could not be registered");
 		return;
 	}
-	g_vendor = new Vendor{std::move(state), std::move(runProbe)};
+	g_vendor = new Vendor{std::move(state), std::move(actions)};
 	const bool ok = obs_websocket_vendor_register_request(vendor, "dock", onDock, g_vendor) &&
 			obs_websocket_vendor_register_request(vendor, "probe", onProbe, g_vendor) &&
-			obs_websocket_vendor_register_request(vendor, "probe-result", onProbeResult, g_vendor);
+			obs_websocket_vendor_register_request(vendor, "probe-result", onProbeResult, g_vendor) &&
+			obs_websocket_vendor_register_request(vendor, "docks-set", onDocksSet, g_vendor);
 	blog(ok ? LOG_INFO : LOG_WARNING, "[certifried-bridge] smoke: vendor certifried-smoke %s (CF_SMOKE=1)",
 	     ok ? "registered" : "could not register its requests");
 }

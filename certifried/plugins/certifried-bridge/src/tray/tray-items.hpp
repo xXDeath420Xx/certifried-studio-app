@@ -32,6 +32,8 @@ public:
 
 	// Replaces the submenu's items (made and placed at the first call).
 	void set(const std::vector<TrayItem> &items);
+	// Where the submenu is: "tray", "tools", or "" before the first set() (for the smoke test).
+	const char *place() const;
 	// False while studio-engine is not running.
 	void setEngineRunning(bool running);
 	// OBS_FRONTEND_EVENT_EXIT: takes the submenu out of the app's menus.

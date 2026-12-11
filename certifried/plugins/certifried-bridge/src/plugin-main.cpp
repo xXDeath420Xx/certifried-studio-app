@@ -165,6 +165,14 @@ void addDockMethods()
 			g_tray->setEngineRunning(g_engineStatus.state == cf::EngineState::Ready);
 		}
 		g_tray->set(items);
+		if (g_smoke) {
+			std::lock_guard<std::mutex> lock(g_smoke->mutex);
+			g_smoke->trayLabels.clear();
+			for (const cf::TrayItem &item : items) {
+				g_smoke->trayLabels.push_back(item.label);
+			}
+			g_smoke->trayPlace = g_tray->place();
+		}
 		reply.ok(nlohmann::json::object());
 	});
 	g_hostMethods.add("docks.set", [](const nlohmann::json &params, cf::Reply reply) {
@@ -392,13 +400,19 @@ void obs_module_post_load(void)
 	setup.smoke = g_smoke;
 	g_docks = std::make_unique<cf::Docks>(std::move(setup));
 	if (g_smoke) {
-		cf::registerSmokeVendor(g_smoke, []() {
+		cf::SmokeActions actions;
+		actions.runProbe = []() {
 			onUi([]() {
 				if (g_docks) {
 					g_docks->runSmokeProbe();
 				}
 			});
-		});
+		};
+		// Through the same handler the engine's docks.set reaches (the pinned engine does not send it yet).
+		actions.docksSet = [](const nlohmann::json &params) {
+			onUi([params]() { g_hostMethods.dispatch("docks.set", params, cf::Reply()); });
+		};
+		cf::registerSmokeVendor(g_smoke, std::move(actions));
 	}
 }
 

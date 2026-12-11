@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from '../../tools/measure/lib/obs-client.mjs';
-import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, dockCheck, secretHits } from './lib/checks.mjs';
+import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, dockCheck, secretHits, trayCheck, serverDocksCheck } from './lib/checks.mjs';
 import { prepareFixture, makePassword } from './lib/fixture.mjs';
 import { parseArgs, formatReport, attachCommand, smokeFileText } from './lib/report.mjs';
 
@@ -174,8 +174,29 @@ async function engineCrashWhileRecording(client, child, logsDir, recDir) {
 }
 
 // Task 2.7: the bridge's smoke vendor (it exists only because the app runs with CF_SMOKE=1).
-async function smokeVendor(client, requestType) {
-  return (await client.request('CallVendorRequest', { vendorName: 'certifried-smoke', requestType, requestData: {} }))?.responseData ?? {};
+async function smokeVendor(client, requestType, requestData = {}) {
+  return (await client.request('CallVendorRequest', { vendorName: 'certifried-smoke', requestType, requestData }))?.responseData ?? {};
+}
+
+// The bridge's docks.set handler with the vendor's fixed list (the pinned engine does not send docks.set yet): the
+// server docks appear (hidden, so their pages never open), docks.json lists them without addresses, and [] removes them.
+async function serverDocksSmoke(client, configRoot) {
+  const waitDocks = async (want) => {
+    let names = [];
+    for (let i = 0; i < 40; i++) {
+      names = (await smokeVendor(client, 'dock')).serverDocks ?? [];
+      if (want(names)) break;
+      await sleep(250);
+    }
+    return names;
+  };
+  await smokeVendor(client, 'docks-set');
+  const added = await waitDocks((n) => n.length >= 2);
+  let memoryText = null;
+  try { memoryText = readFileSync(join(configRoot, 'plugin_config', 'certifried-bridge', 'docks.json'), 'utf8'); } catch { /* reported */ }
+  await smokeVendor(client, 'docks-set', { clear: true });
+  const cleared = await waitDocks((n) => n.length === 0);
+  return serverDocksCheck({ added, memoryText, cleared });
 }
 
 // The Studio dock: it exists, its page loaded with Studio's own <title>, and window.studio.call('state:get') run in the
@@ -298,6 +319,18 @@ async function run(args) {
           console.log(`smoke: studio-dock: ${r.detail}`);
         } catch (e) { add('studio-dock', false, e.message); }
 
+        // 14 tray-items, 15 server-docks (Task 2.7)
+        try {
+          const r = trayCheck(await smokeVendor(client, 'dock'));
+          add('tray-items', r.pass, r.detail);
+          console.log(`smoke: tray-items: ${r.detail}`);
+        } catch (e) { add('tray-items', false, e.message); }
+        try {
+          const r = await serverDocksSmoke(client, configRoot);
+          add('server-docks', r.pass, r.detail);
+          console.log(`smoke: server-docks: ${r.detail}`);
+        } catch (e) { add('server-docks', false, e.message); }
+
         // 10 engine-crash-while-output-active
         try {
           const r = await engineCrashWhileRecording(client, child, join(configRoot, 'logs'), recordingsDir);
@@ -321,6 +354,7 @@ async function run(args) {
       } else {
         add('record', false, 'no websocket'); add('stats', false, 'no websocket');
         add('studio-dock', false, 'no websocket');
+        add('tray-items', false, 'no websocket'); add('server-docks', false, 'no websocket');
         add('engine-crash-while-output-active', false, 'no websocket');
         add('studio-dock-after-restart', false, 'no websocket');
       }

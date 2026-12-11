@@ -428,6 +428,7 @@ void Docks::setServerDocks(const std::vector<ServerDock> &docks)
 		}
 	}
 	saveMemory();
+	updateSmoke();
 }
 
 void Docks::showStudio()
@@ -562,7 +563,14 @@ void Docks::updateSmoke()
 		return;
 	}
 	QDockWidget *dock = studio_ ? dockWidget(kStudioDockId) : nullptr;
+	std::vector<std::string> serverDocks;
+	for (const auto &entry : server_) {
+		if (dockWidget(serverDockObjectName(entry.first))) {
+			serverDocks.push_back(serverDockObjectName(entry.first));
+		}
+	}
 	std::lock_guard<std::mutex> lock(setup_.smoke->mutex);
+	setup_.smoke->serverDocks = std::move(serverDocks);
 	setup_.smoke->studioDock = dock != nullptr;
 	setup_.smoke->visible = dock && dock->isVisible();
 	setup_.smoke->loaded = studio_ && studio_->loaded();
