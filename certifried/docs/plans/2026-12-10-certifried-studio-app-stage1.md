@@ -281,7 +281,7 @@ certifried/
 - Behaviour:
   - Check on load, then every 6 h, against `https://api.github.com/repos/${CF_UPDATE_REPO}/releases?per_page=20` (`CF_UPDATE_REPO` is a compile definition from CMake).
   - Download, then `verifyFileSha256`. On a mismatch, delete and log `[certifried-bridge] update rejected: hash mismatch`.
-  - On `OBS_FRONTEND_EVENT_EXIT`, if `pending.json` verifies, launch the installer detached with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`.
+  - On `OBS_FRONTEND_EVENT_EXIT`, if `pending.json` verifies, launch the installer detached with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RELAUNCH=1 /LOG=<root>\updates\last-install.log` (ruling R29: the installer restarts the app when done; at the next start the bridge reads `install-attempt.json` and tells the user if the update did not install).
   - The Tools-menu action `CertiFried updates…` opens a dialog with: channel selector, "Check now", status line, "Roll back to <v>" (shown only when `rollbackTarget` exists; runs `installed/<v>.exe` the same way on exit), and "Open releases page".
 - The log line `[certifried-bridge] loaded <version>` is written on module load. The smoke test relies on it.
 
@@ -319,8 +319,8 @@ Fixed values:
 - The licence page shows `COPYING` plus `certifried/README.md`'s licence section.
 
 Behaviour:
-- **Backup:** before files are copied, if `{userappdata}\certifried-studio-app` exists, copy it to `{userappdata}\certifried-studio-app\backups\<yyyy-mm-dd_hhnnss>-before-<v>\`. Exclude `backups`, `updates`, `logs`, `crashes` and `profiler_data`. Keep the newest 5 backups (spec 10.7).
-- **Copy OBS settings:** a task checkbox, "Copy my OBS Studio settings (scenes, profiles, plugin settings). OBS Studio itself is not changed." It is checked by default only when `{userappdata}\certifried-studio-app` does not exist and `{userappdata}\obs-studio` does. It copies (never moves) `basic\`, `global.ini`, `user.ini` if present, and `plugin_config\`.
+- **Backup:** before files are copied, if `{userappdata}\certifried-studio-app` exists, copy it to `{userappdata}\certifried-studio-app\backups\<yyyy-mm-dd_hhnnss>-before-<v>\`. Exclude `backups`, `updates`, `logs`, `crashes` and `profiler_data`, and the obs-browser cache folders (R29). Copy with robocopy (paths over 260 characters). If the backup fails, stop before installing anything (R29). Keep the newest 5 backups (spec 10.7).
+- **Copy OBS settings:** a task checkbox, "Copy my OBS Studio settings (scenes, profiles, plugin settings). OBS Studio itself is not changed." It is checked by default only when `{userappdata}\certifried-studio-app` does not exist and `{userappdata}\obs-studio` does. It copies (never moves) `basic\`, `global.ini`, `user.ini` if present, `plugin_config\` (without obs-browser caches) and `scripts\`, and points script paths in the copied collections from `obs-studio/scripts/` to the copy (R29).
 - The installer copies itself to `{userappdata}\certifried-studio-app\updates\installed\<v>.exe`, keeping the newest 3.
 - **Virtual camera:** an unchecked task, "Register the virtual camera (asks for administrator)". When chosen, it runs the packaged `virtualcam-install.bat` with `runas`. It is disabled with a note when a virtual camera is already registered (stock OBS); detect this by the CLSID registered in `plugins/win-dshow/virtualcam-module` (read the GUID from the source). On uninstall, it is unregistered only if this installer registered it.
 - **Uninstall:** removes the app folder and shortcuts. It asks "Also remove my CertiFried Studio settings?" with a default of No. It never touches `%APPDATA%\obs-studio`, `%APPDATA%\CertiFried Studio`, or `%LOCALAPPDATA%\Programs\CertiFried Studio`.

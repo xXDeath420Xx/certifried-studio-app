@@ -14,6 +14,8 @@ Applied by `node certifried/build/rebrand.mjs --apply` before the build. `--chec
 
 Count-based rules (e.g. C01) cannot tell a config literal from another literal; any upstream bump touching OBSApp.cpp needs a manual diff review of the affected lines.
 
+`App()->GetVersionString()` itself is unchanged, so the log's first line still reads `OBS 33.0.3 (64-bit, windows)` (the libobs version); the bridge logs `[certifried-bridge] loaded <full version>`.
+
 | id | file | change | why |
 |----|------|--------|-----|
 | R01 | cmake/common/bootstrap.cmake | `OBS_PRODUCT_NAME` → "CertiFried Studio" | product name in version resources |
@@ -28,6 +30,9 @@ Count-based rules (e.g. C01) cannot tell a config literal from another literal; 
 | R10 | frontend/widgets/OBSBasic.cpp | title `"Studio "` → `"(Studio Mode) "` | window title in Studio Mode, now that "Studio" is part of the name |
 | R11 | frontend/widgets/OBSBasic_SysTray.cpp | tray tooltip → "CertiFried Studio" | tray tooltip is hard-coded, not a locale key |
 | R12 | frontend/widgets/OBSBasic_SysTray.cpp | tray balloon `showMessage("OBS Studio",` → `showMessage("CertiFried Studio",` | title of tray notifications (e.g. when minimised to tray) |
+| R13 | frontend/cmake/os-windows.cmake | `target_compile_definitions(obs-studio PRIVATE PSAPI_VERSION=2)` gets `CF_APP_VERSION="${OBS_VERSION}"` | the frontend's own full version, `<upstream>-cf.<n>` from `OBS_VERSION_OVERRIDE`. `obs_get_version_string()` comes from the official, unmodified obs.dll and says only `33.0.3` |
+| R14 | frontend/widgets/OBSBasic.cpp | title `name << App()->GetVersionString(false);` → `name << CF_APP_VERSION;` | the window title shows the full version, e.g. `CertiFried Studio 33.0.3-cf.33 - Profile: … - Scenes: …` (plan Task 11 step 1, ruling R29 c). The smoke test checks it |
+| R15 | frontend/dialogs/OBSAbout.cpp | `QString ver = obs_get_version_string();` → `QString ver = CF_APP_VERSION;` | the About box shows the same full version |
 | C01 | frontend/OBSApp.cpp | 18× `"obs-studio/` → `"certifried-studio-app/` | own config folder: user dirs, global.ini, branches.json, profiles, scenes, plugin_manager, plugin_config, log upload subdir |
 | C02 | frontend/OBSApp.cpp | 3× `"/obs-studio/` → `"/certifried-studio-app/` | own config folder: user.ini and the global.ini → user.ini migration |
 | C03 | frontend/OBSApp_Themes.cpp | 2× `"obs-studio/` → `"certifried-studio-app/` | own config folder: user themes and debug QSS output |
@@ -128,3 +133,4 @@ If a future runner image cannot create a D3D11 device, put `continue-on-error: t
 ## Release log
 
 - 2026-12-11: a beta built from a documentation-only commit, used by plan Task 11 step 5 to test the update path (download, install on quit, roll back). It has no code change from 33.0.3-cf.30.
+- 2026-12-11: a beta with the ruling R29 fixes from the owner-PC acceptance run: the app restarts after an update or rollback installs on quit (`/RELAUNCH=1`), the settings backup skips browser caches, copies long paths with robocopy and stops the update if it still fails, the title shows the full version (R13–R15), and "Copy my OBS Studio settings" also copies `scripts\`.
