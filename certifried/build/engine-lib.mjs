@@ -1,8 +1,9 @@
 // Helpers for certifried/build/engine.mjs (studio-engine packaging). No network access here.
 import { gunzipSync } from 'node:zlib';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync, existsSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { mkdirSync, writeFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, dirname, relative } from 'node:path';
+import { createRequire, builtinModules } from 'node:module';
 import { sha256File, globToRegExp } from './package-lib.mjs';
 
 const HEX40 = /^[0-9a-f]{40}$/;
@@ -47,8 +48,12 @@ export function parseWhisperPin(o) {
   return { studioVersion: o.studioVersion, url: o.url, sha256: o.sha256, from: o.from, to: o.to };
 }
 
+// Windows device names, reserved with or without an extension (CON, NUL.txt, com1.js, ...).
+const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+
 // Tarball entry name -> its path inside `pinPath`, or null when it is outside. GitHub tarballs hold one top folder
-// (<repo>-<sha>/), which is skipped. Throws on "." / ".." segments inside pinPath.
+// (<repo>-<sha>/), which is skipped. Throws on "." / ".." segments, ":" (drive letters, NTFS streams) and Windows
+// device names inside pinPath.
 export function studioMember(name, pinPath) {
   const parts = name.replace(/\\/g, '/').split('/');
   parts.shift();
@@ -57,7 +62,9 @@ export function studioMember(name, pinPath) {
   if (!rel.startsWith(prefix)) return null;
   const inner = rel.slice(prefix.length).replace(/\/+$/, '');
   if (inner === '') return null;
-  if (inner.split('/').some((s) => s === '' || s === '.' || s === '..')) throw new Error(`unsafe path in the tarball: ${name}`);
+  if (inner.split('/').some((s) => s === '' || s === '.' || s === '..' || s.includes(':') || RESERVED.test(s))) {
+    throw new Error(`unsafe path in the tarball: ${name}`);
+  }
   return inner;
 }
 
@@ -230,6 +237,7 @@ export function testArgs(script) {
 // it needs. Nothing here may concern studio-engine itself: the shipped tree is checked by every other test.
 export const CI_SKIPS = [
   {
+    file: 'test/voice.test.js',
     name: 'the real helper recognises phrases spoken by a Windows voice, offline',
     reason: "Windows System.Speech recognition of a synthesized voice through src/voice/speech-helper.ps1 (Windows PowerShell, not the bundled node) hears nothing on the hosted runner (run 48835640082: heard []); the same helper passes the runner's '0.2.10, the real helper with log all speech' test, and this test passes on a desktop PC",
   },
@@ -241,4 +249,85 @@ export function skipArgs(skips) {
     if (!s?.reason) throw new Error(`skipped test without a reason: ${s?.name}`);
     return `--test-skip-pattern=^${s.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
   });
+}
+
+// package-lock.json entries npm ci would fetch without a registry integrity check: every "packages" entry except the
+// root needs an "integrity" and, when it has a "resolved", one on https://registry.npmjs.org/. Returns problem lines.
+export function lockProblems(lock) {
+  const out = [];
+  for (const [k, p] of Object.entries(lock?.packages ?? {})) {
+    if (k === '') continue;
+    if (p.link) { out.push(`${k}: a link, not a registry package`); continue; }
+    if (typeof p.integrity !== 'string' || !/^sha(256|384|512)-/.test(p.integrity)) out.push(`${k}: no integrity`);
+    if (p.resolved !== undefined && !String(p.resolved).startsWith('https://registry.npmjs.org/')) out.push(`${k}: resolved outside https://registry.npmjs.org/: ${p.resolved}`);
+  }
+  if (!lock?.packages) out.push('no "packages" in the lockfile');
+  return out;
+}
+
+export const FORBIDDEN_PACKAGES = ['electron', 'electron-builder', 'electron-updater'];
+
+// Relative paths (forward slashes) under `root` of an Electron, electron-builder or electron-updater package folder at
+// any node_modules depth, and of any electron.exe. Sorted.
+export function forbiddenPaths(root) {
+  const out = [];
+  const walk = (dir, rel, parentName) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) {
+        if (parentName === 'node_modules' && FORBIDDEN_PACKAGES.includes(e.name.toLowerCase())) out.push(r);
+        walk(join(dir, e.name), r, e.name.toLowerCase());
+      } else if (e.name.toLowerCase() === 'electron.exe') out.push(r);
+    }
+  };
+  walk(root, '', '');
+  return out.sort();
+}
+
+const BUILTIN = new Set(builtinModules);
+const REQUIRE_RE = /\brequire\(\s*(['"])([^'"\n]+)\1\s*\)/g;
+
+// Follows the static require('...') calls from `entries` (app-relative files) through every relative file they reach,
+// resolving each bare package with Node's own resolution from the requiring file (run it under the bundled node).
+// `allow` maps a specifier (bare or relative) that may legitimately be absent to the reason. Returns {files, packages, missing}.
+export function requireGraph(appDir, entries, allow = {}) {
+  const seen = new Set();
+  const packages = new Set();
+  const missing = [];
+  const queue = entries.map((e) => join(appDir, ...e.split('/')));
+  while (queue.length) {
+    const file = queue.pop();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    const req = createRequire(file);
+    const from = relative(appDir, file).replace(/\\/g, '/');
+    for (const m of readFileSync(file, 'utf8').matchAll(REQUIRE_RE)) {
+      const spec = m[2];
+      if (spec.startsWith('node:') || BUILTIN.has(spec)) continue;
+      if (Object.hasOwn(allow, spec)) continue;
+      const bare = !spec.startsWith('.') && !spec.startsWith('/');
+      let resolved;
+      try { resolved = req.resolve(spec); } catch { missing.push({ from, spec }); continue; }
+      if (bare) packages.add(spec);
+      else if (/\.(c?js)$/.test(resolved)) queue.push(resolved);
+    }
+  }
+  return { files: seen.size, packages: [...packages].sort(), missing };
+}
+
+// The runs for Studio's test command: `args` from testArgs (flags plus a glob such as test/*.test.js), `files` the
+// test files on disk (forward slashes, relative to the test cwd). Files with entries in `skips` ({file, name, reason})
+// run on their own with --test-skip-pattern for exactly those names; all other files run together.
+export function testRuns(args, files, skips) {
+  const flags = args.filter((a) => a.startsWith('-'));
+  const globs = args.filter((a) => !a.startsWith('-')).map(globToRegExp);
+  const selected = files.filter((f) => globs.some((g) => g.test(f))).sort();
+  for (const s of skips) {
+    if (!s?.reason) throw new Error(`skipped test without a reason: ${s?.name}`);
+    if (!selected.includes(s.file)) throw new Error(`skipped test's file is not in the run: ${s.file}`);
+  }
+  const skipFiles = [...new Set(skips.map((s) => s.file))];
+  const runs = [[...flags, ...selected.filter((f) => !skipFiles.includes(f))]];
+  for (const f of skipFiles) runs.push([...flags, ...skipArgs(skips.filter((s) => s.file === f)), f]);
+  return runs;
 }

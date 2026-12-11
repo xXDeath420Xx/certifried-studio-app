@@ -39,9 +39,8 @@ async function connectWithRetries(opts, child, totalMs = 60000) {
   throw new Error(`websocket not reachable within ${totalMs / 1000}s: ${lastErr?.message}`);
 }
 
-// Repeats a request while OBS answers "not ready" (code 207, still loading), up to totalMs.
-async function requestWhenReady(client, type, child, totalMs = 60000) {
-  const deadline = Date.now() + totalMs;
+// Repeats a request while OBS answers "not ready" (code 207, still loading), until `deadline` (ms since epoch).
+async function requestWhenReady(client, type, child, deadline) {
   for (;;) {
     try { return await client.request(type); } catch (e) {
       if (!isNotReady(e) || Date.now() >= deadline || child.exitCode !== null) throw e;
@@ -140,8 +139,10 @@ async function run(args) {
     try {
       // 2 websocket
       try {
-        client = await connectWithRetries({ url: 'ws://127.0.0.1:4455', password }, child);
-        const v = await requestWhenReady(client, 'GetVersion', child);
+        // One 60 s budget for connecting and for OBS to finish loading (obs-websocket answers 207 until then).
+        const wsDeadline = Date.now() + 60000;
+        client = await connectWithRetries({ url: 'ws://127.0.0.1:4455', password }, child, 60000);
+        const v = await requestWhenReady(client, 'GetVersion', child, wsDeadline);
         add('websocket', typeof v.obsVersion === 'string' || typeof v.obsWebSocketVersion === 'string', 'GetVersion returned no version');
       } catch (e) { add('websocket', false, spawnError ? `spawn failed: ${spawnError.code ?? 'error'}` : e.message); }
 

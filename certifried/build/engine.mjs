@@ -6,8 +6,10 @@
 //                                --engine installs it as <app>\studio-engine\
 //     out/engine/source/         the pinned desktop/studio tree with the same helper programs; Studio's tests run here
 //   node certifried/build/engine.mjs --test --engine <studio-engine dir> --source out/engine/source
-//     installs Studio's dev dependencies in the source copy (the shipped tree stays production-only), runs Studio's own
-//     `npm test` command with <engine>\node.exe, then checkNativeModules(<engine>) and a whisper-server start check.
+//     first checks the shipped tree with <engine>\node.exe (cwd <engine>\app): every production dependency loads, every
+//     static require reachable from engine-main.js and main.js resolves, the native modules load, whisper-server starts,
+//     no Electron package or electron.exe; then installs Studio's dev dependencies in the source copy only and runs
+//     Studio's own `npm test` command with <engine>\node.exe (CI_SKIPS: one runner-dependent test, by file and name).
 //
 // Where each part comes from (certifried/engine/*.json; the report of Task 2.5 explains the choices):
 //   Studio code     codeload.github.com tarball of studio-pin.json's commit; only <path>/** is extracted, and the
@@ -19,8 +21,11 @@
 //   whisper.cpp     src/voice/whisper (whisper-server.exe and its DLLs): Studio keeps these binaries in its private
 //                   repository, not in the public mirror. They are taken from the published Electron Studio build named in
 //                   whisper-pin.json (digest checked), the same files that build ships. silero_vad.onnx is in the mirror.
-//   node_modules    `npm ci --omit=dev`, then electron-updater and the packages only it needs are removed, and the
-//                   "!..." patterns of Studio's package.json build.files are applied (as electron-builder does).
+//   node_modules    `npm ci --omit=dev --ignore-scripts` after every lockfile entry is checked to have an integrity
+//                   and a registry.npmjs.org source; the native modules must then load with the bundled node (a module
+//                   that does not is rebuilt alone with `npm rebuild <pkg>`, logged; none needs it at Studio 0.2.32).
+//                   Then electron-updater and the packages only it needs are removed, and the "!..." patterns of
+//                   Studio's package.json build.files are applied (as electron-builder does).
 //
 // --cache <dir> keeps the Node and Studio downloads by digest between local runs.
 // Exit codes: 0 ok, 1 usage error, 2 any failure.
@@ -28,14 +33,14 @@ import {
   readFileSync, writeFileSync, mkdirSync, copyFileSync, rmSync, existsSync, readdirSync, renameSync, statSync, createWriteStream,
 } from 'node:fs';
 import { join, dirname, resolve, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { checkOutDir, OUT_MARKER, sha256File } from './package-lib.mjs';
 import {
   parseStudioPin, parseNodePin, parseWhisperPin, extractStudio, verifySha256, shasumFor, checkNativeModules,
-  unneededPackages, studioExcludes, isExcluded, testArgs, skipArgs, CI_SKIPS,
+  unneededPackages, studioExcludes, isExcluded, testArgs, CI_SKIPS, NATIVE_MODULES, lockProblems, forbiddenPaths, testRuns,
 } from './engine-lib.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -43,8 +48,15 @@ const repoRoot = resolve(here, '../..');
 const pinJson = (f) => JSON.parse(readFileSync(join(repoRoot, 'certifried', 'engine', f), 'utf8'));
 const log = (s) => console.log(`engine: ${s}`);
 
-// Never shipped in the engine tree (Electron itself, its builder and its updater).
-const FORBIDDEN = ['electron', 'electron-builder', 'electron-updater'];
+// Dependencies of Studio's package.json that the engine does not ship (removed after npm ci).
+const DROPPED = ['electron-updater'];
+// Specifiers main.js / engine-main.js reach that are legitimately absent from the engine tree.
+const REQUIRE_ALLOW = {
+  electron: "engine-main installs a resolver that answers require('electron') with src/engine/electron-shim.js",
+  'electron-updater': 'required lazily by src/main/updater.js, only outside the app (isApp(env), Task 2.1); not shipped',
+  './dev-capture': "required by main.js only when !app.isPackaged plus dev env vars; the shim reports isPackaged true, and Studio's build.files excludes it",
+};
+const ENTRIES = ['src/engine/engine-main.js', 'src/main/main.js'];
 // What the engine must contain besides node.exe (app-relative).
 const REQUIRED = [
   'package.json', 'src/engine/engine-main.js', 'src/main/main.js',
@@ -187,16 +199,33 @@ function removeEmptyDirs(dir) {
   return empty;
 }
 
-function assembleApp(source, app) {
+// Fails unless every lockfile entry has an integrity and a registry.npmjs.org source (checked before any npm ci).
+function checkLock(dir) {
+  const problems = lockProblems(JSON.parse(readFileSync(join(dir, 'package-lock.json'), 'utf8')));
+  if (problems.length) throw new Error(`package-lock.json in ${dir}:\n  ${problems.join('\n  ')}`);
+}
+
+function assembleApp(source, engine) {
+  const app = join(engine, 'app');
   const pkg = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8'));
   const excludes = studioExcludes(pkg);
   mkdirSync(app, { recursive: true });
   for (const f of ['package.json', 'package-lock.json']) copyFileSync(join(source, f), join(app, f));
   for (const d of ['src', 'assets']) copyTree(join(source, d), join(app, d), d, excludes);
 
-  npm(['ci', '--omit=dev', '--no-audit', '--no-fund'], { cwd: app });
+  checkLock(app);
+  npm(['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: app });
+  // No install scripts ran. Each native module must load as installed; one that does not is rebuilt on its own.
+  const first = checkNativeModules(engine);
+  for (const f of first.failures) {
+    log(`native module ${f.module} does not load without its install script (${f.error}); npm rebuild ${f.module}`);
+    npm(['rebuild', f.module], { cwd: app });
+  }
+  const native = checkNativeModules(engine);
+  if (!native.ok) throw new Error(`native modules do not load: ${native.failures.map((f) => `${f.module}: ${f.error}`).join('; ')}`);
+  log(`native modules load as installed (--ignore-scripts)${first.ok ? '' : `, after rebuilding ${first.failures.map((f) => f.module).join(', ')}`}`);
   const lock = JSON.parse(readFileSync(join(app, 'package-lock.json'), 'utf8'));
-  const drop = unneededPackages(lock, ['electron-updater']).filter((k) => existsSync(join(app, k)));
+  const drop = unneededPackages(lock, DROPPED).filter((k) => existsSync(join(app, k)));
   for (const k of drop) rmSync(join(app, k), { recursive: true, force: true });
   log(`removed ${drop.length} packages production does not need: ${drop.join(', ')}`);
   let trimmed = 0;
@@ -209,7 +238,7 @@ function assembleApp(source, app) {
   rmSync(join(app, 'package-lock.json'));
   rmSync(join(app, 'node_modules', '.package-lock.json'), { force: true });
 
-  const present = FORBIDDEN.filter((n) => existsSync(join(app, 'node_modules', n)));
+  const present = forbiddenPaths(engine);
   if (present.length) throw new Error(`the engine tree must not contain ${present.join(', ')}`);
   const missing = REQUIRED.filter((f) => !existsSync(join(app, f)));
   if (missing.length) throw new Error(`the engine tree is missing ${missing.join(', ')}`);
@@ -265,7 +294,7 @@ async function build(opts) {
     // 3. Node and the production app.
     mkdirSync(engine, { recursive: true });
     await nodeExe(node, join(engine, 'node.exe'), dl);
-    assembleApp(source, join(engine, 'app'));
+    assembleApp(source, engine);
 
     writeFileSync(join(tmp, OUT_MARKER), 'created by certifried/build/engine.mjs\n');
     if (!opts.cache) rmSync(dl, { recursive: true, force: true });
@@ -279,6 +308,35 @@ async function build(opts) {
   }
 }
 
+// Runs a check from engine-lib.mjs under the bundled node (Node's own resolution, as the engine will run).
+function underBundledNode(nodeBin, cwd, fn, args) {
+  const lib = pathToFileURL(join(here, 'engine-lib.mjs')).href;
+  const code = `import(${JSON.stringify(lib)}).then((m) => { const a = JSON.parse(process.env.CF_ENGINE_CHECK_ARGS); `
+    + `process.stdout.write(JSON.stringify(m[${JSON.stringify(fn)}](...a))); }).catch((e) => { console.error(e); process.exit(3); });`;
+  const r = spawnSync(nodeBin, ['--input-type=module', '-e', code], { cwd, encoding: 'utf8', windowsHide: true, timeout: 120000, env: { ...process.env, CF_ENGINE_CHECK_ARGS: JSON.stringify(args) } });
+  if (r.status !== 0) throw new Error(`${fn} under the bundled node failed: ${r.error?.message ?? r.stderr}`);
+  return JSON.parse(r.stdout);
+}
+
+// The shipped, pruned tree: every production dependency loads, and every static require reachable from
+// engine-main.js and main.js resolves, all with the bundled node and cwd = studio-engine/app.
+function checkShippedApp(engine, nodeBin) {
+  const app = join(engine, 'app');
+  const present = forbiddenPaths(engine);
+  if (present.length) throw new Error(`the engine tree must not contain ${present.join(', ')}`);
+  const pkg = JSON.parse(readFileSync(join(app, 'package.json'), 'utf8'));
+  const deps = [...new Set([...Object.keys(pkg.dependencies ?? {}).filter((d) => !DROPPED.includes(d)), ...NATIVE_MODULES])];
+  const loads = checkNativeModules(engine, { modules: deps });
+  for (const f of loads.failures) console.error(`engine: dependency ${f.module} does not load: ${f.error}`);
+  if (!loads.ok) throw new Error('production dependencies failed to load from the shipped tree');
+  log(`production dependencies load with the bundled node: ${deps.join(', ')}`);
+
+  const g = underBundledNode(nodeBin, app, 'requireGraph', [app, ENTRIES, REQUIRE_ALLOW]);
+  for (const m of g.missing) console.error(`engine: ${m.from}: require('${m.spec}') does not resolve in the shipped tree`);
+  if (g.missing.length) throw new Error('requires reachable from engine-main.js / main.js do not resolve');
+  log(`${g.files} files reachable from ${ENTRIES.join(' and ')}: every require resolves (packages: ${g.packages.join(', ')}; allowed absent: ${Object.keys(REQUIRE_ALLOW).join(', ')})`);
+}
+
 function test(opts) {
   const engine = resolve(opts.engine);
   const source = resolve(opts.source);
@@ -286,27 +344,31 @@ function test(opts) {
   if (!existsSync(nodeBin)) throw new Error(`no node.exe in ${engine}`);
   const pkg = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8'));
 
-  // Dev dependencies (the test copy only; electron's own binary is needed by the engine-shim resolver test).
-  npm(['ci', '--no-audit', '--no-fund'], { cwd: source });
-
-  // Studio's own test command, on the bundled node. GITHUB_ACTIONS makes Studio's tests treat the tree as a source-only
-  // checkout and skip the checks of the built helpers; this tree has them, so they are checked.
-  const env = { ...process.env };
-  delete env.GITHUB_ACTIONS;
-  const args = testArgs(pkg.scripts?.test ?? '');
-  for (const s of CI_SKIPS) log(`skipped by name: "${s.name}": ${s.reason}`);
-  args.unshift(...skipArgs(CI_SKIPS));
-  log(`Studio tests: ${relative(process.cwd(), nodeBin)} ${args.join(' ')}`);
-  run(nodeBin, args, { cwd: source, env });
-
+  // 1. The shipped tree on its own, before anything is installed anywhere.
+  checkShippedApp(engine, nodeBin);
   const native = checkNativeModules(engine);
   for (const f of native.failures) console.error(`engine: native module ${f.module} does not load: ${f.error}`);
   if (!native.ok) throw new Error('native modules failed to load');
-  log('native modules load: koffi, node-hid, uiohook-napi, onnxruntime-node');
-
+  log(`native modules load: ${NATIVE_MODULES.join(', ')}`);
   const ws = spawnSync(join(engine, 'app', 'src', 'voice', 'whisper', 'whisper-server.exe'), ['--help'], { encoding: 'utf8', timeout: 30000, windowsHide: true });
   if (ws.status !== 0 || !/usage:/.test(`${ws.stdout}${ws.stderr}`)) throw new Error(`whisper-server.exe --help failed: ${ws.error?.message ?? `exit ${ws.status}`}`);
   log('whisper-server.exe starts and loads its DLLs');
+
+  // 2. Dev dependencies (the test copy only; electron's own binary is needed by the engine-shim resolver test).
+  checkLock(source);
+  npm(['ci', '--no-audit', '--no-fund'], { cwd: source });
+
+  // 3. Studio's own test command, on the bundled node. GITHUB_ACTIONS makes Studio's tests treat the tree as a
+  // source-only checkout and skip the checks of the built helpers; this tree has them, so they are checked.
+  const env = { ...process.env };
+  delete env.GITHUB_ACTIONS;
+  const files = listFiles(join(source, 'test')).map((f) => `test/${f}`);
+  for (const s of CI_SKIPS) log(`skipped by name in ${s.file}: "${s.name}": ${s.reason}`);
+  for (const args of testRuns(testArgs(pkg.scripts?.test ?? ''), files, CI_SKIPS)) {
+    const shown = args.length > 8 ? [...args.slice(0, 4), `... (${args.length - 3} test files)`] : args;
+    log(`Studio tests: ${relative(process.cwd(), nodeBin)} ${shown.join(' ')}`);
+    run(nodeBin, args, { cwd: source, env });
+  }
 }
 
 let opts;

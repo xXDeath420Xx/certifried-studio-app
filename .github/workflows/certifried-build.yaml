@@ -180,8 +180,9 @@ jobs:
           node certifried/build/scan-urls.mjs out/package
           if ($LASTEXITCODE -ne 0) { throw "URL scan failed: $LASTEXITCODE" }
 
-      # Studio's own tests with the packaged node.exe (dev dependencies go into out/engine/source only), then the native
-      # modules and whisper-server must load from the packaged studio-engine. Reads out/package, writes nothing there.
+      # The packaged studio-engine with its own node.exe: every production dependency, every require reachable from
+      # engine-main.js and main.js, the native modules and whisper-server must load; then Studio's own tests on that node
+      # (dev dependencies go into out/engine/source only). Reads out/package, writes nothing there.
       - name: Studio engine tests
         run: |
           node certifried/build/engine.mjs --test --engine out/package/studio-engine --source out/engine/source

@@ -7,6 +7,7 @@ import { gzipSync } from 'node:zlib';
 import {
   parseStudioPin, parseNodePin, parseWhisperPin, studioMember, extractStudio, verifySha256, shasumFor,
   checkNativeModules, NATIVE_MODULES, unneededPackages, studioExcludes, isExcluded, testArgs, skipArgs, CI_SKIPS,
+  lockProblems, forbiddenPaths, requireGraph, testRuns,
 } from './engine-lib.mjs';
 
 const readPin = (name) => JSON.parse(readFileSync(new URL(`../engine/${name}`, import.meta.url), 'utf8'));
@@ -225,4 +226,91 @@ test('skipArgs skips exactly the named tests, each with a reason', () => {
   assert.equal(re.test('a (b) c? and more'), false);
   assert.throws(() => skipArgs([{ name: 'n' }]), /reason/);
   for (const s of CI_SKIPS) assert.ok(s.name && s.reason, JSON.stringify(s));
+});
+
+test('studioMember refuses ":" and Windows device names in any segment', () => {
+  const p = 'desktop/studio';
+  for (const bad of ['a:b.js', 'src/x.js:stream', 'C:', 'CON', 'con.js', 'src/NUL', 'nul.txt', 'Aux.json', 'PRN', 'com1', 'COM9.log', 'lpt1', 'src/LPT9.x.y']) {
+    assert.throws(() => studioMember(`top/desktop/studio/${bad}`, p), /unsafe/, bad);
+  }
+  for (const ok of ['console.js', 'src/con-fig.js', 'com10.js', 'lpt0', 'auxiliary.js', 'nul_test.js']) {
+    assert.equal(studioMember(`top/desktop/studio/${ok}`, p), ok);
+  }
+});
+
+test('lockProblems: every package needs integrity and a registry.npmjs.org resolved', () => {
+  const ok = { integrity: 'sha512-abc', resolved: 'https://registry.npmjs.org/a/-/a-1.tgz' };
+  assert.deepEqual(lockProblems({ packages: { '': { name: 'x' }, 'node_modules/a': ok, 'node_modules/b': { integrity: 'sha1-x', resolved: undefined } } }), ['node_modules/b: no integrity']);
+  const bad = lockProblems({ packages: {
+    '': {},
+    'node_modules/a': { resolved: 'https://registry.npmjs.org/a/-/a-1.tgz' },
+    'node_modules/b': { ...ok, resolved: 'https://evil.example/b.tgz' },
+    'node_modules/c': { ...ok, resolved: 'git+ssh://git@github.com/x/c.git' },
+    'node_modules/d': { ...ok, resolved: 'https://registry.npmjs.org.evil.example/d.tgz' },
+    'node_modules/e': { link: true, resolved: '../e' },
+  } });
+  assert.deepEqual(bad, [
+    'node_modules/a: no integrity',
+    'node_modules/b: resolved outside https://registry.npmjs.org/: https://evil.example/b.tgz',
+    'node_modules/c: resolved outside https://registry.npmjs.org/: git+ssh://git@github.com/x/c.git',
+    'node_modules/d: resolved outside https://registry.npmjs.org/: https://registry.npmjs.org.evil.example/d.tgz',
+    'node_modules/e: a link, not a registry package',
+  ]);
+  assert.deepEqual(lockProblems({}), ['no "packages" in the lockfile']);
+});
+
+test('forbiddenPaths finds electron packages at any node_modules depth and any electron.exe', () => {
+  const d = tmp('cf-eng-forbid-');
+  try {
+    const touch = (rel) => { mkdirSync(join(d, rel, '..'), { recursive: true }); writeFileSync(join(d, rel), 'x'); };
+    touch('node_modules/ws/index.js');
+    touch('node_modules/a/node_modules/electron-updater/package.json');
+    touch('node_modules/a/node_modules/b/node_modules/Electron/index.js');
+    touch('node_modules/electron-builder/x.js');
+    touch('src/tools/electron.exe');
+    touch('src/electron/shim.js');
+    touch('node_modules/electron-store/index.js');
+    assert.deepEqual(forbiddenPaths(d), [
+      'node_modules/a/node_modules/b/node_modules/Electron',
+      'node_modules/a/node_modules/electron-updater',
+      'node_modules/electron-builder',
+      'src/tools/electron.exe',
+    ]);
+    rmSync(join(d, 'node_modules'), { recursive: true });
+    rmSync(join(d, 'src/tools'), { recursive: true });
+    assert.deepEqual(forbiddenPaths(d), []);
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
+
+test('requireGraph follows relative requires and reports packages that do not resolve', () => {
+  const d = tmp('cf-eng-req-');
+  try {
+    const put = (rel, text) => { mkdirSync(join(d, rel, '..'), { recursive: true }); writeFileSync(join(d, rel), text); };
+    put('src/engine/engine-main.js', "require('node:fs'); require('path'); require('electron'); require('../main/main.js');");
+    put('src/main/main.js', "const ws = require('ws'); const a = require('./a'); const u = () => require('electron-updater');");
+    put('src/main/a.js', "require(\"gone-pkg\"); require('./missing-file');");
+    put('src/main/unreached.js', "require('also-gone');");
+    put('node_modules/ws/package.json', '{"name":"ws","main":"index.js"}');
+    put('node_modules/ws/index.js', '');
+    const allow = { electron: 'shim', 'electron-updater': 'not in app mode' };
+    const r = requireGraph(d, ['src/engine/engine-main.js'], allow);
+    assert.equal(r.files, 3);
+    assert.deepEqual(r.packages, ['ws']);
+    assert.deepEqual(r.missing, [{ from: 'src/main/a.js', spec: 'gone-pkg' }, { from: 'src/main/a.js', spec: './missing-file' }]);
+    assert.deepEqual(requireGraph(d, ['src/engine/engine-main.js'], { ...allow, './missing-file': 'dev only' }).missing, [{ from: 'src/main/a.js', spec: 'gone-pkg' }]);
+    assert.deepEqual(requireGraph(d, ['src/engine/engine-main.js'], {}).missing.map((m) => m.spec).sort(), ['./missing-file', 'electron', 'electron-updater', 'gone-pkg']);
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
+
+test('testRuns: a skip applies to its own file only; every other file runs together', () => {
+  const args = ['--test', '--test-force-exit', '--test-concurrency=1', 'test/*.test.js'];
+  const files = ['test/a.test.js', 'test/voice.test.js', 'test/b.test.js', 'test/helper.js', 'test/sub/c.test.js'];
+  const runs = testRuns(args, files, [{ file: 'test/voice.test.js', name: 'n (x)', reason: 'r' }]);
+  assert.deepEqual(runs, [
+    ['--test', '--test-force-exit', '--test-concurrency=1', 'test/a.test.js', 'test/b.test.js'],
+    ['--test', '--test-force-exit', '--test-concurrency=1', '--test-skip-pattern=^n \\(x\\)$', 'test/voice.test.js'],
+  ]);
+  assert.deepEqual(testRuns(args, files, []), [['--test', '--test-force-exit', '--test-concurrency=1', 'test/a.test.js', 'test/b.test.js', 'test/voice.test.js']]);
+  assert.throws(() => testRuns(args, files, [{ file: 'test/nope.test.js', name: 'n', reason: 'r' }]), /not in the run/);
+  for (const s of CI_SKIPS) assert.ok(s.file && s.name && s.reason, JSON.stringify(s));
 });
