@@ -119,6 +119,7 @@ void startEngine()
 	cfg.logsDir = g_configRoot / L"logs";
 	cfg.wsConfig = g_configRoot / L"plugin_config" / L"obs-websocket" / L"config.json";
 	cfg.appVersion = CF_BRIDGE_VERSION;
+	blog(LOG_INFO, "[certifried-bridge] Studio data: %s", cfg.userData.u8string().c_str());
 	if (!cf::Supervisor::filesPresent(cfg)) {
 		blog(LOG_INFO, "[certifried-bridge] this build has no studio-engine; Studio stays off");
 		return;
@@ -236,7 +237,14 @@ bool obs_module_load(void)
 		blog(LOG_WARNING, "[certifried-bridge] no usable config folder; updater and Studio off");
 		return true;
 	}
-	g_configRoot = configRoot;
+	// In portable mode the config path is relative to the exe folder (OBS's "../../config"); studio-engine needs an
+	// absolute userData. The working directory is still the exe folder here.
+	std::error_code ec;
+	g_configRoot = fs::weakly_canonical(fs::absolute(configRoot, ec), ec);
+	if (ec || !g_configRoot.is_absolute()) {
+		blog(LOG_WARNING, "[certifried-bridge] the config folder could not be made absolute; Studio off");
+		g_configRoot.clear();
+	}
 	obs_frontend_add_event_callback(onFrontendEvent, nullptr);
 
 	const auto current = cf::parseVersion(CF_BRIDGE_VERSION);
