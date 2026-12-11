@@ -7,7 +7,7 @@ import { gzipSync } from 'node:zlib';
 import {
   parseStudioPin, parseNodePin, parseWhisperPin, studioMember, extractStudio, verifySha256, shasumFor,
   checkNativeModules, NATIVE_MODULES, unneededPackages, studioExcludes, isExcluded, testArgs, skipArgs, CI_SKIPS,
-  lockProblems, forbiddenPaths, requireGraph, testRuns,
+  lockProblems, forbiddenPaths, requireGraph, testRuns, isInside,
 } from './engine-lib.mjs';
 
 const readPin = (name) => JSON.parse(readFileSync(new URL(`../engine/${name}`, import.meta.url), 'utf8'));
@@ -254,7 +254,7 @@ test('lockProblems: every package needs integrity and a registry.npmjs.org resol
     'node_modules/b: resolved outside https://registry.npmjs.org/: https://evil.example/b.tgz',
     'node_modules/c: resolved outside https://registry.npmjs.org/: git+ssh://git@github.com/x/c.git',
     'node_modules/d: resolved outside https://registry.npmjs.org/: https://registry.npmjs.org.evil.example/d.tgz',
-    'node_modules/e: a link, not a registry package',
+    'node_modules/e: a link (link: true) to ../e; only registry.npmjs.org packages with an integrity are allowed',
   ]);
   assert.deepEqual(lockProblems({}), ['no "packages" in the lockfile']);
 });
@@ -292,13 +292,16 @@ test('requireGraph follows relative requires and reports packages that do not re
     put('src/main/unreached.js', "require('also-gone');");
     put('node_modules/ws/package.json', '{"name":"ws","main":"index.js"}');
     put('node_modules/ws/index.js', '');
-    const allow = { electron: 'shim', 'electron-updater': 'not in app mode' };
+    const allow = [
+      { from: 'src/engine/engine-main.js', spec: 'electron', reason: 'shim' },
+      { from: 'src/main/main.js', spec: 'electron-updater', reason: 'not in app mode' },
+    ];
     const r = requireGraph(d, ['src/engine/engine-main.js'], allow);
     assert.equal(r.files, 3);
     assert.deepEqual(r.packages, ['ws']);
-    assert.deepEqual(r.missing, [{ from: 'src/main/a.js', spec: 'gone-pkg' }, { from: 'src/main/a.js', spec: './missing-file' }]);
-    assert.deepEqual(requireGraph(d, ['src/engine/engine-main.js'], { ...allow, './missing-file': 'dev only' }).missing, [{ from: 'src/main/a.js', spec: 'gone-pkg' }]);
-    assert.deepEqual(requireGraph(d, ['src/engine/engine-main.js'], {}).missing.map((m) => m.spec).sort(), ['./missing-file', 'electron', 'electron-updater', 'gone-pkg']);
+    assert.deepEqual(r.missing, [{ from: 'src/main/a.js', spec: 'gone-pkg', error: 'does not resolve' }, { from: 'src/main/a.js', spec: './missing-file', error: 'does not resolve' }]);
+    assert.deepEqual(requireGraph(d, ['src/engine/engine-main.js'], [...allow, { from: 'src/main/a.js', spec: './missing-file', reason: 'dev only' }]).missing.map((m) => m.spec), ['gone-pkg']);
+    assert.deepEqual(requireGraph(d, ['src/engine/engine-main.js'], []).missing.map((m) => m.spec).sort(), ['./missing-file', 'electron', 'electron-updater', 'gone-pkg']);
   } finally { rmSync(d, { recursive: true, force: true }); }
 });
 
@@ -313,4 +316,84 @@ test('testRuns: a skip applies to its own file only; every other file runs toget
   assert.deepEqual(testRuns(args, files, []), [['--test', '--test-force-exit', '--test-concurrency=1', 'test/a.test.js', 'test/b.test.js', 'test/voice.test.js']]);
   assert.throws(() => testRuns(args, files, [{ file: 'test/nope.test.js', name: 'n', reason: 'r' }]), /not in the run/);
   for (const s of CI_SKIPS) assert.ok(s.file && s.name && s.reason, JSON.stringify(s));
+});
+
+test('studioMember: trailing space or dot, CONIN$/CONOUT$, superscript COM/LPT are refused', () => {
+  const p = 'desktop/studio';
+  for (const bad of ['a.js.', 'src/dir./x.js', 'trail ', 'src/sp /x.js', 'CONIN$', 'conout$.txt', 'COM\u00B9', 'com\u00B2.log', 'LPT\u00B3', 'src/lpt\u00B9.x']) {
+    assert.throws(() => studioMember(`top/desktop/studio/${bad}`, p), /unsafe/, JSON.stringify(bad));
+  }
+  for (const ok of ['.gitignore', 'a b.js', 'conin.js', 'com\u2074.js', 'x.y.z']) assert.equal(studioMember(`top/desktop/studio/${ok}`, p), ok, ok);
+});
+
+test('requireGraph: a package found only above the app folder counts as missing', () => {
+  const d = tmp('cf-eng-anc-');
+  try {
+    const put = (rel, text) => { mkdirSync(join(d, rel, '..'), { recursive: true }); writeFileSync(join(d, rel), text); };
+    put('node_modules/ghost/package.json', '{"name":"ghost","main":"i.js"}');
+    put('node_modules/ghost/i.js', '');
+    put('app/node_modules/ws/package.json', '{"name":"ws","main":"i.js"}');
+    put('app/node_modules/ws/i.js', '');
+    put('app/src/main/main.js', "require('ghost'); require('ws'); require('../../../outside.js');");
+    put('outside.js', '');
+    const r = requireGraph(join(d, 'app'), ['src/main/main.js'], []);
+    assert.deepEqual(r.packages, ['ws']);
+    assert.deepEqual(r.missing.map((m) => m.spec), ['ghost', '../../../outside.js']);
+    assert.ok(r.missing.every((m) => /outside the app/.test(m.error)), JSON.stringify(r.missing));
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
+
+test('requireGraph: the allow list is per file; the same spec elsewhere still fails', () => {
+  const d = tmp('cf-eng-allow-');
+  try {
+    const put = (rel, text) => { mkdirSync(join(d, rel, '..'), { recursive: true }); writeFileSync(join(d, rel), text); };
+    put('src/main/main.js', "require('./dev-capture'); require('./other.js');");
+    put('src/main/other.js', "require('./dev-capture');");
+    const r = requireGraph(d, ['src/main/main.js'], [{ from: 'src/main/main.js', spec: './dev-capture', reason: 'dev only' }]);
+    assert.deepEqual(r.missing.map((m) => `${m.from} ${m.spec}`), ['src/main/other.js ./dev-capture']);
+    assert.throws(() => requireGraph(d, ['src/main/main.js'], [{ from: 'src/main/main.js', spec: './dev-capture' }]), /reason/);
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
+
+test('checkNativeModules: ignores NODE_PATH and refuses a module found above the app folder', () => {
+  const d = tmp('cf-eng-np-');
+  const saved = process.env.NODE_PATH;
+  try {
+    const put = (rel, text) => { mkdirSync(join(d, rel, '..'), { recursive: true }); writeFileSync(join(d, rel), text); };
+    put('extra/viapath/index.js', 'module.exports = 1;');
+    put('eng/node_modules/ghost/index.js', 'module.exports = 1;');
+    put('eng/app/node_modules/real/index.js', 'module.exports = 1;');
+    put('eng/app/node_modules/leaky/index.js', "module.exports = require('ghost');");
+    process.env.NODE_PATH = join(d, 'extra');
+    const r = checkNativeModules(join(d, 'eng'), { nodeExe: process.execPath, modules: ['viapath', 'ghost', 'real', 'leaky'] });
+    assert.deepEqual(r.failures.map((f) => f.module), ['viapath', 'ghost', 'leaky']);
+    assert.match(r.failures[2].error, /outside the app.*ghost/);
+    assert.match(r.failures[0].error, /Cannot find module/);
+    assert.match(r.failures[1].error, /outside the app/);
+  } finally {
+    if (saved === undefined) delete process.env.NODE_PATH; else process.env.NODE_PATH = saved;
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test('isInside: path prefix, case-insensitive on Windows, not a sibling with the same prefix', () => {
+  assert.equal(isInside('C:\\x\\app', 'C:\\x\\app\\node_modules\\ws\\i.js'), true);
+  assert.equal(isInside('C:\\x\\app', 'C:\\x\\app2\\i.js'), false);
+  assert.equal(isInside('C:\\x\\app', 'C:\\x\\i.js'), false);
+  if (process.platform === 'win32') assert.equal(isInside('C:\\X\\App', 'c:\\x\\app\\a.js'), true);
+});
+
+test('lockProblems: bundled entries are skipped, links are refused with a clear message', () => {
+  const ok = { integrity: 'sha512-abc', resolved: 'https://registry.npmjs.org/a/-/a-1.tgz' };
+  assert.deepEqual(lockProblems({ packages: { '': {}, 'node_modules/a': ok, 'node_modules/a/node_modules/b': { version: '1.0.0', inBundle: true } } }), []);
+  assert.deepEqual(lockProblems({ packages: { '': {}, 'node_modules/l': { link: true, resolved: 'packages/l' } } }),
+    ['node_modules/l: a link (link: true) to packages/l; only registry.npmjs.org packages with an integrity are allowed']);
+});
+
+test('testRuns: a glob that matches nothing, or no file left for the main run, never becomes a bare node --test', () => {
+  assert.throws(() => testRuns(['--test', 'test/*.test.js'], ['test/helper.js'], []), /matches no test file/);
+  assert.throws(() => testRuns(['--test', 'test/*.test.js', 'other/*.test.js'], ['test/a.test.js'], []), /other\/\*\.test\.js/);
+  const only = testRuns(['--test', 'test/*.test.js'], ['test/voice.test.js'], [{ file: 'test/voice.test.js', name: 'n', reason: 'r' }]);
+  assert.deepEqual(only, [['--test', '--test-skip-pattern=^n$', 'test/voice.test.js']]);
+  assert.throws(() => testRuns(['--test'], ['test/a.test.js'], []), /no test file pattern/);
 });

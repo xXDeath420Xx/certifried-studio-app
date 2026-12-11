@@ -40,7 +40,7 @@ import { pipeline } from 'node:stream/promises';
 import { checkOutDir, OUT_MARKER, sha256File } from './package-lib.mjs';
 import {
   parseStudioPin, parseNodePin, parseWhisperPin, extractStudio, verifySha256, shasumFor, checkNativeModules,
-  unneededPackages, studioExcludes, isExcluded, testArgs, CI_SKIPS, NATIVE_MODULES, lockProblems, forbiddenPaths, testRuns,
+  unneededPackages, studioExcludes, isExcluded, testArgs, CI_SKIPS, NATIVE_MODULES, lockProblems, forbiddenPaths, testRuns, cleanEnv,
 } from './engine-lib.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -50,12 +50,15 @@ const log = (s) => console.log(`engine: ${s}`);
 
 // Dependencies of Studio's package.json that the engine does not ship (removed after npm ci).
 const DROPPED = ['electron-updater'];
-// Specifiers main.js / engine-main.js reach that are legitimately absent from the engine tree.
-const REQUIRE_ALLOW = {
-  electron: "engine-main installs a resolver that answers require('electron') with src/engine/electron-shim.js",
-  'electron-updater': 'required lazily by src/main/updater.js, only outside the app (isApp(env), Task 2.1); not shipped',
-  './dev-capture': "required by main.js only when !app.isPackaged plus dev env vars; the shim reports isPackaged true, and Studio's build.files excludes it",
-};
+// Requires reachable from main.js / engine-main.js that are legitimately absent from the engine tree, per file.
+const SHIM = "engine-main installs a resolver that answers require('electron') with src/engine/electron-shim.js";
+const REQUIRE_ALLOW = [
+  { from: 'src/engine/engine-main.js', spec: 'electron', reason: SHIM },
+  { from: 'src/engine/electron-shim.js', spec: 'electron', reason: SHIM },
+  { from: 'src/main/main.js', spec: 'electron', reason: SHIM },
+  { from: 'src/main/updater.js', spec: 'electron-updater', reason: 'required lazily, only outside the app (isApp(env), Task 2.1); not shipped' },
+  { from: 'src/main/main.js', spec: './dev-capture', reason: "only when !app.isPackaged plus dev env vars; the shim reports isPackaged true, and Studio's build.files excludes it" },
+];
 const ENTRIES = ['src/engine/engine-main.js', 'src/main/main.js'];
 // What the engine must contain besides node.exe (app-relative).
 const REQUIRED = [
@@ -313,7 +316,7 @@ function underBundledNode(nodeBin, cwd, fn, args) {
   const lib = pathToFileURL(join(here, 'engine-lib.mjs')).href;
   const code = `import(${JSON.stringify(lib)}).then((m) => { const a = JSON.parse(process.env.CF_ENGINE_CHECK_ARGS); `
     + `process.stdout.write(JSON.stringify(m[${JSON.stringify(fn)}](...a))); }).catch((e) => { console.error(e); process.exit(3); });`;
-  const r = spawnSync(nodeBin, ['--input-type=module', '-e', code], { cwd, encoding: 'utf8', windowsHide: true, timeout: 120000, env: { ...process.env, CF_ENGINE_CHECK_ARGS: JSON.stringify(args) } });
+  const r = spawnSync(nodeBin, ['--input-type=module', '-e', code], { cwd, encoding: 'utf8', windowsHide: true, timeout: 120000, env: { ...cleanEnv(), CF_ENGINE_CHECK_ARGS: JSON.stringify(args) } });
   if (r.status !== 0) throw new Error(`${fn} under the bundled node failed: ${r.error?.message ?? r.stderr}`);
   return JSON.parse(r.stdout);
 }
@@ -332,9 +335,9 @@ function checkShippedApp(engine, nodeBin) {
   log(`production dependencies load with the bundled node: ${deps.join(', ')}`);
 
   const g = underBundledNode(nodeBin, app, 'requireGraph', [app, ENTRIES, REQUIRE_ALLOW]);
-  for (const m of g.missing) console.error(`engine: ${m.from}: require('${m.spec}') does not resolve in the shipped tree`);
+  for (const m of g.missing) console.error(`engine: ${m.from}: require('${m.spec}') ${m.error}`);
   if (g.missing.length) throw new Error('requires reachable from engine-main.js / main.js do not resolve');
-  log(`${g.files} files reachable from ${ENTRIES.join(' and ')}: every require resolves (packages: ${g.packages.join(', ')}; allowed absent: ${Object.keys(REQUIRE_ALLOW).join(', ')})`);
+  log(`${g.files} files reachable from ${ENTRIES.join(' and ')}: every require resolves inside studio-engine/app (packages: ${g.packages.join(', ')}; allowed absent: ${REQUIRE_ALLOW.map((a) => `${a.from} ${a.spec}`).join(', ')})`);
 }
 
 function test(opts) {
@@ -360,7 +363,7 @@ function test(opts) {
 
   // 3. Studio's own test command, on the bundled node. GITHUB_ACTIONS makes Studio's tests treat the tree as a
   // source-only checkout and skip the checks of the built helpers; this tree has them, so they are checked.
-  const env = { ...process.env };
+  const env = cleanEnv();
   delete env.GITHUB_ACTIONS;
   const files = listFiles(join(source, 'test')).map((f) => `test/${f}`);
   for (const s of CI_SKIPS) log(`skipped by name in ${s.file}: "${s.name}": ${s.reason}`);

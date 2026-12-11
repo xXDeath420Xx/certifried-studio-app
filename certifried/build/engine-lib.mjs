@@ -2,7 +2,7 @@
 import { gunzipSync } from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join, dirname, relative } from 'node:path';
+import { join, dirname, relative, resolve, isAbsolute } from 'node:path';
 import { createRequire, builtinModules } from 'node:module';
 import { sha256File, globToRegExp } from './package-lib.mjs';
 
@@ -48,12 +48,14 @@ export function parseWhisperPin(o) {
   return { studioVersion: o.studioVersion, url: o.url, sha256: o.sha256, from: o.from, to: o.to };
 }
 
-// Windows device names, reserved with or without an extension (CON, NUL.txt, com1.js, ...).
-const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+// Windows device names, reserved with or without an extension (CON, NUL.txt, com1.js, CONIN$, COM¹ ...).
+const RESERVED = /^(con|prn|aux|nul|conin\$|conout\$|com[1-9\u00B9\u00B2\u00B3]|lpt[1-9\u00B9\u00B2\u00B3])(\..*)?$/i;
+// A segment Windows would silently change (trailing space or dot) or cannot create.
+const unsafeSegment = (s) => s === '' || s === '.' || s === '..' || s.includes(':') || /[ .]$/.test(s) || RESERVED.test(s);
 
 // Tarball entry name -> its path inside `pinPath`, or null when it is outside. GitHub tarballs hold one top folder
-// (<repo>-<sha>/), which is skipped. Throws on "." / ".." segments, ":" (drive letters, NTFS streams) and Windows
-// device names inside pinPath.
+// (<repo>-<sha>/), which is skipped. Throws on "." / ".." segments, ":" (drive letters, NTFS streams), a trailing
+// space or dot, and Windows device names inside pinPath.
 export function studioMember(name, pinPath) {
   const parts = name.replace(/\\/g, '/').split('/');
   parts.shift();
@@ -62,7 +64,7 @@ export function studioMember(name, pinPath) {
   if (!rel.startsWith(prefix)) return null;
   const inner = rel.slice(prefix.length).replace(/\/+$/, '');
   if (inner === '') return null;
-  if (inner.split('/').some((s) => s === '' || s === '.' || s === '..' || s.includes(':') || RESERVED.test(s))) {
+  if (inner.split('/').some(unsafeSegment)) {
     throw new Error(`unsafe path in the tarball: ${name}`);
   }
   return inner;
@@ -167,14 +169,38 @@ export const NATIVE_MODULES = ['koffi', 'node-hid', 'uiohook-napi', 'onnxruntime
 
 // Loads each native module with the bundled node (dir/node.exe) from dir/app, one process per module so a failure
 // names its module. Returns {ok, failures: [{module, error}]}.
+// The environment for checks run under the bundled node: without NODE_PATH, so nothing outside the app can supply a
+// module.
+export function cleanEnv(env = process.env) {
+  const out = { ...env };
+  for (const k of Object.keys(out)) if (k.toUpperCase() === 'NODE_PATH') delete out[k];
+  return out;
+}
+
+// True when `p` is `dir` or inside it (path prefix; case-insensitive on Windows).
+export function isInside(dir, p) {
+  const norm = (x) => (process.platform === 'win32' ? resolve(x).toLowerCase() : resolve(x));
+  const rel = relative(norm(dir), norm(p));
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
 export function checkNativeModules(dir, { nodeExe = join(dir, 'node.exe'), modules = NATIVE_MODULES, timeoutMs = 60000 } = {}) {
   const failures = [];
+  const app = join(dir, 'app');
   for (const m of modules) {
     if (!existsSync(nodeExe)) { failures.push({ module: m, error: `no node at ${nodeExe}` }); continue; }
-    const r = spawnSync(nodeExe, ['-e', `require(${JSON.stringify(m)})`], { cwd: join(dir, 'app'), encoding: 'utf8', timeout: timeoutMs, windowsHide: true });
+    // Every file the module loads (require.cache, its own dependencies included) must come from the app folder.
+    const code = `const m = ${JSON.stringify(m)}; require(m); process.stdout.write(JSON.stringify(Object.keys(require.cache)));`;
+    const r = spawnSync(nodeExe, ['-e', code], { cwd: app, encoding: 'utf8', timeout: timeoutMs, windowsHide: true, env: cleanEnv() });
     if (r.status !== 0) {
       const why = r.error?.message || (r.stderr || '').split(/\r?\n/).find((l) => /Error/.test(l)) || r.stderr || `exit ${r.status}`;
       failures.push({ module: m, error: why.trim() });
+    } else {
+      let loaded = null;
+      try { loaded = JSON.parse(r.stdout); } catch { /* reported below */ }
+      const outside = Array.isArray(loaded) ? loaded.filter((f) => !isInside(app, f)) : null;
+      if (!outside) failures.push({ module: m, error: `no file list from the check: ${r.stdout.slice(0, 200)}` });
+      else if (outside.length) failures.push({ module: m, error: `resolves outside the app folder: ${outside.join(', ')}` });
     }
   }
   return { ok: failures.length === 0, failures };
@@ -256,8 +282,8 @@ export function skipArgs(skips) {
 export function lockProblems(lock) {
   const out = [];
   for (const [k, p] of Object.entries(lock?.packages ?? {})) {
-    if (k === '') continue;
-    if (p.link) { out.push(`${k}: a link, not a registry package`); continue; }
+    if (k === '' || p.inBundle === true) continue; // bundled packages ship inside their parent's registry tarball
+    if (p.link) { out.push(`${k}: a link (link: true) to ${p.resolved}; only registry.npmjs.org packages with an integrity are allowed`); continue; }
     if (typeof p.integrity !== 'string' || !/^sha(256|384|512)-/.test(p.integrity)) out.push(`${k}: no integrity`);
     if (p.resolved !== undefined && !String(p.resolved).startsWith('https://registry.npmjs.org/')) out.push(`${k}: resolved outside https://registry.npmjs.org/: ${p.resolved}`);
   }
@@ -288,9 +314,13 @@ const BUILTIN = new Set(builtinModules);
 const REQUIRE_RE = /\brequire\(\s*(['"])([^'"\n]+)\1\s*\)/g;
 
 // Follows the static require('...') calls from `entries` (app-relative files) through every relative file they reach,
-// resolving each bare package with Node's own resolution from the requiring file (run it under the bundled node).
-// `allow` maps a specifier (bare or relative) that may legitimately be absent to the reason. Returns {files, packages, missing}.
-export function requireGraph(appDir, entries, allow = {}) {
+// resolving each with Node's own resolution from the requiring file (run it under the bundled node, without NODE_PATH).
+// Anything that resolves outside appDir (an ancestor node_modules, NODE_PATH, a global folder) counts as missing.
+// `allow` lists [{from, spec, reason}]: a require of `spec` in app-relative file `from` that may legitimately be absent.
+// Returns {files, packages, missing: [{from, spec, error}]}.
+export function requireGraph(appDir, entries, allow = []) {
+  for (const a of allow) if (!a?.from || !a?.spec || !a?.reason) throw new Error(`allow entry needs from, spec and reason: ${JSON.stringify(a)}`);
+  const allowed = new Set(allow.map((a) => `${a.from}\n${a.spec}`));
   const seen = new Set();
   const packages = new Set();
   const missing = [];
@@ -304,10 +334,11 @@ export function requireGraph(appDir, entries, allow = {}) {
     for (const m of readFileSync(file, 'utf8').matchAll(REQUIRE_RE)) {
       const spec = m[2];
       if (spec.startsWith('node:') || BUILTIN.has(spec)) continue;
-      if (Object.hasOwn(allow, spec)) continue;
+      if (allowed.has(`${from}\n${spec}`)) continue;
       const bare = !spec.startsWith('.') && !spec.startsWith('/');
       let resolved;
-      try { resolved = req.resolve(spec); } catch { missing.push({ from, spec }); continue; }
+      try { resolved = req.resolve(spec); } catch { missing.push({ from, spec, error: 'does not resolve' }); continue; }
+      if (!isInside(appDir, resolved)) { missing.push({ from, spec, error: `resolves outside the app folder: ${resolved}` }); continue; }
       if (bare) packages.add(spec);
       else if (/\.(c?js)$/.test(resolved)) queue.push(resolved);
     }
@@ -320,14 +351,20 @@ export function requireGraph(appDir, entries, allow = {}) {
 // run on their own with --test-skip-pattern for exactly those names; all other files run together.
 export function testRuns(args, files, skips) {
   const flags = args.filter((a) => a.startsWith('-'));
-  const globs = args.filter((a) => !a.startsWith('-')).map(globToRegExp);
+  const patterns = args.filter((a) => !a.startsWith('-'));
+  if (!patterns.length) throw new Error('the test command has no test file pattern');
+  for (const p of patterns) {
+    if (!files.some((f) => globToRegExp(p).test(f))) throw new Error(`test file pattern ${p} matches no test file`);
+  }
+  const globs = patterns.map(globToRegExp);
   const selected = files.filter((f) => globs.some((g) => g.test(f))).sort();
   for (const s of skips) {
     if (!s?.reason) throw new Error(`skipped test without a reason: ${s?.name}`);
     if (!selected.includes(s.file)) throw new Error(`skipped test's file is not in the run: ${s.file}`);
   }
   const skipFiles = [...new Set(skips.map((s) => s.file))];
-  const runs = [[...flags, ...selected.filter((f) => !skipFiles.includes(f))]];
+  const rest = selected.filter((f) => !skipFiles.includes(f));
+  const runs = rest.length ? [[...flags, ...rest]] : [];
   for (const f of skipFiles) runs.push([...flags, ...skipArgs(skips.filter((s) => s.file === f)), f]);
   return runs;
 }
