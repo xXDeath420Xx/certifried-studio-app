@@ -9,14 +9,25 @@
   is "true" and %APPDATA%\obs-studio does not exist yet.
 
   Steps and asserts:
-    - creates %APPDATA%\obs-studio\basic\scenes\Fixture.json and global.ini, and hashes
-      every file under %APPDATA%\obs-studio (plus sentinels in the Electron Studio folders);
+    - creates %APPDATA%\obs-studio\basic\scenes\Fixture.json, a Scripts.json collection that
+      loads scripts\fixture.lua from the obs-studio folder, global.ini, scripts\fixture.lua and an
+      obs-browser profile with a cache, and hashes every file under %APPDATA%\obs-studio (plus
+      sentinels in the Electron Studio folders);
     - installs with /VERYSILENT /SUPPRESSMSGBOXES /TASKS=copyobs;
     - asserts the app and the copied settings exist, no .pdb or package bookkeeping was
       installed, updates\installed\<v>.exe exists, and installed.json records its SHA-256 (R23);
-    - edits the copied scene collection to {"name":"UserEdited"}, re-runs the installer the way
-      the updater does (no /TASKS), and asserts exactly 1 folder under backups\, that the backup
-      holds the UserEdited state, and that the update did not re-copy OBS settings over it;
+      scripts\ is copied and the copied Scripts.json points at it (R29 d), other script paths and
+      non-ASCII text unchanged; the obs-browser cache is not copied;
+    - edits the copied scene collection to {"name":"UserEdited"}, adds an obs-browser file whose
+      path is over 260 characters and cache folders, re-runs the installer the way the updater
+      did before R29 (no /TASKS, no /RELAUNCH), and asserts exactly 1 folder under backups\, that
+      the backup holds the UserEdited state and the long path but no caches (R29 b), that the
+      update did not re-copy OBS settings over it, and that the app was not started;
+    - locks a file in the settings folder and runs the installer as the updater does
+      (/RELAUNCH=1): asserts Setup stops with a non-zero exit code before installing anything,
+      logs the backup failure, leaves no backup, and starts the installed app again (R29 a, b);
+    - runs it again unlocked with /RELAUNCH=1: asserts success, a second backup, the files
+      reinstalled, and the app started again (R29 a);
     - uninstalls with /VERYSILENT and asserts the app folder is gone and the settings stay;
     - asserts %APPDATA%\obs-studio and the Electron Studio folders are byte-identical
       before and after (Review Focus 4).
@@ -56,6 +67,50 @@ function Get-TreeHashes([string] $Root) {
             '{0}={1}' -f $_.FullName.Substring($full.Length + 1), (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
         })
     return $lines
+}
+
+# Writes UTF-8 without a BOM, creating the folder. Long paths go through the \\?\ prefix.
+function Write-Utf8([string] $Path, [string] $Text) {
+    $long = if ($Path.Length -ge 240) { '\\?\' + $Path } else { $Path }
+    [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($long)) | Out-Null
+    [System.IO.File]::WriteAllText($long, $Text, [System.Text.UTF8Encoding]::new($false))
+}
+
+function Test-LongFile([string] $Path) { return [System.IO.File]::Exists('\\?\' + $Path) }
+function Test-LongDir([string] $Path) { return [System.IO.Directory]::Exists('\\?\' + $Path) }
+
+# certifried-studio.exe processes started from the installed app folder.
+function Get-AppProcesses {
+    return @(Get-Process -Name 'certifried-studio' -ErrorAction SilentlyContinue | Where-Object {
+            try { $_.Path -and ($_.Path -ieq $AppExe) } catch { $false }
+        })
+}
+
+# Waits up to $Seconds for the installed app to be running; returns whether it was seen.
+function Wait-AppStarted([int] $Seconds) {
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        if ((Get-AppProcesses).Count -gt 0) { return $true }
+        Start-Sleep -Milliseconds 250
+    }
+    return $false
+}
+
+# Stops the app the installer restarted, and its browser helper processes, so the next step and the
+# uninstall start clean (nothing may hold files in the settings or app folder).
+function Stop-App {
+    foreach ($p in Get-AppProcesses) {
+        try { $p.Kill() } catch { }
+        try { $null = $p.WaitForExit(30000) } catch { }
+    }
+    $prefix = $AppDir.TrimEnd('\') + '\'
+    foreach ($p in @(Get-Process -Name 'obs-browser-page' -ErrorAction SilentlyContinue)) {
+        $path = try { $p.Path } catch { $null }
+        if ($path -and $path.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            try { $p.Kill() } catch { }
+            try { $null = $p.WaitForExit(30000) } catch { }
+        }
+    }
 }
 
 # Runs an installer or uninstaller, waits up to $TimeoutSeconds, returns its exit code.
@@ -129,6 +184,25 @@ $fixtureJson = '{"name":"Fixture"}'
 [System.IO.File]::WriteAllText((Join-Path $ObsDir 'basic\scenes\Fixture.json'), $fixtureJson)
 [System.IO.File]::WriteAllText((Join-Path $ObsDir 'global.ini'), "[General]`r`nFirstRun=true`r`n")
 
+# R29 d: a collection that loads a script from stock OBS's scripts folder, the way OBS saves it
+# (forward slashes, UTF-8), plus a script elsewhere and non-ASCII text that must stay as they are.
+$appDataFwd = $env:APPDATA.TrimEnd('\').Replace('\', '/')
+$scriptText = "-- installer-test fixture script`n"
+Write-Utf8 (Join-Path $ObsDir 'scripts\fixture.lua') $scriptText
+$scriptsName = 'Scripts ' + [char]0x2713 + ' ' + [char]0x00E9
+$obsScriptPath = "$appDataFwd/obs-studio/scripts/fixture.lua"
+$copiedScriptPath = "$appDataFwd/certifried-studio-app/scripts/fixture.lua"
+$otherScriptPath = 'C:/Program Files/obs-studio/data/obs-plugins/frontend-tools/scripts/countdown.lua'
+$scriptsJson = "{`n    `"name`": `"$scriptsName`",`n    `"modules`": {`n        `"scripts-tool`": [`n" +
+    "            {`n                `"path`": `"$obsScriptPath`",`n                `"settings`": {}`n            },`n" +
+    "            {`n                `"path`": `"$otherScriptPath`",`n                `"settings`": {}`n            }`n" +
+    "        ]`n    }`n}"
+Write-Utf8 (Join-Path $ObsDir 'basic\scenes\Scripts.json') $scriptsJson
+
+# R29 b: an obs-browser profile with a cache (not copied) and Local Storage (copied).
+Write-Utf8 (Join-Path $ObsDir 'plugin_config\obs-browser\Default\Cache\Cache_Data\data_0') 'cache'
+Write-Utf8 (Join-Path $ObsDir 'plugin_config\obs-browser\Default\Local Storage\leveldb\000003.log') 'local storage'
+
 # Sentinels in the Electron Studio folders, which the installer must never touch.
 foreach ($d in @($ElectronConfigDir, $ElectronAppDir)) {
     New-Item -ItemType Directory -Force -Path $d | Out-Null
@@ -159,6 +233,22 @@ Check ([System.IO.File]::ReadAllText($copiedFixture) -eq $fixtureJson) 'install 
 Check (Test-Path -LiteralPath (Join-Path $ConfigDir 'global.ini') -PathType Leaf) 'install 1: global.ini copied'
 Check (-not (Test-Path -LiteralPath $BackupsDir)) 'install 1: no backup on a fresh install'
 
+# R29 d: scripts\ copied, and the copied collection points at the copy.
+$copiedScript = Join-Path $ConfigDir 'scripts\fixture.lua'
+Check (Test-Path -LiteralPath $copiedScript -PathType Leaf) 'install 1: scripts\ copied' $copiedScript
+Check ([System.IO.File]::ReadAllText($copiedScript) -ceq $scriptText) 'install 1: copied script is unchanged'
+$copiedScriptsJson = Join-Path $ConfigDir 'basic\scenes\Scripts.json'
+try { $scenes = [System.IO.File]::ReadAllText($copiedScriptsJson, [System.Text.Encoding]::UTF8) | ConvertFrom-Json }
+catch { Fail 'install 1: copied Scripts.json is valid JSON' $_.Exception.Message }
+$paths = @($scenes.modules.'scripts-tool' | ForEach-Object { $_.path })
+Check ($paths.Count -eq 2) 'install 1: copied Scripts.json still has 2 scripts' "$($paths.Count) found"
+Check ($paths[0] -ceq $copiedScriptPath) 'install 1: script path into obs-studio\scripts now points at the copy' $paths[0]
+Check ($paths[1] -ceq $otherScriptPath) 'install 1: script path elsewhere unchanged' $paths[1]
+Check ($scenes.name -ceq $scriptsName) 'install 1: non-ASCII collection name unchanged' $scenes.name
+$browserCopy = Join-Path $ConfigDir 'plugin_config\obs-browser\Default'
+Check (Test-Path -LiteralPath (Join-Path $browserCopy 'Local Storage\leveldb\000003.log') -PathType Leaf) 'install 1: obs-browser Local Storage copied'
+Check (-not (Test-Path -LiteralPath (Join-Path $browserCopy 'Cache'))) 'install 1: obs-browser Cache not copied'
+
 Check (Test-Path -LiteralPath $InstalledExe -PathType Leaf) "install 1: updates\installed\$Version.exe kept" $InstalledExe
 
 # R23: installed.json records the SHA-256 (lowercase hex) of the kept installer.
@@ -184,8 +274,27 @@ Assert-InstalledRecord 'install 1'
 $userEditedJson = '{"name":"UserEdited"}'
 [System.IO.File]::WriteAllText($copiedFixture, $userEditedJson)
 
-$code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$(Join-Path $LogDir 'cf-install-2.log')`"")
+# R29 b: an obs-browser file whose path is over 260 characters (more again inside a backup), which
+# must be backed up, and cache folders, which must not be.
+$browserDir = Join-Path $ConfigDir 'plugin_config\obs-browser\Default'
+$deepRel = 'IndexedDB\https_dock.example.com_0.indexeddb.leveldb'
+foreach ($i in 1..6) { $deepRel += '\' + ('deep-folder-{0}-' -f $i) + ('x' * 24) }
+$deepRel += '\000005.ldb'
+$deepFile = Join-Path $browserDir $deepRel
+$deepText = 'long path content'
+Write-Utf8 $deepFile $deepText
+Check ($deepFile.Length -gt 260) 'fixture: obs-browser file path is over 260 characters' "$($deepFile.Length) characters"
+Check (Test-LongFile $deepFile) 'fixture: long-path file exists'
+Write-Utf8 (Join-Path $browserDir 'Network\Cookies') 'cookies'
+$cacheRels = @('Cache\Cache_Data\data_1', 'Code Cache\js\index', 'GPUCache\data_0', 'Service Worker\CacheStorage\abc\index')
+foreach ($r in $cacheRels) { Write-Utf8 (Join-Path $browserDir $r) 'cache' }
+
+$log2 = Join-Path $LogDir 'cf-install-2.log'
+$code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log2`"")
 Check ($code -eq 0) 'install 2: exit code 0' "exit code $code"
+Start-Sleep -Seconds 5
+Check ((Get-AppProcesses).Count -eq 0) 'install 2: app not started without /RELAUNCH=1'
+Check (-not ((Get-Content -LiteralPath $log2 -Raw) -match 'Restarted .*certifried-studio\.exe')) 'install 2: Setup log has no restart without /RELAUNCH=1'
 
 $backups = @(Get-ChildItem -LiteralPath $BackupsDir -Directory -Force -ErrorAction SilentlyContinue)
 Check ($backups.Count -eq 1) 'install 2: exactly 1 folder under backups\' "$($backups.Count) found"
@@ -198,13 +307,66 @@ Check ([System.IO.File]::ReadAllText($backupFixture) -eq $userEditedJson) 'insta
 foreach ($n in @('backups', 'updates')) {
     Check (-not (Test-Path -LiteralPath (Join-Path $backup $n))) "install 2: backup excludes $n\"
 }
+$backupBrowser = Join-Path $backup 'plugin_config\obs-browser\Default'
+$backupDeep = Join-Path $backupBrowser $deepRel
+Check (Test-LongFile $backupDeep) 'install 2: backup holds the obs-browser file with a path over 260 characters' "$($backupDeep.Length) characters"
+Check ([System.IO.File]::ReadAllText('\\?\' + $backupDeep) -ceq $deepText) 'install 2: long-path file content backed up unchanged'
+Check (Test-Path -LiteralPath (Join-Path $backupBrowser 'Network\Cookies') -PathType Leaf) 'install 2: backup holds obs-browser cookies'
+foreach ($d in @('Cache', 'Code Cache', 'GPUCache', 'Service Worker\CacheStorage')) {
+    Check (-not (Test-LongDir (Join-Path $backupBrowser $d))) "install 2: backup excludes obs-browser $d"
+}
 Check (Test-Path -LiteralPath $copiedFixture -PathType Leaf) 'install 2: settings kept'
 Check ([System.IO.File]::ReadAllText($copiedFixture) -eq $userEditedJson) 'install 2: silent update did not re-copy OBS settings (UserEdited kept)' ([System.IO.File]::ReadAllText($copiedFixture))
 $keptExes = @(Get-ChildItem -LiteralPath $InstalledDir -File -Filter '*.exe')
 Check ($keptExes.Count -eq 1) 'install 2: one kept installer for one version' "$($keptExes.Count) found"
 Assert-InstalledRecord 'install 2'
 
-# ---------------------------------------------------------------- 3. uninstall
+# ---------------------------------------------------------------- 3. backup fails: the update stops (R29)
+
+# The relaunched app must not check GitHub for updates during the test.
+$updaterJson = Join-Path $ConfigDir 'plugin_config\certifried-bridge\updater.json'
+Write-Utf8 $updaterJson ('{"channel":"stable","lastCheck":' + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + '}')
+
+# An installed file with an old timestamp shows whether Setup installed anything.
+$sentinelTime = [datetime]::new(2001, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+(Get-Item -LiteralPath $AppExe).LastWriteTimeUtc = $sentinelTime
+
+# A file the backup cannot read (open with no sharing) makes the backup fail.
+$lockedPath = Join-Path $ConfigDir 'basic\locked-by-installer-test.txt'
+[System.IO.File]::WriteAllText($lockedPath, 'locked')
+$lock = [System.IO.File]::Open($lockedPath, 'Open', 'ReadWrite', 'None')
+try {
+    $log3 = Join-Path $LogDir 'cf-install-3.log'
+    $code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/RELAUNCH=1', "/LOG=`"$log3`"")
+}
+finally {
+    $lock.Dispose()
+}
+Check ($code -ne 0) 'install 3 (backup fails): Setup stops with a non-zero exit code' "exit code $code"
+$log3Text = Get-Content -LiteralPath $log3 -Raw
+Check ($log3Text.Contains('CertiFried: update stopped: the settings backup failed')) 'install 3: Setup log says the backup failed'
+Check ((Get-Item -LiteralPath $AppExe).LastWriteTimeUtc -eq $sentinelTime) 'install 3: nothing installed (installed files unchanged)'
+$backups = @(Get-ChildItem -LiteralPath $BackupsDir -Directory -Force)
+Check ($backups.Count -eq 1) 'install 3: the incomplete backup was removed' "$($backups.Count) folders under backups\"
+Check ($log3Text -match 'Restarted .*certifried-studio\.exe') 'install 3: Setup log says the app was started again'
+Check (Wait-AppStarted 60) 'install 3: the installed app is running again (/RELAUNCH=1)'
+Stop-App
+Remove-Item -LiteralPath $lockedPath -Force
+
+# ---------------------------------------------------------------- 4. update with /RELAUNCH=1 (R29)
+
+$log4 = Join-Path $LogDir 'cf-install-4.log'
+$code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/RELAUNCH=1', "/LOG=`"$log4`"")
+Check ($code -eq 0) 'install 4 (/RELAUNCH=1): exit code 0' "exit code $code"
+Check ((Get-Item -LiteralPath $AppExe).LastWriteTimeUtc -ne $sentinelTime) 'install 4: files installed'
+$backups = @(Get-ChildItem -LiteralPath $BackupsDir -Directory -Force)
+Check ($backups.Count -eq 2) 'install 4: a second backup' "$($backups.Count) folders under backups\"
+Check ((Get-Content -LiteralPath $log4 -Raw) -match 'Restarted .*certifried-studio\.exe') 'install 4: Setup log says the app was started again'
+Check (Wait-AppStarted 60) 'install 4: the app is running again after the update'
+Stop-App
+Assert-InstalledRecord 'install 4'
+
+# ---------------------------------------------------------------- 5. uninstall
 
 $uninstaller = @(Get-ChildItem -LiteralPath $AppDir -File -Filter 'unins*.exe' | Sort-Object Name)
 Check ($uninstaller.Count -ge 1) 'uninstall: uninstaller exists' $AppDir
@@ -218,7 +380,7 @@ Check (-not (Test-Path -LiteralPath $AppDir)) 'uninstall: app folder removed' $A
 Check (-not (Test-Path -LiteralPath $StartMenuGroup)) 'uninstall: Start menu group removed' $StartMenuGroup
 Check (Test-Path -LiteralPath (Join-Path $ConfigDir 'basic') -PathType Container) 'uninstall: settings kept (silent uninstall answers No)'
 
-# ---------------------------------------------------------------- 4. untouched folders (Review Focus 4)
+# ---------------------------------------------------------------- 6. untouched folders (Review Focus 4)
 
 Check (((Get-TreeHashes $ObsDir) -join "`n") -ceq $obsBefore) '%APPDATA%\obs-studio is byte-identical before and after'
 Check (((Get-TreeHashes $ElectronConfigDir) -join "`n") -ceq $electronConfigBefore) '%APPDATA%\CertiFried Studio untouched'

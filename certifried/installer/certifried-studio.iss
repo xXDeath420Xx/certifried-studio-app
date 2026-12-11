@@ -6,12 +6,18 @@
 ; Relative paths in this script (PackageDir, OutputDir, LicenseFile, ...) are relative to the repo root.
 ;
 ; What it does, beyond copying the app:
-;   - before installing, backs up %APPDATA%\certifried-studio-app to its backups\ folder (newest 5 kept);
-;   - optionally copies stock OBS settings (basic\, global.ini, user.ini, plugin_config\); OBS is only read;
+;   - before installing, backs up %APPDATA%\certifried-studio-app to its backups\ folder (newest 5 kept),
+;     without browser caches; if the backup fails, Setup stops and changes nothing (spec 10.7, R29);
+;   - optionally copies stock OBS settings (basic\, global.ini, user.ini, plugin_config\ without browser
+;     caches, scripts\) and points the copied scene collections at the copied scripts; OBS is only read;
+;   - with /RELAUNCH=1 in a silent run (the certifried-bridge updater), starts the app again when done,
+;     as the original (non-elevated) user (R29);
 ;   - keeps a copy of itself in updates\installed\<v>.exe (newest 3) and records its SHA-256 in
 ;     updates\installed\installed.json for the certifried-bridge updater's rollback check (R23);
 ;   - optionally registers the virtual camera with the packaged official .bat files (needs admin);
 ;   - warns, never blocks, when the Microsoft Visual C++ x64 runtime is missing or older than 14.44 (R24).
+; Folder copies use Windows' robocopy, which handles paths over 260 characters (the obs-browser profile
+; goes deeper than that inside a backup).
 ; It never writes to %APPDATA%\obs-studio, %APPDATA%\CertiFried Studio or
 ; %LOCALAPPDATA%\Programs\CertiFried Studio (Electron Studio), and neither does the uninstaller.
 
@@ -109,9 +115,9 @@ Type: dirifempty; Name: "{app}"
 [Code]
 const
   ConfigFolderName = 'certifried-studio-app';
-  { Top-level settings folders that are never backed up, plus the updater's download folder
-    (a whole installer). Lowercase, relative to the settings folder, between bars. }
-  BackupExcludes = '|backups|updates|logs|crashes|profiler_data|plugin_config\certifried-bridge\pending|';
+  { Logged when an update stops because the backup failed. The certifried-bridge updater looks for this exact
+    text in the Setup log to tell the user why (kBackupFailedLogMarker in update-store.hpp). Keep both in sync. }
+  BackupFailedLogMarker = 'CertiFried: update stopped: the settings backup failed';
   KeepBackups = 5;
   KeepInstallers = 3;
   { CLSID_OBS_VirtualVideo: VIRTUALCAM_GUID in CMakePresets.json, compiled in through
@@ -259,50 +265,52 @@ begin
     Key := ZeroPad(A) + '.' + ZeroPad(B) + '.' + ZeroPad(C) + '.' + ZeroPad(D);
 end;
 
-{ ---------------------------------------------------------------- recursive copy (read-only on the source) }
+{ ---------------------------------------------------------------- folder copies (read-only on the source) }
 
-{ Copies SrcDir into DstDir. Rel is SrcDir relative to the copy root ('' at the root); entries whose
-  lowercase relative path is listed in Excludes ('|a|b\c|') are skipped. Links and junctions are skipped.
-  Returns False if anything failed; keeps going after a failure. }
-function CopyTree(const SrcDir, DstDir, Rel, Excludes: String): Boolean;
-var
-  FindRec: TFindRec;
-  ChildRel, SrcPath, DstPath: String;
+function Quoted(const S: String): String;
 begin
-  Result := True;
-  if not ForceDirectories(DstDir) then begin
-    Log('Could not create folder ' + DstDir);
+  Result := '"' + S + '"';
+end;
+
+{ Copies SrcDir into DstDir (neither ends with a backslash) with robocopy: all subfolders, links and junctions
+  skipped (/XJ), no retries (/R:0 /W:0), paths over 260 characters handled. ExtraArgs adds exclusions such as
+  /XD. Robocopy only reads the source. Its output goes to the Setup log. True when robocopy ran and every file
+  was copied (exit code below 8). }
+function RoboCopyTree(const SrcDir, DstDir, ExtraArgs: String): Boolean;
+var
+  Params: String;
+  ResultCode: Integer;
+begin
+  Params := Quoted(SrcDir) + ' ' + Quoted(DstDir) + ' /E /XJ /R:0 /W:0 /NP /NFL /NDL /NJH' + ExtraArgs;
+  Log('robocopy ' + Params);
+  if not ExecAndLogOutput(ExpandConstant('{sys}\robocopy.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated,
+     ResultCode, nil) then begin
+    Log('robocopy did not run: ' + SysErrorMessage(ResultCode));
     Result := False;
-    Exit;
+  end
+  else begin
+    Log('robocopy exit code ' + IntToStr(ResultCode));
+    Result := (ResultCode >= 0) and (ResultCode < 8);
   end;
-  if FindFirst(AddBackslash(SrcDir) + '*', FindRec) then begin
-    try
-      repeat
-        if (FindRec.Name <> '.') and (FindRec.Name <> '..') then begin
-          if Rel = '' then
-            ChildRel := FindRec.Name
-          else
-            ChildRel := Rel + '\' + FindRec.Name;
-          SrcPath := AddBackslash(SrcDir) + FindRec.Name;
-          DstPath := AddBackslash(DstDir) + FindRec.Name;
-          if Pos('|' + LowerCase(ChildRel) + '|', Excludes) > 0 then
-            Log('Not copied (excluded): ' + SrcPath)
-          else if (FindRec.Attributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then
-            Log('Not copied (link): ' + SrcPath)
-          else if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then begin
-            if not CopyTree(SrcPath, DstPath, ChildRel, Excludes) then
-              Result := False;
-          end
-          else if not FileCopy(SrcPath, DstPath, False) then begin
-            Log('Could not copy ' + SrcPath + ' to ' + DstPath);
-            Result := False;
-          end;
-        end;
-      until not FindNext(FindRec);
-    finally
-      FindClose(FindRec);
-    end;
-  end;
+end;
+
+{ R29: folders inside the obs-browser (Chromium/CEF) profile that are never backed up or copied from OBS
+  Studio, matched by name at any depth under plugin_config\obs-browser (robocopy /XD names). They are caches
+  and downloaded browser components that Chromium rebuilds or fetches again: hundreds of MB, and the deepest
+  paths in the settings folder. Everything else in the profile is kept, including cookies, Local Storage and
+  IndexedDB, because those hold the logins of browser docks and are small. }
+function BrowserExcludeDirs: String;
+begin
+  Result := '"Cache" "Code Cache" "GPUCache" "DawnCache" "DawnGraphiteCache" "DawnWebGPUCache" ' +
+    '"GraphiteDawnCache" "GrShaderCache" "ShaderCache" "GPUPersistentCache" "blob_storage" "CacheStorage" ' +
+    '"ScriptCache" "component_crx_cache" "extensions_crx_cache" "Crashpad" "WasmTtsEngine" "WidevineCdm" ' +
+    '"OnDeviceHeadSuggestModel"';
+end;
+
+{ Copies an obs-browser profile folder without the caches and downloaded components (BrowserExcludeDirs). }
+function CopyBrowserProfile(const SrcDir, DstDir: String): Boolean;
+begin
+  Result := RoboCopyTree(SrcDir, DstDir, ' /XD ' + BrowserExcludeDirs);
 end;
 
 { ---------------------------------------------------------------- detection }
@@ -476,15 +484,24 @@ begin
   Result := SettingsDir + '\backups';
 end;
 
-{ Deletes one backup folder: only a direct child of backups\ with a backup name. }
+{ Deletes one backup folder: only a direct child of backups\ with a backup name. DelTree first; what it
+  leaves (paths over 260 characters) is removed with cmd's rd and the \\?\ prefix. }
 procedure DeleteBackupFolder(const Name: String);
+var
+  Dir: String;
+  ResultCode: Integer;
 begin
   if not IsBackupName(Name) then begin
     Log('Not deleting ' + Name + ': not a backup folder name');
     Exit;
   end;
-  if not DelTree(BackupsDir + '\' + Name, True, True, True) then
-    Log('Could not fully remove ' + BackupsDir + '\' + Name);
+  Dir := BackupsDir + '\' + Name;
+  if DelTree(Dir, True, True, True) or not DirExists(Dir) then
+    Exit;
+  Log('DelTree left part of ' + Dir + '; removing the rest with rd');
+  Exec(ExpandConstant('{cmd}'), '/C rd /S /Q "\\?\' + Dir + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  if DirExists(Dir) then
+    Log('Could not fully remove ' + Dir);
 end;
 
 { Keeps the newest Keep backups. Names start with the yyyy-mm-dd_hhnnss stamp and a same-second
@@ -520,11 +537,13 @@ begin
 end;
 
 { Copies the settings folder to backups\<yyyy-mm-dd_hhnnss>-before-<v>\ (-2, -3, ... appended on a
-  same-second repeat). Prunes to the newest KeepBackups only when the copy succeeded; an incomplete
-  copy is deleted instead of being counted. Returns False if the copy failed. }
+  same-second repeat), without: backups\, updates\ (kept installers, the updater's Setup log), logs\,
+  crashes\, profiler_data\, the updater's pending download, and the obs-browser caches (BrowserExcludeDirs).
+  Prunes to the newest KeepBackups only when the copy succeeded; an incomplete copy is deleted instead of
+  being counted. Returns False if the copy failed. }
 function BackupSettings: Boolean;
 var
-  Base, Name: String;
+  Base, Name, Dst, Browser, Excludes: String;
   N: Integer;
 begin
   Result := True;
@@ -539,8 +558,16 @@ begin
     Name := Base + '-' + IntToStr(N);
     N := N + 1;
   end;
-  Log('Backing up ' + SettingsDir + ' to ' + BackupsDir + '\' + Name);
-  Result := CopyTree(SettingsDir, BackupsDir + '\' + Name, '', BackupExcludes);
+  Dst := BackupsDir + '\' + Name;
+  Browser := SettingsDir + '\plugin_config\obs-browser';
+  Excludes := ' /XD ' + Quoted(SettingsDir + '\backups') + ' ' + Quoted(SettingsDir + '\updates') + ' ' +
+    Quoted(SettingsDir + '\logs') + ' ' + Quoted(SettingsDir + '\crashes') + ' ' +
+    Quoted(SettingsDir + '\profiler_data') + ' ' + Quoted(SettingsDir + '\plugin_config\certifried-bridge\pending') +
+    ' ' + Quoted(Browser);
+  Log('Backing up ' + SettingsDir + ' to ' + Dst);
+  Result := ForceDirectories(BackupsDir) and RoboCopyTree(SettingsDir, Dst, Excludes);
+  if Result and DirExists(Browser) then
+    Result := CopyBrowserProfile(Browser, Dst + '\plugin_config\obs-browser');
   if Result then
     PruneBackups(KeepBackups)
   else begin
@@ -549,11 +576,65 @@ begin
   end;
 end;
 
+function ForwardSlashes(const S: String): String;
+begin
+  Result := S;
+  StringChangeEx(Result, '\', '/', True);
+end;
+
+{ R29(d): a copied scene collection still loads its scripts from stock OBS's %APPDATA%\obs-studio\scripts\.
+  Once scripts\ is copied, this points those paths at the copy. It is a plain prefix swap, done only where it
+  is unambiguous: the exact text "<%APPDATA% with forward slashes>/obs-studio/scripts/ right after a JSON
+  string's opening quote (OBS saves script paths with forward slashes), in the top-level *.json collections
+  this run copied. Anything else (scripts elsewhere, other spellings, *.json.bak) is left unchanged.
+  Files are read and written as UTF-8 (OBS writes UTF-8 JSON); a file is rewritten only if a path changed. }
+procedure PointScriptsAtCopy(const ScenesDir: String);
+var
+  FindRec: TFindRec;
+  Lines: TArrayOfString;
+  OldPrefix, NewPrefix, Path, Line: String;
+  I, N, Changed: Integer;
+begin
+  OldPrefix := '"' + ForwardSlashes(UserAppData) + '/obs-studio/scripts/';
+  NewPrefix := '"' + ForwardSlashes(UserAppData) + '/' + ConfigFolderName + '/scripts/';
+  if not FindFirst(ScenesDir + '\*.json', FindRec) then
+    Exit;
+  try
+    repeat
+      Path := ScenesDir + '\' + FindRec.Name;
+      if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) and
+         (CompareText(ExtractFileExt(FindRec.Name), '.json') = 0) then begin
+        if not LoadStringsFromFile(Path, Lines) then
+          Log('Script paths not checked (could not read): ' + Path)
+        else begin
+          Changed := 0;
+          for I := 0 to GetArrayLength(Lines) - 1 do begin
+            Line := Lines[I];
+            N := StringChangeEx(Line, OldPrefix, NewPrefix, True);
+            if N > 0 then begin
+              Lines[I] := Line;
+              Changed := Changed + N;
+            end;
+          end;
+          if Changed = 0 then
+            Log('No script paths into OBS Studio''s scripts folder in ' + Path)
+          else if SaveStringsToUTF8FileWithoutBOM(Path, Lines, False) then
+            Log('Pointed ' + IntToStr(Changed) + ' script path(s) at the copied scripts folder in ' + Path)
+          else
+            Log('Could not save ' + Path + '; its script paths still point into OBS Studio''s folder');
+        end;
+      end;
+    until not FindNext(FindRec);
+  finally
+    FindClose(FindRec);
+  end;
+end;
+
 { Copies (never moves) stock OBS settings into the settings folder. Only reads %APPDATA%\obs-studio. }
 procedure CopyObsSettings;
 var
   Src, Dst: String;
-  Ok: Boolean;
+  Ok, BasicOk, ScriptsOk: Boolean;
 begin
   Src := ObsSettingsDir;
   Dst := SettingsDir;
@@ -563,14 +644,26 @@ begin
   end;
   Log('Copying OBS Studio settings from ' + Src + ' to ' + Dst);
   Ok := ForceDirectories(Dst);
-  if DirExists(Src + '\basic') then
-    Ok := CopyTree(Src + '\basic', Dst + '\basic', '', '||') and Ok;
+  BasicOk := False;
+  if DirExists(Src + '\basic') then begin
+    BasicOk := RoboCopyTree(Src + '\basic', Dst + '\basic', '');
+    Ok := BasicOk and Ok;
+  end;
   if FileExists(Src + '\global.ini') then
     Ok := FileCopy(Src + '\global.ini', Dst + '\global.ini', False) and Ok;
   if FileExists(Src + '\user.ini') then
     Ok := FileCopy(Src + '\user.ini', Dst + '\user.ini', False) and Ok;
   if DirExists(Src + '\plugin_config') then
-    Ok := CopyTree(Src + '\plugin_config', Dst + '\plugin_config', '', '||') and Ok;
+    Ok := RoboCopyTree(Src + '\plugin_config', Dst + '\plugin_config',
+      ' /XD ' + Quoted(Src + '\plugin_config\obs-browser')) and Ok;
+  if DirExists(Src + '\plugin_config\obs-browser') then
+    Ok := CopyBrowserProfile(Src + '\plugin_config\obs-browser', Dst + '\plugin_config\obs-browser') and Ok;
+  if DirExists(Src + '\scripts') then begin
+    ScriptsOk := RoboCopyTree(Src + '\scripts', Dst + '\scripts', '');
+    Ok := ScriptsOk and Ok;
+    if ScriptsOk and BasicOk then
+      PointScriptsAtCopy(Dst + '\basic\scenes');
+  end;
   if not Ok then begin
     Log('Some OBS Studio settings could not be copied');
     SuppressibleMsgBox('Some OBS Studio settings could not be copied. The details are in the Setup log.',
@@ -753,27 +846,56 @@ begin
     Bat + ' as administrator.', mbInformation, MB_OK, IDOK);
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
+{ R29: the certifried-bridge updater runs Setup with /VERYSILENT /RELAUNCH=1 after the app has closed, and
+  expects the app back when Setup is done. Interactive runs keep the "Launch" checkbox of [Run] instead. }
+function RelaunchRequested: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
+end;
+
+{ Starts the installed app without waiting. ExecAsOriginalUser: never elevated, even if Setup was. }
+procedure RelaunchApp;
 var
-  BackupOk: Boolean;
+  Exe: String;
+  ResultCode: Integer;
+begin
+  Exe := ExpandConstant('{app}\bin\64bit\certifried-studio.exe');
+  if not FileExists(Exe) then begin
+    Log('Not restarting the app: ' + Exe + ' not found');
+    Exit;
+  end;
+  if ExecAsOriginalUser(Exe, '', ExtractFileDir(Exe), SW_SHOWNORMAL, ewNoWait, ResultCode) then
+    Log('Restarted ' + Exe)
+  else
+    Log('Could not restart ' + Exe + ': ' + SysErrorMessage(ResultCode));
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then begin
-    BackupOk := BackupSettings;
-    if WizardIsTaskSelected('copyobs') then begin
-      if BackupOk then
-        CopyObsSettings
-      else begin
-        Log('OBS Studio settings not copied, because the backup of the current settings failed');
-        SuppressibleMsgBox('Your OBS Studio settings were not copied, because the backup of your current ' +
-          'CertiFried Studio settings did not complete. The details are in the Setup log.',
-          mbInformation, MB_OK, IDOK);
-      end;
+    { Spec 10.7: never install without a backup. Abort here (before any file is installed) ends Setup with
+      exit code 3 and leaves the installed version as it was. }
+    if not BackupSettings then begin
+      Log(BackupFailedLogMarker);
+      SuppressibleMsgBox('Setup could not back up your CertiFried Studio settings (' + SettingsDir + '), ' +
+        'so it stopped without changing anything.' + #13#10#13#10 +
+        'Close CertiFried Studio and any program that may be using that folder, then run Setup again. ' +
+        'The details are in the Setup log.', mbError, MB_OK, IDOK);
+      if RelaunchRequested then
+        RelaunchApp;
+      Abort;
     end;
+    if WizardIsTaskSelected('copyobs') then
+      CopyObsSettings;
   end
   else if CurStep = ssPostInstall then begin
     KeepInstallerCopy;
     if WizardIsTaskSelected('virtualcam') then
       RegisterVirtualCam;
+  end
+  else if CurStep = ssDone then begin
+    if RelaunchRequested then
+      RelaunchApp;
   end;
 end;
 
