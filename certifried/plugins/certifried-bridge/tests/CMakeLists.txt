@@ -6,7 +6,7 @@ cmake_minimum_required(VERSION 3.28...3.30)
 add_custom_target(certifried-bridge-tests)
 set_target_properties(certifried-bridge-tests PROPERTIES FOLDER certifried/tests)
 
-set(_cf_tests version releases update-store frame backoff host-link engine-config)
+set(_cf_tests version releases update-store frame backoff host-link engine-config shell-rules)
 foreach(test_name IN LISTS _cf_tests)
   set(test_target "certifried-test-${test_name}")
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test-${test_name}.cpp")

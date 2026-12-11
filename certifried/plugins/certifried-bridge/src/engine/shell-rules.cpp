@@ -1,0 +1,192 @@
+#include "engine/shell-rules.hpp"
+
+#include <algorithm>
+#include <cwctype>
+#include <map>
+
+namespace cf {
+
+namespace {
+
+constexpr const char *kOpenRefused =
+	"Studio opens only web links (http, https) and files or folders named by their full drive path";
+
+bool hasControl(std::wstring_view s)
+{
+	return std::any_of(s.begin(), s.end(), [](wchar_t c) { return c < 0x20 || c == 0x7f; });
+}
+
+std::wstring lowered(std::wstring_view s)
+{
+	std::wstring out(s);
+	std::transform(out.begin(), out.end(), out.begin(), [](wchar_t c) { return std::towlower(c); });
+	return out;
+}
+
+bool startsWithNoCase(std::wstring_view s, std::wstring_view prefix)
+{
+	return s.size() >= prefix.size() && lowered(s.substr(0, prefix.size())) == prefix;
+}
+
+// Lower case, '/' as '\', no "\\?\" prefix.
+std::wstring normalPath(std::wstring_view p)
+{
+	std::wstring s = lowered(p);
+	std::replace(s.begin(), s.end(), L'/', L'\\');
+	if (s.rfind(L"\\\\?\\", 0) == 0) {
+		s.erase(0, 4);
+	}
+	return s;
+}
+
+} // namespace
+
+bool isFullDrivePath(std::wstring_view path)
+{
+	return path.size() >= 3 && ((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) &&
+	       path[1] == L':' && (path[2] == L'\\' || path[2] == L'/');
+}
+
+std::string checkOpenTarget(std::wstring_view target)
+{
+	if (target.empty() || hasControl(target)) {
+		return kOpenRefused;
+	}
+	if (startsWithNoCase(target, L"https://") || startsWithNoCase(target, L"http://")) {
+		return std::string();
+	}
+	return isFullDrivePath(target) ? std::string() : kOpenRefused;
+}
+
+std::string checkLaunch(std::wstring_view file, const std::vector<std::wstring> &args, std::wstring_view cwd)
+{
+	if (file.empty() || hasControl(file) || file.find(L'"') != std::wstring_view::npos || !isFullDrivePath(file)) {
+		return "Studio starts only a program named by its full drive path";
+	}
+	if (file.size() < 4 || lowered(file.substr(file.size() - 4)) != L".exe") {
+		return "Studio starts only programs (.exe)";
+	}
+	if (!cwd.empty() && (hasControl(cwd) || !isFullDrivePath(cwd))) {
+		return "The program's folder must be a full drive path";
+	}
+	for (const auto &a : args) {
+		if (a.find(L'\0') != std::wstring::npos) {
+			return "A program argument holds a NUL character";
+		}
+	}
+	return std::string();
+}
+
+std::wstring quoteArg(std::wstring_view arg)
+{
+	if (arg.empty()) {
+		return L"\"\"";
+	}
+	if (arg.find_first_of(L" \t\n\v\"") == std::wstring_view::npos) {
+		return std::wstring(arg);
+	}
+	std::wstring out = L"\"";
+	std::size_t backslashes = 0;
+	for (wchar_t c : arg) {
+		if (c == L'\\') {
+			++backslashes;
+			continue;
+		}
+		if (c == L'"') {
+			out.append(backslashes * 2 + 1, L'\\');
+		} else {
+			out.append(backslashes, L'\\');
+		}
+		backslashes = 0;
+		out.push_back(c);
+	}
+	out.append(backslashes * 2, L'\\'); // before the closing quote
+	out.push_back(L'"');
+	return out;
+}
+
+std::wstring commandLine(std::wstring_view file, const std::vector<std::wstring> &args)
+{
+	std::wstring out = quoteArg(file);
+	for (const auto &a : args) {
+		out.push_back(L' ');
+		out += quoteArg(a);
+	}
+	return out;
+}
+
+std::string shellOpenError(long long seCode, unsigned long lastError)
+{
+	static const std::map<long long, const char *> kTexts{
+		{0, "Windows is out of memory"},
+		{2, "The file or folder was not found"},
+		{3, "The file or folder was not found"},
+		{5, "Access was denied"},
+		{8, "Windows is out of memory"},
+		{11, "The program could not be loaded"},
+		{26, "The file is in use"},
+		{27, "No program is set to open this kind of file"},
+		{28, "The program did not answer in time"},
+		{29, "The program did not answer"},
+		{30, "The program is busy"},
+		{31, "No program is set to open this kind of file"},
+		{32, "The program could not be loaded"},
+	};
+	static const std::map<unsigned long, long long> kWinToSe{
+		{2, 2}, {3, 3}, {5, 5}, {8, 8}, {14, 8}, {32, 26}, {193, 11}, {1155, 31}, {1156, 29}, {1157, 32}};
+	if (seCode > 0 && seCode <= 32) {
+		const auto it = kTexts.find(seCode);
+		if (it != kTexts.end()) {
+			return it->second;
+		}
+	}
+	const auto se = kWinToSe.find(lastError);
+	if (se != kWinToSe.end()) {
+		return kTexts.at(se->second);
+	}
+	const long long shown = lastError ? static_cast<long long>(lastError) : seCode;
+	return shown ? "Windows could not open it (error " + std::to_string(shown) + ")"
+		     : std::string("Windows could not open it (error unknown)");
+}
+
+std::vector<std::uint32_t> engineHelpersToEnd(const std::vector<ProcessEntry> &processes, std::uint32_t enginePid,
+					      std::uint64_t engineCreated, const std::vector<std::wstring> &roots)
+{
+	std::vector<std::uint32_t> out;
+	if (enginePid == 0) {
+		return out;
+	}
+	std::vector<std::wstring> prefixes;
+	for (const auto &r : roots) {
+		std::wstring p = normalPath(r);
+		if (p.empty()) {
+			continue;
+		}
+		if (p.back() != L'\\') {
+			p.push_back(L'\\');
+		}
+		if (isFullDrivePath(p)) {
+			prefixes.push_back(p);
+		}
+	}
+	for (const auto &proc : processes) {
+		if (proc.pid == 0 || proc.pid == enginePid || proc.parentPid != enginePid ||
+		    proc.created <= engineCreated) {
+			continue;
+		}
+		const std::wstring image = normalPath(proc.image);
+		if (image.empty() || image.find(L"\\..\\") != std::wstring::npos ||
+		    image.find(L"\\.\\") != std::wstring::npos) {
+			continue;
+		}
+		const bool inside = std::any_of(prefixes.begin(), prefixes.end(), [&image](const std::wstring &p) {
+			return image.size() > p.size() && image.compare(0, p.size(), p) == 0;
+		});
+		if (inside) {
+			out.push_back(proc.pid);
+		}
+	}
+	return out;
+}
+
+} // namespace cf

@@ -5,10 +5,13 @@
 
 #include <nlohmann/json.hpp>
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 using nlohmann::json;
@@ -232,6 +235,139 @@ int main()
 		hm.add("x", [](const json &, Reply r) { r.ok(); });
 		CHECK(hm.has("x"));
 		CHECK(hm.dispatch("x", nullptr, Reply()));
+	}
+
+	// Engine events with fields of the wrong type never throw; missing or wrong fields fall back.
+	{
+		const std::vector<json> bad{nullptr,
+					    json(5),
+					    json("text"),
+					    json::array({1, 2}),
+					    json::object(),
+					    json{{"level", nullptr}, {"message", 7}},
+					    json{{"level", 3}, {"message", nullptr}},
+					    json{{"level", json::array()}, {"message", json::object()}},
+					    json{{"title", 1}, {"content", false}},
+					    json{{"title", nullptr}, {"content", json::array({"x"})}},
+					    json{{"httpPort", "51234"}},
+					    json{{"httpPort", -1}},
+					    json{{"httpPort", 70000}},
+					    json{{"httpPort", 1e12}},
+					    json{{"httpPort", 5.5}}};
+		bool threw = false;
+		for (const auto &d : bad) {
+			try {
+				const auto log = cf::parseEngineLog(d);
+				const auto dlg = cf::parseDialogError(d);
+				const int port = cf::parseReadyPort(d);
+				CHECK(log.level == "info");
+				CHECK(log.message.empty());
+				CHECK(dlg.title == "CertiFried Studio");
+				CHECK(dlg.content.empty());
+				CHECK(port == 0);
+				CHECK(cf::jsonString(d, "level", "fb") == "fb");
+			} catch (...) {
+				threw = true;
+			}
+		}
+		CHECK(!threw);
+		const auto log = cf::parseEngineLog(json{{"level", "warn"}, {"message", "hi"}});
+		CHECK(log.level == "warn" && log.message == "hi");
+		const auto dlg = cf::parseDialogError(json{{"title", "T"}, {"content", "C"}});
+		CHECK(dlg.title == "T" && dlg.content == "C");
+		CHECK(cf::parseReadyPort(json{{"httpPort", 51234}}) == 51234);
+		CHECK(cf::parseReadyPort(json{{"httpPort", 65535}}) == 65535);
+
+		// Through a link: malformed engine.log / dialog.error / engine.ready reach the handler, which parses safely.
+		bool handlerThrew = false;
+		HostLink::Handlers hh;
+		hh.event = [&handlerThrew](const std::string &name, const json &data) {
+			try {
+				if (name == "engine.log") {
+					cf::parseEngineLog(data);
+				} else if (name == "dialog.error") {
+					cf::parseDialogError(data);
+				} else {
+					cf::parseReadyPort(data);
+				}
+			} catch (...) {
+				handlerThrew = true;
+			}
+		};
+		auto l = HostLink::create([](std::string) { return true; }, hh);
+		for (const char *name : {"engine.log", "dialog.error", "engine.ready"}) {
+			for (const auto &d : bad) {
+				const std::string f = jsonFrame({{"event", name}, {"data", d}});
+				l->push(f.data(), f.size());
+			}
+		}
+		CHECK(!handlerThrew);
+	}
+
+	// A late reply racing the link's teardown (fix round 1, issue 3). The write function owns what it writes to (here a
+	// shared_ptr to the sink, as the supervisor's lambda owns its shared_ptr<PipeWriter>): the sink stays alive while any
+	// write runs, even after the owner closed the link and dropped its own references. Replies answered on several
+	// threads while the link is closed and released must never write to a destroyed sink.
+	{
+		struct Sink {
+			std::atomic<bool> destroyed{false};
+			std::atomic<int> writes{0};
+			std::atomic<bool> *destroyedFlag = nullptr;
+			~Sink()
+			{
+				destroyed = true;
+				if (destroyedFlag) {
+					*destroyedFlag = true;
+				}
+			}
+		};
+		std::atomic<bool> sinkGone{false};
+		std::atomic<bool> wroteToDeadSink{false};
+		for (int round = 0; round < 50; ++round) {
+			auto sink = std::make_shared<Sink>();
+			sink->destroyedFlag = &sinkGone;
+			std::vector<Reply> replies;
+			HostLink::Handlers hs;
+			hs.request = [&replies](const std::string &, const json &, Reply r) {
+				replies.push_back(r);
+			};
+			auto link = HostLink::create(
+				[sink, &wroteToDeadSink](std::string) {
+					if (sink->destroyed) {
+						wroteToDeadSink = true;
+					}
+					std::this_thread::yield();
+					++sink->writes;
+					return true;
+				},
+				hs);
+			for (int i = 0; i < 40; ++i) {
+				const std::string f = jsonFrame({{"id", i}, {"method", "m"}});
+				link->push(f.data(), f.size());
+			}
+			std::atomic<bool> go{false};
+			std::vector<std::thread> threads;
+			for (int t = 0; t < 4; ++t) {
+				threads.emplace_back([&replies, &go, t] {
+					while (!go) {
+						std::this_thread::yield();
+					}
+					for (std::size_t i = t; i < replies.size(); i += 4) {
+						replies[i].ok(static_cast<int>(i));
+					}
+				});
+			}
+			go = true;
+			link->close();
+			link.reset();
+			sink.reset();
+			for (auto &th : threads) {
+				th.join();
+			}
+			replies.clear();
+		}
+		CHECK(!wroteToDeadSink);
+		CHECK(sinkGone); // every sink was released in the end
 	}
 
 	return CHECK_RESULT();

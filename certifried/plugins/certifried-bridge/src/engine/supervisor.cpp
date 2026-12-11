@@ -2,6 +2,7 @@
 
 #include "engine/engine-config.hpp"
 #include "engine/frame.hpp"
+#include "engine/shell-rules.hpp"
 
 #include <obs-module.h>
 
@@ -16,6 +17,7 @@
 #include <bcrypt.h>
 #include <knownfolders.h>
 #include <shlobj.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
 #include <condition_variable>
@@ -53,6 +55,25 @@ fs::path nodeExe(const fs::path &engineDir)
 fs::path engineMain(const fs::path &engineDir)
 {
 	return engineDir / L"app" / L"src" / L"engine" / L"engine-main.js";
+}
+
+// fs::path to UTF-8 without throwing (a path with a lone UTF-16 surrogate cannot be converted): "" then.
+std::string safeU8(const fs::path &p)
+{
+	try {
+		return p.u8string();
+	} catch (...) {
+		return std::string();
+	}
+}
+
+std::uint64_t creationTime(HANDLE process)
+{
+	FILETIME created{}, exited{}, kernel{}, user{};
+	if (!GetProcessTimes(process, &created, &exited, &kernel, &user)) {
+		return 0;
+	}
+	return (static_cast<std::uint64_t>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
 }
 
 void closeHandle(HANDLE &h)
@@ -183,6 +204,19 @@ public:
 private:
 	void run()
 	{
+		try {
+			loop();
+		} catch (...) {
+			std::lock_guard<std::mutex> lock(mutex_);
+			broken_ = true;
+			queue_.clear();
+			queuedBytes_ = 0;
+		}
+		done_ = true;
+	}
+
+	void loop()
+	{
 		for (;;) {
 			std::string next;
 			{
@@ -217,7 +251,6 @@ private:
 				break;
 			}
 		}
-		done_ = true;
 	}
 
 	HANDLE pipe_;
@@ -253,19 +286,23 @@ public:
 	explicit EngineLog(fs::path dir) : dir_(std::move(dir)) {}
 	~EngineLog() { closeHandle(file_); }
 
+	// Never throws: a log line must never take down the thread that reads the engine.
 	void write(std::string_view line, const std::vector<std::string> &secrets)
 	{
-		std::lock_guard<std::mutex> lock(mutex_);
-		SYSTEMTIME t;
-		GetLocalTime(&t);
-		if (!open(t)) {
-			return;
+		try {
+			std::lock_guard<std::mutex> lock(mutex_);
+			SYSTEMTIME t;
+			GetLocalTime(&t);
+			if (!open(t)) {
+				return;
+			}
+			if (mentionsSecret(line, secrets)) {
+				append(t, "[a line was withheld: it contained the session token or password]");
+				return;
+			}
+			append(t, line);
+		} catch (...) {
 		}
-		if (mentionsSecret(line, secrets)) {
-			append(t, "[a line was withheld: it contained the session token or password]");
-			return;
-		}
-		append(t, line);
 	}
 
 private:
@@ -321,8 +358,8 @@ private:
 		std::vector<fs::path> files;
 		std::error_code ec;
 		for (fs::directory_iterator it(dir_, ec), end; !ec && it != end; it.increment(ec)) {
-			const std::string n = it->path().filename().u8string();
-			if (n.rfind("studio-engine-", 0) == 0 && n.size() > 4 && n.substr(n.size() - 4) == ".log") {
+			const std::wstring n = it->path().filename().wstring();
+			if (n.rfind(L"studio-engine-", 0) == 0 && n.size() > 4 && n.substr(n.size() - 4) == L".log") {
 				files.push_back(it->path());
 			}
 		}
@@ -348,9 +385,13 @@ struct EngineInstance {
 	HANDLE job = nullptr;
 	HANDLE process = nullptr;
 	DWORD pid = 0;
+	std::uint64_t created = 0; // the engine's creation time (FILETIME units), for picking its helpers
 	HANDLE stdoutRead = nullptr;
 	HANDLE stderrRead = nullptr;
-	std::unique_ptr<PipeWriter> writer;
+	// Shared with the link's write function: a reply answered late on another thread (a dialog, the shell worker)
+	// keeps the writer alive for as long as it writes, even while this instance is torn down. After shutdown()
+	// enqueue() only returns false.
+	std::shared_ptr<PipeWriter> writer;
 	std::shared_ptr<HostLink> link;
 	std::thread stdoutThread;
 	std::thread stderrThread;
@@ -360,7 +401,106 @@ struct EngineInstance {
 	std::atomic<bool> protocolError{false};
 	std::string token;
 	std::vector<std::string> secrets; // never logged
+
+	~EngineInstance() { release(kDrainMs); }
+
+	// Ends the engine (through its job) and stops every thread and handle of this instance. Safe to call twice.
+	// drainMs: how long the readers may take the engine's last output first.
+	void release(DWORD drainMs)
+	{
+		if (link) {
+			link->close();
+		}
+		if (job) {
+			TerminateJobObject(job, 1);
+		}
+		if (process) {
+			WaitForSingleObject(process, 5000);
+		}
+		if (writer) {
+			writer->shutdown(0);
+		}
+		// Let the readers take what the engine wrote before it ended (its last stderr lines), then stop them: a
+		// program the engine started may still hold the pipes open, so they may never see the end by themselves.
+		if (stdoutThread.joinable()) {
+			waitDone(stdoutDone, drainMs);
+		}
+		if (stderrThread.joinable()) {
+			waitDone(stderrDone, drainMs);
+		}
+		stopReading = true;
+		cancelAndJoin(stdoutThread, stdoutDone, 0);
+		cancelAndJoin(stderrThread, stderrDone, 0);
+		closeHandle(stdoutRead);
+		closeHandle(stderrRead);
+		closeHandle(job); // only now: a reader's protocol-error path uses it
+		closeHandle(process);
+		if (!token.empty()) {
+			SecureZeroMemory(token.data(), token.size());
+			token.clear();
+		}
+	}
 };
+
+namespace {
+
+// R20 phase (a), until Task 2.10 moves Studio's own launches to the bridge: the job lets the engine's children break
+// away, so after the engine exits, its own helpers (whisper-server, the BLE and input helpers) are ended here. Only
+// processes whose parent is the engine, created after it, with an image inside studio-engine's folder or Studio's
+// userData (engineHelpersToEnd); a program the user opened through Studio is never touched.
+void endEngineHelpers(const EngineInstance &inst, const std::vector<std::wstring> &roots)
+{
+	if (!inst.pid || !inst.created) {
+		return;
+	}
+	HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+	if (snap == INVALID_HANDLE_VALUE) {
+		return;
+	}
+	std::vector<ProcessEntry> children;
+	PROCESSENTRY32W pe{};
+	pe.dwSize = sizeof(pe);
+	for (BOOL more = Process32FirstW(snap, &pe); more; more = Process32NextW(snap, &pe)) {
+		if (pe.th32ParentProcessID != inst.pid || pe.th32ProcessID == inst.pid) {
+			continue;
+		}
+		HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+		if (!h) {
+			continue;
+		}
+		ProcessEntry e;
+		e.pid = pe.th32ProcessID;
+		e.parentPid = pe.th32ParentProcessID;
+		e.created = creationTime(h);
+		wchar_t image[MAX_PATH * 4];
+		DWORD len = static_cast<DWORD>(std::size(image));
+		if (QueryFullProcessImageNameW(h, 0, image, &len)) {
+			e.image.assign(image, len);
+		}
+		CloseHandle(h);
+		children.push_back(std::move(e));
+	}
+	CloseHandle(snap);
+
+	for (const std::uint32_t pid : engineHelpersToEnd(children, inst.pid, inst.created, roots)) {
+		const auto it = std::find_if(children.begin(), children.end(),
+					     [pid](const ProcessEntry &e) { return e.pid == pid; });
+		HANDLE h = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
+		if (!h) {
+			continue;
+		}
+		// The same process as in the snapshot (a pid can be reused in between).
+		if (it != children.end() && creationTime(h) == it->created) {
+			TerminateProcess(h, 1);
+			WaitForSingleObject(h, 2000);
+			blog(LOG_INFO, "[certifried-bridge] ended a studio-engine helper (pid %u, %s)", pid,
+			     safeU8(fs::path(it->image).filename()).c_str());
+		}
+		CloseHandle(h);
+	}
+}
+
+} // namespace
 
 bool Supervisor::filesPresent(const EngineConfig &config)
 {
@@ -448,7 +588,10 @@ void Supervisor::setStatus(EngineState state, int httpPort, std::string text, st
 		s = status_;
 	}
 	if (callbacks_.status) {
-		callbacks_.status(s);
+		try {
+			callbacks_.status(s);
+		} catch (...) {
+		}
 	}
 }
 
@@ -478,52 +621,77 @@ bool Supervisor::importLikely() const
 
 void Supervisor::run()
 {
+	// Clears current_ when the instance goes, also when an exception unwinds past it (declared after the instance, so
+	// it runs first): sendEvent() and token() never see a destroyed instance.
+	struct CurrentGuard {
+		Supervisor &s;
+		~CurrentGuard()
+		{
+			std::lock_guard<std::mutex> lock(s.mutex_);
+			s.current_ = nullptr;
+		}
+	};
+
 	bool first = true;
 	while (!stopRequested_) {
-		if (first) {
-			setStatus(EngineState::Starting, 0, importLikely() ? kImportingText : kStartingText, 0);
-		}
-		std::unique_ptr<EngineInstance> instance = launch(first);
-		first = false;
-		if (instance) {
-			backoff_.started();
-			bool quitNow = false;
-			{
-				std::lock_guard<std::mutex> lock(mutex_);
-				current_ = instance.get();
-				status_.pid = instance->pid;
-				quitNow = stopRequested_; // stop() came while it was starting: it missed host.quit
+		// Nothing may escape this thread (std::terminate would end OBS). An unexpected error counts as a failure.
+		try {
+			if (first) {
+				setStatus(EngineState::Starting, 0, importLikely() ? kImportingText : kStartingText, 0);
 			}
-			if (quitNow) {
-				instance->link->sendEvent("host.quit");
-			}
+			std::unique_ptr<EngineInstance> instance = launch(first);
+			first = false;
+			if (instance) {
+				CurrentGuard guard{*this};
+				backoff_.started();
+				bool quitNow = false;
+				{
+					std::lock_guard<std::mutex> lock(mutex_);
+					current_ = instance.get();
+					status_.pid = instance->pid;
+					quitNow =
+						stopRequested_; // stop() came while it was starting: it missed host.quit
+				}
+				if (quitNow) {
+					instance->link->sendEvent("host.quit");
+				}
 
-			HANDLE waits[2] = {instance->process, static_cast<HANDLE>(stopEvent_)};
-			const DWORD w = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
-			if (w == WAIT_OBJECT_0 + 1) {
-				WaitForSingleObject(instance->process, static_cast<DWORD>(grace_.count()));
+				HANDLE waits[2] = {instance->process, static_cast<HANDLE>(stopEvent_)};
+				const DWORD w = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+				if (w == WAIT_OBJECT_0 + 1) {
+					WaitForSingleObject(instance->process, static_cast<DWORD>(grace_.count()));
+				}
+				const bool requested = stopRequested_;
+				{
+					std::lock_guard<std::mutex> lock(mutex_);
+					current_ = nullptr;
+				}
+				finish(*instance, requested);
+				instance.reset();
+				if (requested) {
+					break;
+				}
 			}
-			const bool requested = stopRequested_;
-			{
-				std::lock_guard<std::mutex> lock(mutex_);
-				current_ = nullptr;
-			}
-			finish(*instance, requested);
-			instance.reset();
-			if (requested) {
-				break;
-			}
+		} catch (...) {
+			first = false;
+			blog(LOG_WARNING, "[certifried-bridge] studio-engine supervision hit an error; restarting it");
+		}
+		if (stopRequested_) {
+			break;
 		}
 
-		if (failures_.record() && callbacks_.notice) {
-			SYSTEMTIME t;
-			GetLocalTime(&t);
-			callbacks_.notice(
-				"Studio stopped unexpectedly 3 times in the last 10 minutes. It keeps restarting "
-				"by itself, and your stream and recording are not affected.\n\nThe details are "
-				"in logs\\" +
-				engineLogFileName(t.wYear, t.wMonth, t.wDay) +
-				" in the CertiFried Studio settings folder (File > Show Settings Folder).");
+		try {
+			if (failures_.record() && callbacks_.notice) {
+				SYSTEMTIME t;
+				GetLocalTime(&t);
+				callbacks_.notice(
+					"Studio stopped unexpectedly 3 times in the last 10 minutes. It keeps restarting "
+					"by itself, and your stream and recording are not affected.\n\nThe details are "
+					"in logs\\" +
+					engineLogFileName(t.wYear, t.wMonth, t.wDay) +
+					" in the CertiFried Studio settings folder (File > Show Settings Folder).");
+			}
+		} catch (...) {
 		}
 		const auto delay = backoff_.next();
 		setStatus(EngineState::Restarting, 0, kRestartingText, 0);
@@ -554,10 +722,15 @@ std::unique_ptr<EngineInstance> Supervisor::launch(bool first)
 	}
 
 	Handshake hs;
-	hs.userData = config_.userData.u8string();
-	hs.resourcesPath = config_.engineDir.u8string();
+	hs.userData = safeU8(config_.userData);
+	hs.resourcesPath = safeU8(config_.engineDir);
 	hs.appVersion = config_.appVersion;
-	hs.hostExe = config_.hostExe.u8string();
+	hs.hostExe = safeU8(config_.hostExe);
+	if (hs.userData.empty() || hs.resourcesPath.empty()) {
+		blog(LOG_WARNING,
+		     "[certifried-bridge] studio-engine: its folders cannot be named in UTF-8; not started");
+		return nullptr;
+	}
 	hs.obs = obsFromWebsocketConfig(readSmallFile(config_.wsConfig));
 	hs.token = inst->token;
 	inst->secrets.push_back(inst->token);
@@ -592,7 +765,10 @@ std::unique_ptr<EngineInstance> Supervisor::launch(bool first)
 	JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
 	// KILL_ON_JOB_CLOSE: the engine never outlives the app. SILENT_BREAKAWAY_OK: programs the engine starts for the
 	// user (Studio's "open app" voice commands, Explorer, a browser) are not in the job, so they survive an engine
-	// restart or the app's exit, as they did with Electron Studio. DIE_ON_UNHANDLED_EXCEPTION: no crash dialog.
+	// restart or the app's exit, as they did with Electron Studio. That also lets the engine's own helpers out, so
+	// endEngineHelpers() ends those when the engine exits (R20 phase a). Phase b (Task 2.10): Studio opens and starts
+	// the user's programs through the bridge (shell.open, shell.launch), and this becomes BREAKAWAY_OK, which keeps
+	// every helper in the job. DIE_ON_UNHANDLED_EXCEPTION: no crash dialog.
 	limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
 						  JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK |
 						  JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
@@ -609,9 +785,9 @@ std::unique_ptr<EngineInstance> Supervisor::launch(bool first)
 	std::vector<unsigned char> attrBuf(attrSize);
 	auto *attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrBuf.data());
 	HANDLE inherit[3] = {inRead, outWrite, errWrite};
-	bool attrsOk = InitializeProcThreadAttributeList(attrs, 1, 0, &attrSize) &&
-		       UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit, sizeof(inherit),
-						 nullptr, nullptr);
+	const bool attrsInit = InitializeProcThreadAttributeList(attrs, 1, 0, &attrSize);
+	const bool attrsOk = attrsInit && UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+								    inherit, sizeof(inherit), nullptr, nullptr);
 
 	STARTUPINFOEXW si{};
 	si.StartupInfo.cb = sizeof(si);
@@ -634,7 +810,7 @@ std::unique_ptr<EngineInstance> Supervisor::launch(bool first)
 					    env.empty() ? nullptr : env.data(), config_.engineDir.c_str(),
 					    &si.StartupInfo, &pi);
 	const DWORD createError = created ? 0 : GetLastError();
-	if (attrsOk) {
+	if (attrsInit) { // also when the update failed
 		DeleteProcThreadAttributeList(attrs);
 	}
 	closeHandle(inRead);
@@ -659,21 +835,26 @@ std::unique_ptr<EngineInstance> Supervisor::launch(bool first)
 	}
 	inst->process = pi.hProcess;
 	inst->pid = pi.dwProcessId;
+	inst->created = creationTime(pi.hProcess);
 	inst->stdoutRead = outRead;
 	inst->stderrRead = errRead;
 	outRead = errRead = nullptr;
 
-	inst->writer = std::make_unique<PipeWriter>(inWrite);
+	inst->writer = std::make_shared<PipeWriter>(inWrite);
 	inWrite = nullptr;
 	inst->writer->enqueue(handshakeLine(hs));
 	SecureZeroMemory(hs.token.data(), hs.token.size());
 	SecureZeroMemory(hs.obs.password.data(), hs.obs.password.size());
 
 	EngineInstance *raw = inst.get();
-	PipeWriter *writer = inst->writer.get();
+	std::shared_ptr<PipeWriter> writer = inst->writer;
 	HostLink::Handlers handlers;
 	handlers.request = [this](const std::string &method, const json &params, Reply reply) {
-		if (callbacks_.request) {
+		// Once the app is closing, answer at once here on the reader thread: the Qt thread is waiting for the engine
+		// to quit, so a request sent there would only be answered when the engine is gone.
+		if (stopRequested_) {
+			reply.fail("host_stopping", "the app is closing");
+		} else if (callbacks_.request) {
 			callbacks_.request(method, params, std::move(reply));
 		} else {
 			reply.fail("unknown_method", "unknown method " + method);
@@ -693,34 +874,53 @@ std::unique_ptr<EngineInstance> Supervisor::launch(bool first)
 	inst->link = HostLink::create([writer](std::string frame) { return writer->enqueue(std::move(frame)); },
 				      std::move(handlers));
 
+	// Thread bodies never let an exception out (std::terminate would end OBS, and the stream with it). The text of
+	// an exception is never logged: it could quote what the engine sent.
 	inst->stdoutThread = std::thread([raw] {
-		std::vector<char> buf(64 * 1024);
-		while (!raw->stopReading) {
-			DWORD got = 0;
-			if (!ReadFile(raw->stdoutRead, buf.data(), static_cast<DWORD>(buf.size()), &got, nullptr) ||
-			    got == 0) {
-				break;
+		try {
+			std::vector<char> buf(64 * 1024);
+			while (!raw->stopReading) {
+				DWORD got = 0;
+				if (!ReadFile(raw->stdoutRead, buf.data(), static_cast<DWORD>(buf.size()), &got,
+					      nullptr) ||
+				    got == 0) {
+					break;
+				}
+				try {
+					raw->link->push(buf.data(), got);
+				} catch (...) {
+					blog(LOG_WARNING,
+					     "[certifried-bridge] a message from studio-engine could not be handled");
+				}
 			}
-			raw->link->push(buf.data(), got);
+		} catch (...) {
+			blog(LOG_WARNING, "[certifried-bridge] studio-engine's output reader stopped on an error");
 		}
 		raw->stdoutDone = true;
 	});
 	EngineLog *log = log_.get();
 	inst->stderrThread = std::thread([raw, log] {
-		std::vector<char> buf(16 * 1024);
-		LineSplitter lines;
-		auto sink = [raw, log](std::string_view line, bool tooLong) {
-			log->write(tooLong ? std::string_view("[a line over 16 KiB was dropped]") : line, raw->secrets);
-		};
-		while (!raw->stopReading) {
-			DWORD got = 0;
-			if (!ReadFile(raw->stderrRead, buf.data(), static_cast<DWORD>(buf.size()), &got, nullptr) ||
-			    got == 0) {
-				break;
+		try {
+			std::vector<char> buf(16 * 1024);
+			LineSplitter lines;
+			auto sink = [raw, log](std::string_view line, bool tooLong) {
+				log->write(tooLong ? std::string_view("[a line over 16 KiB was dropped]") : line,
+					   raw->secrets);
+			};
+			while (!raw->stopReading) {
+				DWORD got = 0;
+				if (!ReadFile(raw->stderrRead, buf.data(), static_cast<DWORD>(buf.size()), &got,
+					      nullptr) ||
+				    got == 0) {
+					break;
+				}
+				lines.push(buf.data(), got, sink);
 			}
-			lines.push(buf.data(), got, sink);
+			lines.finish(sink);
+		} catch (...) {
+			blog(LOG_WARNING,
+			     "[certifried-bridge] studio-engine's error-output reader stopped on an error");
 		}
-		lines.finish(sink);
 		raw->stderrDone = true;
 	});
 
@@ -740,42 +940,35 @@ void Supervisor::finish(EngineInstance &inst, bool requested)
 	if (exited) {
 		GetExitCodeProcess(inst.process, &code);
 	}
-	inst.link->close();
-	// The job ends the engine if it is still running (the handle is closed below, once no reader can use it).
-	TerminateJobObject(inst.job, 1);
-	WaitForSingleObject(inst.process, 5000);
-	if (!exited) {
-		GetExitCodeProcess(inst.process, &code);
+	HANDLE process = nullptr;
+	DuplicateHandle(GetCurrentProcess(), inst.process, GetCurrentProcess(), &process, 0, FALSE,
+			DUPLICATE_SAME_ACCESS);
+	inst.release(kDrainMs); // ends the engine through its job if it still runs
+	if (process) {
+		if (!exited) {
+			GetExitCodeProcess(process, &code);
+		}
+		CloseHandle(process);
 	}
-
-	inst.writer->shutdown(0);
-	// Let the readers take what the engine wrote before it ended (its last stderr lines), then stop them: a program
-	// the engine started may still hold the pipes open, so they may never see the end by themselves.
-	waitDone(inst.stdoutDone, kDrainMs);
-	waitDone(inst.stderrDone, kDrainMs);
-	inst.stopReading = true;
-	cancelAndJoin(inst.stdoutThread, inst.stdoutDone, 0);
-	cancelAndJoin(inst.stderrThread, inst.stderrDone, 0);
-	closeHandle(inst.stdoutRead);
-	closeHandle(inst.stderrRead);
-	closeHandle(inst.job);
-	closeHandle(inst.process);
+	try {
+		endEngineHelpers(inst, {config_.engineDir.wstring(), config_.userData.wstring()});
+	} catch (...) {
+		blog(LOG_WARNING, "[certifried-bridge] studio-engine's helpers could not be checked");
+	}
 
 	const std::string how =
 		requested ? (exited ? "quit" : "was closed after the 5 s wait")
 			  : (inst.protocolError ? "was stopped after a protocol error" : "exited unexpectedly");
 	log_->write("--- studio-engine " + how + " (code " + std::to_string(code) + ") ---", {});
 	blog(requested ? LOG_INFO : LOG_WARNING, "[certifried-bridge] studio-engine %s (code %lu)", how.c_str(), code);
-	SecureZeroMemory(inst.token.data(), inst.token.size());
 }
 
 void Supervisor::onEngineEvent(EngineInstance &inst, const std::string &event, const json &data)
 {
 	if (event == "engine.log") {
-		const std::string level = data.is_object() ? data.value("level", std::string("info")) : "info";
-		std::string message = data.is_object() && data.contains("message") && data["message"].is_string()
-					      ? data["message"].get<std::string>()
-					      : std::string();
+		const EngineLogMessage log = parseEngineLog(data);
+		const std::string &level = log.level;
+		std::string message = log.message;
 		if (mentionsSecret(message, inst.secrets)) {
 			blog(LOG_WARNING, "[certifried-bridge] an engine.log message was withheld (it held a secret)");
 			return;
@@ -788,9 +981,7 @@ void Supervisor::onEngineEvent(EngineInstance &inst, const std::string &event, c
 		return;
 	}
 	if (event == "engine.ready") {
-		const int port = data.is_object() && data.contains("httpPort") && data["httpPort"].is_number_integer()
-					 ? data["httpPort"].get<int>()
-					 : 0;
+		const int port = parseReadyPort(data);
 		blog(LOG_INFO, "[certifried-bridge] studio-engine ready (pid %lu, page port %d)", inst.pid, port);
 		setStatus(EngineState::Ready, port, std::string(), inst.pid);
 	}

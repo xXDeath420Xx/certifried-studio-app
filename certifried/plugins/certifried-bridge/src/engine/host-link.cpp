@@ -7,6 +7,53 @@ namespace cf {
 
 using nlohmann::json;
 
+std::string jsonString(const json &object, const char *key, const std::string &fallback)
+{
+	try {
+		if (object.is_object()) {
+			const auto it = object.find(key);
+			if (it != object.end() && it->is_string()) {
+				return it->get<std::string>();
+			}
+		}
+	} catch (...) {
+	}
+	return fallback;
+}
+
+EngineLogMessage parseEngineLog(const json &data)
+{
+	EngineLogMessage m;
+	m.level = jsonString(data, "level", m.level);
+	m.message = jsonString(data, "message");
+	return m;
+}
+
+DialogError parseDialogError(const json &data)
+{
+	DialogError d;
+	d.title = jsonString(data, "title", d.title);
+	d.content = jsonString(data, "content");
+	return d;
+}
+
+int parseReadyPort(const json &data)
+{
+	try {
+		if (data.is_object()) {
+			const auto it = data.find("httpPort");
+			if (it != data.end() && it->is_number_integer()) {
+				const auto port = it->get<long long>();
+				if (port > 0 && port < 65536) {
+					return static_cast<int>(port);
+				}
+			}
+		}
+	} catch (...) {
+	}
+	return 0;
+}
+
 std::shared_ptr<HostLink> HostLink::create(Write write, Handlers handlers)
 {
 	return std::shared_ptr<HostLink>(new HostLink(std::move(write), std::move(handlers)));
@@ -45,7 +92,8 @@ HostLink::Sent HostLink::sendJson(const json &message, const char *what)
 void HostLink::sendReply(const json &message)
 {
 	if (sendJson(message, "reply") == Sent::TooLarge) {
-		json err{{"id", message.value("id", json())},
+		const auto id = message.find("id");
+		json err{{"id", id == message.end() ? json() : *id},
 			 {"error", {{"message", "the answer is too large to send"}, {"code", "too_large"}}}};
 		sendJson(err, "reply");
 	}

@@ -1,7 +1,9 @@
 // certifried-bridge: CertiFried Studio's own plugin: the GitHub Releases updater (stage 1) and studio-engine, Studio's
 // engine, supervised in a job object and linked over stdio (Task 2.6, engine/supervisor.hpp).
 
+#include "engine/host-link.hpp"
 #include "engine/host-methods.hpp"
+#include "engine/host-shell.hpp"
 #include "engine/supervisor.hpp"
 #include "updater/updater.hpp"
 #include "updater/updates-dialog.hpp"
@@ -49,6 +51,7 @@ QPointer<cf::UpdatesDialog> g_dialog;
 fs::path g_configRoot;
 // The engine's requests, by method. Tasks 2.7-2.10 register handlers; anything else answers 'unknown_method'.
 cf::HostMethods g_hostMethods;
+std::shared_ptr<cf::ShellWorker> g_shell; // shell.open / shell.launch run here, outside the engine's job
 std::unique_ptr<cf::Supervisor> g_engine;
 // What the Studio dock (Task 2.7) shows while the engine is not ready: "Studio is starting…", "…restarting…".
 cf::EngineStatus g_engineStatus;
@@ -63,8 +66,14 @@ void onUi(std::function<void()> fn)
 	QMetaObject::invokeMethod(
 		qApp,
 		[alive, fn = std::move(fn)]() {
-			if (alive->load()) {
+			if (!alive->load()) {
+				return;
+			}
+			// An exception must never reach Qt's event loop (that would end OBS).
+			try {
 				fn();
+			} catch (...) {
+				blog(LOG_WARNING, "[certifried-bridge] handling a studio-engine message failed");
 			}
 		},
 		Qt::QueuedConnection);
@@ -119,7 +128,10 @@ void startEngine()
 	cfg.logsDir = g_configRoot / L"logs";
 	cfg.wsConfig = g_configRoot / L"plugin_config" / L"obs-websocket" / L"config.json";
 	cfg.appVersion = CF_BRIDGE_VERSION;
-	blog(LOG_INFO, "[certifried-bridge] Studio data: %s", cfg.userData.u8string().c_str());
+	try {
+		blog(LOG_INFO, "[certifried-bridge] Studio data: %s", cfg.userData.u8string().c_str());
+	} catch (...) {
+	}
 	if (!cf::Supervisor::filesPresent(cfg)) {
 		blog(LOG_INFO, "[certifried-bridge] this build has no studio-engine; Studio stays off");
 		return;
@@ -144,10 +156,10 @@ void startEngine()
 		});
 	};
 	cb.event = [](const std::string &event, const nlohmann::json &data) {
-		if (event == "dialog.error" && data.is_object()) {
-			const QString title =
-				QString::fromStdString(data.value("title", std::string("CertiFried Studio")));
-			const QString content = QString::fromStdString(data.value("content", std::string()));
+		if (event == "dialog.error") {
+			const cf::DialogError d = cf::parseDialogError(data); // type-checked; never throws
+			const QString title = QString::fromStdString(d.title);
+			const QString content = QString::fromStdString(d.content);
 			onUi([title, content]() { showNotice(title, content); });
 		}
 	};
@@ -155,6 +167,14 @@ void startEngine()
 		const QString t = QString::fromStdString(text);
 		onUi([t]() { showNotice(QStringLiteral("CertiFried Studio"), t); });
 	};
+
+	g_shell = cf::addShellMethods(g_hostMethods);
+	// The engine asking the app to quit as a whole (Studio's tray "Quit"). Task 2.7 decides what the tray does; until
+	// then the app says no. An engine that exits 0 on its own is still restarted.
+	g_hostMethods.add("app.quit", [](const nlohmann::json &, cf::Reply reply) {
+		blog(LOG_INFO, "[certifried-bridge] studio-engine asked the app to quit; not supported yet");
+		reply.ok(nlohmann::json{{"ok", false}, {"code", "not_supported"}});
+	});
 
 	g_engine = std::make_unique<cf::Supervisor>(std::move(cfg), std::move(cb));
 	g_engine->start();
@@ -168,6 +188,8 @@ void stopEngine(std::chrono::milliseconds grace)
 		g_engine->stop(grace);
 		g_engine.reset();
 	}
+	cf::stopShellWorker(g_shell);
+	g_shell.reset();
 }
 
 void onFrontendEvent(enum obs_frontend_event event, void *)

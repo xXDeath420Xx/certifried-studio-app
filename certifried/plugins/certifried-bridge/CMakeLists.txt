@@ -20,6 +20,8 @@ target_sources(
     src/engine/host-link.hpp
     src/engine/host-methods.cpp
     src/engine/host-methods.hpp
+    src/engine/shell-rules.cpp
+    src/engine/shell-rules.hpp
     src/updater/releases.cpp
     src/updater/releases.hpp
     src/updater/update-store.cpp
@@ -36,6 +38,8 @@ add_library(certifried-bridge MODULE)
 target_sources(
   certifried-bridge
   PRIVATE
+    src/engine/host-shell.cpp
+    src/engine/host-shell.hpp
     src/engine/supervisor.cpp
     src/engine/supervisor.hpp
     src/plugin-main.cpp

@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from '../../tools/measure/lib/obs-client.mjs';
-import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies } from './lib/checks.mjs';
+import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo } from './lib/checks.mjs';
 import { prepareFixture, makePassword } from './lib/fixture.mjs';
 import { parseArgs, formatReport, attachCommand, smokeFileText } from './lib/report.mjs';
 
@@ -130,6 +130,11 @@ async function engineCrashWhileRecording(client, child, logsDir, recDir) {
   }
   const before = readies();
   const enginePid = before[before.length - 1].pid;
+  // Only ever the app's own engine: node.exe, started by the app process.
+  const proc = parseProcessInfo(await ps(`Get-CimInstance Win32_Process -Filter "ProcessId=${Number(enginePid)}" | Select-Object Name,ParentProcessId | ConvertTo-Json -Compress`));
+  if (!proc || String(proc.Name).toLowerCase() !== 'node.exe' || proc.ParentProcessId !== child.pid) {
+    return { pass: false, detail: `pid ${enginePid} is not the app's node.exe (${proc ? `${proc.Name}, parent ${proc.ParentProcessId}` : 'not found'}); nothing killed` };
+  }
   const existing = new Set(readdirSync(recDir));
   await client.request('StartRecord');
   let file = null;

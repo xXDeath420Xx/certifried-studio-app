@@ -86,3 +86,13 @@ export function engineReadies(text) {
   }
   return out;
 }
+
+// One process from: Get-CimInstance Win32_Process -Filter "ProcessId=N" | Select-Object Name,ParentProcessId |
+// ConvertTo-Json -Compress. Null when there is none or it is malformed.
+export function parseProcessInfo(json) {
+  let v;
+  try { v = JSON.parse(String(json ?? '').trim()); } catch { return null; }
+  if (Array.isArray(v)) v = v[0];
+  if (!v || typeof v.Name !== 'string' || !Number.isInteger(v.ParentProcessId)) return null;
+  return { Name: v.Name, ParentProcessId: v.ParentProcessId };
+}

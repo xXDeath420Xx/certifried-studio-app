@@ -1,0 +1,252 @@
+#include "engine/host-shell.hpp"
+
+#include "engine/host-link.hpp"
+#include "engine/shell-rules.hpp"
+
+#include <obs-module.h>
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include <objbase.h>
+#include <shellapi.h>
+
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace cf {
+
+using nlohmann::json;
+
+namespace {
+
+constexpr std::size_t kMaxArgs = 256;
+constexpr std::size_t kMaxCommandLine = 32000; // CreateProcessW's limit is 32767 characters
+
+// Strict UTF-8 to UTF-16: invalid input is refused, not replaced.
+bool toWide(const std::string &in, std::wstring &out)
+{
+	out.clear();
+	if (in.empty()) {
+		return true;
+	}
+	if (in.size() > 64 * 1024) {
+		return false;
+	}
+	const int n =
+		MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, in.data(), static_cast<int>(in.size()), nullptr, 0);
+	if (n <= 0) {
+		return false;
+	}
+	out.resize(static_cast<std::size_t>(n));
+	return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, in.data(), static_cast<int>(in.size()), out.data(),
+				   n) == n;
+}
+
+} // namespace
+
+class ShellWorker {
+public:
+	struct State {
+		std::mutex mutex;
+		std::condition_variable cv;
+		std::deque<std::function<void()>> queue;
+		bool stopping = false;
+		std::atomic<bool> done{false};
+	};
+
+	ShellWorker()
+	{
+		// The thread owns the state, so it may outlive this object (a call stuck in Windows at exit).
+		auto s = state_;
+		thread_ = std::thread([s] {
+			const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+			for (;;) {
+				std::function<void()> job;
+				{
+					std::unique_lock<std::mutex> lock(s->mutex);
+					s->cv.wait(lock, [&s] { return s->stopping || !s->queue.empty(); });
+					if (s->queue.empty()) {
+						break;
+					}
+					job = std::move(s->queue.front());
+					s->queue.pop_front();
+				}
+				try {
+					job();
+				} catch (...) {
+					blog(LOG_WARNING, "[certifried-bridge] a shell call failed");
+				}
+			}
+			if (SUCCEEDED(com)) {
+				CoUninitialize();
+			}
+			s->done = true;
+		});
+	}
+
+	bool post(std::function<void()> job)
+	{
+		std::lock_guard<std::mutex> lock(state_->mutex);
+		if (state_->stopping) {
+			return false;
+		}
+		state_->queue.push_back(std::move(job));
+		state_->cv.notify_one();
+		return true;
+	}
+
+	void stop()
+	{
+		{
+			std::lock_guard<std::mutex> lock(state_->mutex);
+			if (state_->stopping) {
+				return;
+			}
+			state_->stopping = true;
+			state_->queue.clear(); // their Replies answer 'no_reply' as they go
+			state_->cv.notify_one();
+		}
+		const ULONGLONG until = GetTickCount64() + 1000;
+		while (!state_->done && GetTickCount64() < until) {
+			Sleep(10);
+		}
+		if (state_->done) {
+			thread_.join();
+		} else {
+			thread_.detach();
+		}
+	}
+
+	~ShellWorker() { stop(); }
+
+private:
+	std::shared_ptr<State> state_ = std::make_shared<State>();
+	std::thread thread_;
+};
+
+std::shared_ptr<ShellWorker> addShellMethods(HostMethods &methods)
+{
+	auto worker = std::make_shared<ShellWorker>();
+	std::weak_ptr<ShellWorker> weak = worker;
+	auto post = [weak](std::function<void()> job) {
+		auto w = weak.lock();
+		return w && w->post(std::move(job));
+	};
+
+	methods.add("shell.open", [post](const json &params, Reply reply) {
+		std::wstring target;
+		if (!toWide(jsonString(params, "target"), target)) {
+			reply.ok(checkOpenTarget(L""));
+			return;
+		}
+		const std::string refused = checkOpenTarget(target);
+		if (!refused.empty()) {
+			reply.ok(refused);
+			return;
+		}
+		const bool queued = post([target, reply] {
+			SHELLEXECUTEINFOW sei{};
+			sei.cbSize = sizeof(sei);
+			sei.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+			sei.lpVerb = L"open";
+			sei.lpFile = target.c_str();
+			sei.nShow = SW_SHOWNORMAL;
+			const BOOL ok = ShellExecuteExW(&sei);
+			const DWORD lastError = ok ? 0 : GetLastError();
+			reply.ok(ok ? std::string()
+				    : shellOpenError(static_cast<long long>(reinterpret_cast<INT_PTR>(sei.hInstApp)),
+						     lastError));
+		});
+		if (!queued) {
+			reply.fail("host_stopping", "the app is closing");
+		}
+	});
+
+	methods.add("shell.launch", [post](const json &params, Reply reply) {
+		std::wstring file, cwd;
+		std::vector<std::wstring> args;
+		bool hidden = false;
+		bool shapeOk = params.is_object() && toWide(jsonString(params, "file"), file) &&
+			       toWide(jsonString(params, "cwd"), cwd);
+		if (shapeOk) {
+			const auto a = params.find("args");
+			if (a != params.end() && !a->is_null()) {
+				shapeOk = a->is_array() && a->size() <= kMaxArgs;
+				for (std::size_t i = 0; shapeOk && i < a->size(); ++i) {
+					const json &item = (*a)[i];
+					std::wstring w;
+					shapeOk = item.is_string() && toWide(item.get<std::string>(), w);
+					args.push_back(std::move(w));
+				}
+			}
+			const auto h = params.find("hidden");
+			if (h != params.end() && h->is_boolean()) {
+				hidden = h->get<bool>();
+			}
+		}
+		if (!shapeOk) {
+			reply.fail("bad_params", "shell.launch needs {file, args: [strings], cwd?}");
+			return;
+		}
+		const std::string refused = checkLaunch(file, args, cwd);
+		if (!refused.empty()) {
+			reply.fail("protected", refused);
+			return;
+		}
+		std::wstring cmd = commandLine(file, args);
+		if (cmd.size() > kMaxCommandLine) {
+			reply.fail("bad_params", "the program's arguments are too long");
+			return;
+		}
+		const bool queued = post([file, cwd, cmd, hidden, reply] {
+			std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+			buf.push_back(L'\0');
+			STARTUPINFOW si{};
+			si.cb = sizeof(si);
+			if (hidden) {
+				si.dwFlags = STARTF_USESHOWWINDOW;
+				si.wShowWindow = SW_HIDE;
+			}
+			PROCESS_INFORMATION pi{};
+			// As Node's spawn({detached: true}): its own process group, no console shared with the app.
+			const BOOL ok = CreateProcessW(file.c_str(), buf.data(), nullptr, nullptr, FALSE,
+						       CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS |
+							       CREATE_UNICODE_ENVIRONMENT | CREATE_DEFAULT_ERROR_MODE,
+						       nullptr, cwd.empty() ? nullptr : cwd.c_str(), &si, &pi);
+			if (!ok) {
+				const DWORD e = GetLastError();
+				reply.fail("failed", "Windows could not start it (error " + std::to_string(e) + ")");
+				return;
+			}
+			const DWORD pid = pi.dwProcessId;
+			CloseHandle(pi.hThread);
+			CloseHandle(pi.hProcess);
+			reply.ok(json{{"pid", pid}});
+		});
+		if (!queued) {
+			reply.fail("host_stopping", "the app is closing");
+		}
+	});
+	return worker;
+}
+
+void stopShellWorker(const std::shared_ptr<ShellWorker> &worker)
+{
+	if (worker) {
+		worker->stop();
+	}
+}
+
+} // namespace cf

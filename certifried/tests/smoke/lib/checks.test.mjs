@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies,
+  isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo,
 } from './checks.mjs';
 
 test('isHybridMp4Header: ftyp at bytes 4-7', () => {
@@ -117,4 +117,13 @@ test('engineReadies: the bridge\'s ready lines, in order, with pid and page port
   assert.deepEqual(engineReadies(log), [{ pid: 4242, port: 51234 }, { pid: 5151, port: 51300 }]);
   assert.deepEqual(engineReadies(''), []);
   assert.deepEqual(engineReadies(null), []);
+});
+
+test('parseProcessInfo: Win32_Process Name and ParentProcessId as JSON', () => {
+  assert.deepEqual(parseProcessInfo('{"Name":"node.exe","ParentProcessId":4321}'), { Name: 'node.exe', ParentProcessId: 4321 });
+  assert.deepEqual(parseProcessInfo('[{"Name":"node.exe","ParentProcessId":1}]'), { Name: 'node.exe', ParentProcessId: 1 });
+  assert.equal(parseProcessInfo(''), null);
+  assert.equal(parseProcessInfo('not json'), null);
+  assert.equal(parseProcessInfo('{"Name":"node.exe"}'), null);
+  assert.equal(parseProcessInfo('null'), null);
 });

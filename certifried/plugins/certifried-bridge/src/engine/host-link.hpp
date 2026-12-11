@@ -28,6 +28,24 @@
 
 namespace cf {
 
+// Reading engine events. The engine is a separate program: every field is checked for its type, nothing here throws,
+// and anything missing or of the wrong type falls back.
+std::string jsonString(const nlohmann::json &object, const char *key, const std::string &fallback = std::string());
+
+struct EngineLogMessage {
+	std::string level = "info";
+	std::string message;
+};
+EngineLogMessage parseEngineLog(const nlohmann::json &data); // engine.log {level, message}
+
+struct DialogError {
+	std::string title = "CertiFried Studio";
+	std::string content;
+};
+DialogError parseDialogError(const nlohmann::json &data); // dialog.error {title, content}
+
+int parseReadyPort(const nlohmann::json &data); // engine.ready {httpPort}: 1-65535, else 0
+
 class HostLink : public std::enable_shared_from_this<HostLink> {
 public:
 	// Writes one whole frame to the engine's stdin; returns false when it was not queued. Called from any thread.

@@ -9,6 +9,9 @@
 //   - stdout and stderr are read on their own threads, always: Node writes both synchronously on Windows, so an
 //     undrained pipe would stop the engine's event loop. stderr lines go to <logs>\studio-engine-<date>.log; a line
 //     holding the token (or the OBS password) is refused before it is written.
+//   - Programs the engine starts break away from the job (SILENT_BREAKAWAY_OK). When the engine exits, its own helpers
+//     (children with an image inside engineDir or userData, started after it) are ended; nothing else is touched.
+//   - Once stop() has begun, engine requests are answered at once with error 'host_stopping'.
 //   - Any exit the bridge did not ask for (exit code 0 included) restarts the engine after Backoff::next(). After 3
 //     failures in 10 minutes the notice callback fires (at most once per 10 minutes).
 //   - A slow first engine.ready (the engine copies Electron Studio's settings first) is not a failure: there is no
