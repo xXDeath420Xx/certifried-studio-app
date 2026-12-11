@@ -13,7 +13,20 @@ constexpr const char *kOpenRefused =
 
 bool hasControl(std::wstring_view s)
 {
-	return std::any_of(s.begin(), s.end(), [](wchar_t c) { return c < 0x20 || c == 0x7f; });
+	return std::any_of(s.begin(), s.end(), [](wchar_t c) { return c < 0x20 || (c >= 0x7f && c <= 0x9f); });
+}
+
+// Unicode White_Space, plus the zero-width characters and the BOM that look like nothing.
+bool isSpace(wchar_t c)
+{
+	return c <= 0x20 || (c >= 0x7f && c <= 0xa0) || c == 0x1680 || (c >= 0x2000 && c <= 0x200d) || c == 0x2028 ||
+	       c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff;
+}
+
+std::wstring baseName(std::wstring_view p)
+{
+	const auto slash = p.find_last_of(L"\\/");
+	return std::wstring(slash == std::wstring_view::npos ? p : p.substr(slash + 1));
 }
 
 std::wstring lowered(std::wstring_view s)
@@ -53,18 +66,29 @@ std::string checkOpenTarget(std::wstring_view target)
 		return kOpenRefused;
 	}
 	if (startsWithNoCase(target, L"https://") || startsWithNoCase(target, L"http://")) {
-		return std::string();
+		const bool clean =
+			std::none_of(target.begin(), target.end(), [](wchar_t c) { return c == L'"' || isSpace(c); });
+		return clean ? std::string() : "A web link must not hold quotes, spaces or control characters";
+	}
+	if (target.find(L'"') != std::wstring_view::npos) {
+		return kOpenRefused;
 	}
 	return isFullDrivePath(target) ? std::string() : kOpenRefused;
 }
 
-std::string checkLaunch(std::wstring_view file, const std::vector<std::wstring> &args, std::wstring_view cwd)
+std::string checkLaunch(std::wstring_view file, const std::vector<std::wstring> &args, std::wstring_view cwd,
+			std::wstring_view comSpec)
 {
 	if (file.empty() || hasControl(file) || file.find(L'"') != std::wstring_view::npos || !isFullDrivePath(file)) {
 		return "Studio starts only a program named by its full drive path";
 	}
 	if (file.size() < 4 || lowered(file.substr(file.size() - 4)) != L".exe") {
 		return "Studio starts only programs (.exe)";
+	}
+	const std::wstring name = lowered(baseName(file));
+	if (name == L"cmd.exe" || name == L"powershell.exe" || name == L"pwsh.exe" ||
+	    (!comSpec.empty() && normalPath(comSpec) == normalPath(file))) {
+		return "Studio does not start command shells (cmd, PowerShell) this way";
 	}
 	if (!cwd.empty() && (hasControl(cwd) || !isFullDrivePath(cwd))) {
 		return "The program's folder must be a full drive path";
@@ -150,10 +174,11 @@ std::string shellOpenError(long long seCode, unsigned long lastError)
 }
 
 std::vector<std::uint32_t> engineHelpersToEnd(const std::vector<ProcessEntry> &processes, std::uint32_t enginePid,
-					      std::uint64_t engineCreated, const std::vector<std::wstring> &roots)
+					      std::uint64_t engineCreated, std::uint64_t engineExited,
+					      const std::vector<std::wstring> &roots)
 {
 	std::vector<std::uint32_t> out;
-	if (enginePid == 0) {
+	if (enginePid == 0 || engineExited == 0 || engineExited <= engineCreated) {
 		return out;
 	}
 	std::vector<std::wstring> prefixes;
@@ -171,7 +196,7 @@ std::vector<std::uint32_t> engineHelpersToEnd(const std::vector<ProcessEntry> &p
 	}
 	for (const auto &proc : processes) {
 		if (proc.pid == 0 || proc.pid == enginePid || proc.parentPid != enginePid ||
-		    proc.created <= engineCreated) {
+		    proc.created <= engineCreated || proc.created >= engineExited) {
 			continue;
 		}
 		const std::wstring image = normalPath(proc.image);

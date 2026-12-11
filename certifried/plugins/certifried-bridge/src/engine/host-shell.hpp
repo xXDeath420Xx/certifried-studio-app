@@ -3,8 +3,11 @@
 // Host methods that open things and start programs from the app's own process, outside studio-engine's job
 // (Task 2.6 fix round 1, ruling R20 phase a). Rules: shell-rules.hpp.
 //
-//   shell.open {target}                         -> '' or an error text (Electron's shell.openPath)
-//   shell.launch {file, args[], cwd?, hidden?}  -> {pid}; refused: error 'protected'; Windows failed: error 'failed'
+//   shell.open {target}                         -> '' or the text of Windows' failure (Electron's shell.openPath);
+//                                                 a target Studio may not open: error 'bad_params'
+//   shell.launch {file, args[], cwd?, hidden?}  -> {pid}; wrong types: error 'bad_params'; refused: error
+//                                                 'protected' (also cmd.exe, %ComSpec%, PowerShell); Windows failed:
+//                                                 error 'failed'
 //
 // The calls run on one worker thread (COM apartment-threaded, no OLE1 DDE, as the engine's shell-worker.js), so a slow
 // target never stalls the Qt thread; the reply is sent from there when Windows answers. Windows only.

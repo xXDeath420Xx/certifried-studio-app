@@ -33,6 +33,17 @@ int main()
 	CHECK(!cf::checkOpenTarget(L"ms-settings:privacy").empty());
 	CHECK(!cf::checkOpenTarget(L"C:\\x\ny").empty()); // control characters
 	CHECK(!cf::checkOpenTarget(std::wstring(L"C:\\x\0y", 6)).empty());
+	// A URL with a quote, whitespace or a control character is refused (it could split into more than one argument
+	// for the program that opens it); paths keep their spaces but never hold a quote.
+	CHECK(!cf::checkOpenTarget(L"https://example.test/a b").empty());
+	CHECK(!cf::checkOpenTarget(L"https://example.test/\"--x").empty());
+	CHECK(!cf::checkOpenTarget(L"https://example.test/\tx").empty());
+	CHECK(!cf::checkOpenTarget(L"https://example.test/\u3000x").empty()); // ideographic space
+	CHECK(!cf::checkOpenTarget(L"https://example.test/\x85x").empty());   // next line
+	CHECK(!cf::checkOpenTarget(L"https://example.test/x\x7f").empty());
+	CHECK(cf::checkOpenTarget(L"https://example.test/a%20b?q=1&r=2#f").empty());
+	CHECK(cf::checkOpenTarget(L"C:\\My Files\\video one.mp4").empty());
+	CHECK(!cf::checkOpenTarget(L"C:\\My Files\\\"x").empty());
 
 	// shell.launch: a program (.exe) by its full drive path; cwd the same way; no NUL in arguments.
 	CHECK(cf::checkLaunch(L"C:\\Windows\\explorer.exe", {L"shell:AppsFolder\\A!B"}, L"").empty());
@@ -44,6 +55,16 @@ int main()
 	CHECK(!cf::checkLaunch(L"C:\\x\\app.exe", {}, L"\\\\server\\dir").empty());
 	CHECK(!cf::checkLaunch(L"C:\\x\\app.exe", {std::wstring(L"a\0b", 3)}, L"").empty());
 	CHECK(!cf::checkLaunch(L"C:\\x\\app\".exe", {}, L"").empty());
+	// Programs that re-read their command line as script are never started (cmd.exe /c, PowerShell): an argument would
+	// become code. Any folder, any case, and whatever %ComSpec% names.
+	CHECK(!cf::checkLaunch(L"C:\\Windows\\System32\\cmd.exe", {L"/d", L"/c", L"C:\\x.bat"}, L"").empty());
+	CHECK(!cf::checkLaunch(L"C:\\WINDOWS\\system32\\CMD.EXE", {}, L"").empty());
+	CHECK(!cf::checkLaunch(L"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", {}, L"").empty());
+	CHECK(!cf::checkLaunch(L"C:\\Program Files\\PowerShell\\7\\pwsh.exe", {}, L"").empty());
+	CHECK(!cf::checkLaunch(L"D:/tools/Cmd.exe", {}, L"").empty());
+	CHECK(!cf::checkLaunch(L"C:\\Tools\\tcc.exe", {}, L"", L"c:\\tools\\TCC.EXE").empty()); // %ComSpec%
+	CHECK(cf::checkLaunch(L"C:\\Tools\\tcc.exe", {}, L"", L"C:\\Windows\\System32\\cmd.exe").empty());
+	CHECK(cf::checkLaunch(L"C:\\x\\notcmd.exe", {}, L"").empty());
 
 	// Command lines quote as CommandLineToArgvW reads them (and as libuv builds them).
 	CHECK(cf::quoteArg(L"plain") == L"plain");
@@ -82,10 +103,26 @@ int main()
 		{208, engine, 6000, L""},                                         // no image path known
 		{0, engine, 6000, L"C:\\App\\studio-engine\\x.exe"},
 	};
-	const auto end = cf::engineHelpersToEnd(procs, engine, started, roots);
+	const std::uint64_t exited = 9000;
+	const auto end = cf::engineHelpersToEnd(procs, engine, started, exited, roots);
 	CHECK((end == std::vector<std::uint32_t>{200, 201, 202}));
-	CHECK(cf::engineHelpersToEnd(procs, engine, started, {}).empty());
-	CHECK(cf::engineHelpersToEnd(procs, 0, started, roots).empty());
+	CHECK(cf::engineHelpersToEnd(procs, engine, started, exited, {}).empty());
+	CHECK(cf::engineHelpersToEnd(procs, 0, started, exited, roots).empty());
+
+	// The time window: a child counts only when it was created while the engine ran (after its start, before its
+	// exit). One created at or after the exit has a reused parent pid; an unknown exit time chooses nothing.
+	{
+		const std::wstring img = L"C:\\App\\studio-engine\\h.exe";
+		const std::vector<ProcessEntry> w{{301, engine, started, img},       // at the start: no
+						  {302, engine, started + 1, img},   // just after: yes
+						  {303, engine, exited - 1, img},    // just before the exit: yes
+						  {304, engine, exited, img},        // at the exit: no
+						  {305, engine, exited + 500, img}}; // after: no (pid reused)
+		CHECK((cf::engineHelpersToEnd(w, engine, started, exited, roots) ==
+		       std::vector<std::uint32_t>{302, 303}));
+		CHECK(cf::engineHelpersToEnd(w, engine, started, 0, roots).empty());
+		CHECK(cf::engineHelpersToEnd(w, engine, exited, started, roots).empty()); // a window that makes no sense
+	}
 
 	return CHECK_RESULT();
 }

@@ -20,6 +20,7 @@
 #include <condition_variable>
 #include <deque>
 #include <functional>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -54,6 +55,25 @@ bool toWide(const std::string &in, std::wstring &out)
 				   n) == n;
 }
 
+// %ComSpec% as set for the app, or "" (shell.launch refuses it as the program, as it does cmd.exe).
+std::wstring comSpec()
+{
+	wchar_t buf[MAX_PATH * 2];
+	const DWORD n = GetEnvironmentVariableW(L"ComSpec", buf, static_cast<DWORD>(std::size(buf)));
+	return n > 0 && n < std::size(buf) ? std::wstring(buf, n) : std::wstring();
+}
+
+// A string field that may be missing or null (""), else must be a string: false for any other type.
+bool optionalString(const json &params, const char *key, std::wstring &out)
+{
+	out.clear();
+	const auto it = params.find(key);
+	if (it == params.end() || it->is_null()) {
+		return true;
+	}
+	return it->is_string() && toWide(it->get<std::string>(), out);
+}
+
 } // namespace
 
 class ShellWorker {
@@ -68,7 +88,10 @@ public:
 
 	ShellWorker()
 	{
-		// The thread owns the state, so it may outlive this object (a call stuck in Windows at exit).
+		// The thread owns the state, so it may outlive this object (a call stuck in Windows at exit). Leaving it
+		// detached is safe because the code it runs stays loaded: libobs never unloads a plugin's DLL
+		// (libobs/obs-module.c:873, free_module: "os_dlclose(mod->module);" is commented out), and at process exit
+		// Windows ends the thread.
 		auto s = state_;
 		thread_ = std::thread([s] {
 			const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
@@ -109,15 +132,19 @@ public:
 
 	void stop()
 	{
+		std::deque<std::function<void()>> dropped;
 		{
 			std::lock_guard<std::mutex> lock(state_->mutex);
 			if (state_->stopping) {
 				return;
 			}
 			state_->stopping = true;
-			state_->queue.clear(); // their Replies answer 'no_reply' as they go
+			dropped.swap(state_->queue);
 			state_->cv.notify_one();
 		}
+		// Destroyed after unlocking: each pending job's Reply answers 'no_reply' as it goes, which writes to the
+		// engine and must not run under the worker's lock.
+		dropped.clear();
 		const ULONGLONG until = GetTickCount64() + 1000;
 		while (!state_->done && GetTickCount64() < until) {
 			Sleep(10);
@@ -146,14 +173,17 @@ std::shared_ptr<ShellWorker> addShellMethods(HostMethods &methods)
 	};
 
 	methods.add("shell.open", [post](const json &params, Reply reply) {
+		// A target Studio may not open is answered as Studio answers invalid parameters ('bad_params'); a target
+		// Windows could not open is a result text, as Electron's openPath.
+		const auto t = params.find("target"); // end() when params is not an object
 		std::wstring target;
-		if (!toWide(jsonString(params, "target"), target)) {
-			reply.ok(checkOpenTarget(L""));
+		if (t == params.end() || !t->is_string() || !toWide(t->get<std::string>(), target)) {
+			reply.fail("bad_params", "shell.open needs {target: a string}");
 			return;
 		}
 		const std::string refused = checkOpenTarget(target);
 		if (!refused.empty()) {
-			reply.ok(refused);
+			reply.fail("bad_params", refused);
 			return;
 		}
 		const bool queued = post([target, reply] {
@@ -178,8 +208,12 @@ std::shared_ptr<ShellWorker> addShellMethods(HostMethods &methods)
 		std::wstring file, cwd;
 		std::vector<std::wstring> args;
 		bool hidden = false;
-		bool shapeOk = params.is_object() && toWide(jsonString(params, "file"), file) &&
-			       toWide(jsonString(params, "cwd"), cwd);
+		bool shapeOk = params.is_object();
+		if (shapeOk) {
+			const auto f = params.find("file");
+			shapeOk = f != params.end() && f->is_string() && toWide(f->get<std::string>(), file) &&
+				  optionalString(params, "cwd", cwd);
+		}
 		if (shapeOk) {
 			const auto a = params.find("args");
 			if (a != params.end() && !a->is_null()) {
@@ -192,15 +226,18 @@ std::shared_ptr<ShellWorker> addShellMethods(HostMethods &methods)
 				}
 			}
 			const auto h = params.find("hidden");
-			if (h != params.end() && h->is_boolean()) {
-				hidden = h->get<bool>();
+			if (h != params.end() && !h->is_null()) {
+				shapeOk = shapeOk && h->is_boolean();
+				hidden = h->is_boolean() && h->get<bool>();
 			}
 		}
 		if (!shapeOk) {
-			reply.fail("bad_params", "shell.launch needs {file, args: [strings], cwd?}");
+			reply.fail(
+				"bad_params",
+				"shell.launch needs {file: string, args?: [strings], cwd?: string, hidden?: boolean}");
 			return;
 		}
-		const std::string refused = checkLaunch(file, args, cwd);
+		const std::string refused = checkLaunch(file, args, cwd, comSpec());
 		if (!refused.empty()) {
 			reply.fail("protected", refused);
 			return;

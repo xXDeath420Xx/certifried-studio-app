@@ -380,6 +380,100 @@ private:
 	bool full_ = false;
 };
 
+namespace {
+
+std::uint64_t exitTime(HANDLE process)
+{
+	FILETIME created{}, exited{}, kernel{}, user{};
+	if (!GetProcessTimes(process, &created, &exited, &kernel, &user)) {
+		return 0;
+	}
+	return (static_cast<std::uint64_t>(exited.dwHighDateTime) << 32) | exited.dwLowDateTime;
+}
+
+// The long form of a path (8.3 names expanded), else the path as given.
+std::wstring longPath(const std::wstring &p)
+{
+	if (p.empty()) {
+		return p;
+	}
+	const DWORD n = GetLongPathNameW(p.c_str(), nullptr, 0);
+	if (n == 0) {
+		return p;
+	}
+	std::wstring out(n, L'\0');
+	const DWORD got = GetLongPathNameW(p.c_str(), out.data(), n);
+	if (got == 0 || got >= n) {
+		return p;
+	}
+	out.resize(got);
+	return out;
+}
+
+// R20 phase (a), until Task 2.10 moves Studio's own launches to the bridge: the job lets the engine's children break
+// away, so after the engine exits, its own helpers (whisper-server, the BLE and input helpers) are ended here. Only
+// processes whose parent is the engine, created while it ran, with an image inside studio-engine's folder or Studio's
+// userData (engineHelpersToEnd); a program the user opened through Studio is never touched. The caller keeps a handle
+// to the exited engine open for the whole sweep, so its pid cannot be given to another process meanwhile.
+void endEngineHelpers(DWORD enginePid, std::uint64_t engineCreated, std::uint64_t engineExited,
+		      const std::vector<std::wstring> &rawRoots)
+{
+	if (!enginePid || !engineCreated || !engineExited) {
+		return;
+	}
+	std::vector<std::wstring> roots;
+	for (const auto &r : rawRoots) {
+		roots.push_back(longPath(r));
+	}
+	HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+	if (snap == INVALID_HANDLE_VALUE) {
+		return;
+	}
+	std::vector<ProcessEntry> children;
+	PROCESSENTRY32W pe{};
+	pe.dwSize = sizeof(pe);
+	for (BOOL more = Process32FirstW(snap, &pe); more; more = Process32NextW(snap, &pe)) {
+		if (pe.th32ParentProcessID != enginePid || pe.th32ProcessID == enginePid) {
+			continue;
+		}
+		HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+		if (!h) {
+			continue;
+		}
+		ProcessEntry e;
+		e.pid = pe.th32ProcessID;
+		e.parentPid = pe.th32ParentProcessID;
+		e.created = creationTime(h);
+		wchar_t image[MAX_PATH * 4];
+		DWORD len = static_cast<DWORD>(std::size(image));
+		if (QueryFullProcessImageNameW(h, 0, image, &len)) {
+			e.image = longPath(std::wstring(image, len));
+		}
+		CloseHandle(h);
+		children.push_back(std::move(e));
+	}
+	CloseHandle(snap);
+
+	for (const std::uint32_t pid : engineHelpersToEnd(children, enginePid, engineCreated, engineExited, roots)) {
+		const auto it = std::find_if(children.begin(), children.end(),
+					     [pid](const ProcessEntry &e) { return e.pid == pid; });
+		HANDLE h = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
+		if (!h) {
+			continue;
+		}
+		// The same process as in the snapshot (its own pid could be reused in between).
+		if (it != children.end() && creationTime(h) == it->created) {
+			TerminateProcess(h, 1);
+			WaitForSingleObject(h, 2000);
+			blog(LOG_INFO, "[certifried-bridge] ended a studio-engine helper (pid %u, %s)", pid,
+			     safeU8(fs::path(it->image).filename()).c_str());
+		}
+		CloseHandle(h);
+	}
+}
+
+} // namespace
+
 // One running engine process and its pipes and threads.
 struct EngineInstance {
 	HANDLE job = nullptr;
@@ -400,9 +494,67 @@ struct EngineInstance {
 	std::atomic<bool> stopReading{false};
 	std::atomic<bool> protocolError{false};
 	std::string token;
-	std::vector<std::string> secrets; // never logged
+	std::vector<std::string> secrets;      // never logged
+	std::vector<std::wstring> helperRoots; // engineDir and userData, for endEngineHelpers
+	EngineLog *log = nullptr;              // the supervisor's; it outlives every instance
+	bool ended = false;
 
-	~EngineInstance() { release(kDrainMs); }
+	// Also on an exception path: the engine is ended, its helpers swept and the exit logged.
+	~EngineInstance()
+	{
+		try {
+			end(false, true);
+		} catch (...) {
+		}
+		release(kDrainMs);
+	}
+
+	// After the engine exited (or must go): ends it through the job, stops this instance's threads, ends its own
+	// helpers and logs how it ended. Runs once.
+	void end(bool requested, bool afterError = false)
+	{
+		if (ended) {
+			return;
+		}
+		ended = true;
+		DWORD code = STILL_ACTIVE;
+		const bool exited = process && WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
+		if (exited) {
+			GetExitCodeProcess(process, &code);
+		}
+		// Our own handle keeps the engine's pid from being reused until the helper sweep is done.
+		HANDLE keep = nullptr;
+		if (process) {
+			DuplicateHandle(GetCurrentProcess(), process, GetCurrentProcess(), &keep, 0, FALSE,
+					DUPLICATE_SAME_ACCESS);
+		}
+		release(kDrainMs); // ends the engine through its job if it still runs
+		std::uint64_t exitedAt = 0;
+		if (keep) {
+			if (!exited) {
+				GetExitCodeProcess(keep, &code);
+			}
+			exitedAt = exitTime(keep);
+		}
+		try {
+			endEngineHelpers(pid, created, exitedAt, helperRoots);
+		} catch (...) {
+			blog(LOG_WARNING, "[certifried-bridge] studio-engine's helpers could not be checked");
+		}
+		if (keep) {
+			CloseHandle(keep);
+		}
+
+		const std::string how = afterError      ? "was stopped after an error in the bridge"
+					: requested     ? (exited ? "quit" : "was closed after the 5 s wait")
+					: protocolError ? "was stopped after a protocol error"
+							: "exited unexpectedly";
+		if (log) {
+			log->write("--- studio-engine " + how + " (code " + std::to_string(code) + ") ---", {});
+		}
+		blog(requested ? LOG_INFO : LOG_WARNING, "[certifried-bridge] studio-engine %s (code %lu)", how.c_str(),
+		     code);
+	}
 
 	// Ends the engine (through its job) and stops every thread and handle of this instance. Safe to call twice.
 	// drainMs: how long the readers may take the engine's last output first.
@@ -441,66 +593,6 @@ struct EngineInstance {
 		}
 	}
 };
-
-namespace {
-
-// R20 phase (a), until Task 2.10 moves Studio's own launches to the bridge: the job lets the engine's children break
-// away, so after the engine exits, its own helpers (whisper-server, the BLE and input helpers) are ended here. Only
-// processes whose parent is the engine, created after it, with an image inside studio-engine's folder or Studio's
-// userData (engineHelpersToEnd); a program the user opened through Studio is never touched.
-void endEngineHelpers(const EngineInstance &inst, const std::vector<std::wstring> &roots)
-{
-	if (!inst.pid || !inst.created) {
-		return;
-	}
-	HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-	if (snap == INVALID_HANDLE_VALUE) {
-		return;
-	}
-	std::vector<ProcessEntry> children;
-	PROCESSENTRY32W pe{};
-	pe.dwSize = sizeof(pe);
-	for (BOOL more = Process32FirstW(snap, &pe); more; more = Process32NextW(snap, &pe)) {
-		if (pe.th32ParentProcessID != inst.pid || pe.th32ProcessID == inst.pid) {
-			continue;
-		}
-		HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
-		if (!h) {
-			continue;
-		}
-		ProcessEntry e;
-		e.pid = pe.th32ProcessID;
-		e.parentPid = pe.th32ParentProcessID;
-		e.created = creationTime(h);
-		wchar_t image[MAX_PATH * 4];
-		DWORD len = static_cast<DWORD>(std::size(image));
-		if (QueryFullProcessImageNameW(h, 0, image, &len)) {
-			e.image.assign(image, len);
-		}
-		CloseHandle(h);
-		children.push_back(std::move(e));
-	}
-	CloseHandle(snap);
-
-	for (const std::uint32_t pid : engineHelpersToEnd(children, inst.pid, inst.created, roots)) {
-		const auto it = std::find_if(children.begin(), children.end(),
-					     [pid](const ProcessEntry &e) { return e.pid == pid; });
-		HANDLE h = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
-		if (!h) {
-			continue;
-		}
-		// The same process as in the snapshot (a pid can be reused in between).
-		if (it != children.end() && creationTime(h) == it->created) {
-			TerminateProcess(h, 1);
-			WaitForSingleObject(h, 2000);
-			blog(LOG_INFO, "[certifried-bridge] ended a studio-engine helper (pid %u, %s)", pid,
-			     safeU8(fs::path(it->image).filename()).c_str());
-		}
-		CloseHandle(h);
-	}
-}
-
-} // namespace
 
 bool Supervisor::filesPresent(const EngineConfig &config)
 {
@@ -836,6 +928,8 @@ std::unique_ptr<EngineInstance> Supervisor::launch(bool first)
 	inst->process = pi.hProcess;
 	inst->pid = pi.dwProcessId;
 	inst->created = creationTime(pi.hProcess);
+	inst->helperRoots = {config_.engineDir.wstring(), config_.userData.wstring()};
+	inst->log = log_.get();
 	inst->stdoutRead = outRead;
 	inst->stderrRead = errRead;
 	outRead = errRead = nullptr;
@@ -935,32 +1029,7 @@ std::unique_ptr<EngineInstance> Supervisor::launch(bool first)
 
 void Supervisor::finish(EngineInstance &inst, bool requested)
 {
-	DWORD code = STILL_ACTIVE;
-	const bool exited = WaitForSingleObject(inst.process, 0) == WAIT_OBJECT_0;
-	if (exited) {
-		GetExitCodeProcess(inst.process, &code);
-	}
-	HANDLE process = nullptr;
-	DuplicateHandle(GetCurrentProcess(), inst.process, GetCurrentProcess(), &process, 0, FALSE,
-			DUPLICATE_SAME_ACCESS);
-	inst.release(kDrainMs); // ends the engine through its job if it still runs
-	if (process) {
-		if (!exited) {
-			GetExitCodeProcess(process, &code);
-		}
-		CloseHandle(process);
-	}
-	try {
-		endEngineHelpers(inst, {config_.engineDir.wstring(), config_.userData.wstring()});
-	} catch (...) {
-		blog(LOG_WARNING, "[certifried-bridge] studio-engine's helpers could not be checked");
-	}
-
-	const std::string how =
-		requested ? (exited ? "quit" : "was closed after the 5 s wait")
-			  : (inst.protocolError ? "was stopped after a protocol error" : "exited unexpectedly");
-	log_->write("--- studio-engine " + how + " (code " + std::to_string(code) + ") ---", {});
-	blog(requested ? LOG_INFO : LOG_WARNING, "[certifried-bridge] studio-engine %s (code %lu)", how.c_str(), code);
+	inst.end(requested);
 }
 
 void Supervisor::onEngineEvent(EngineInstance &inst, const std::string &event, const json &data)
