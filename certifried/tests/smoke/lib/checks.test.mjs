@@ -4,7 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import {
   isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo,
   htmlTitle, dockCheck, secretHits, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck,
-  shortcutCheck, linkCopyCheck, micTapCheck,
+  shortcutCheck, linkCopyCheck, micTapCheck, soundCheck,
 } from './checks.mjs';
 
 test('isHybridMp4Header: ftyp at bytes 4-7', () => {
@@ -258,4 +258,24 @@ test('micTapCheck: every step passed and at least 10 frames reached the engine',
   assert.equal(micTapCheck({ steps: [], frames: 40 }).pass, false);
   assert.equal(micTapCheck({ steps: null, frames: 40 }).pass, false);
   assert.equal(micTapCheck({ steps: [{ name: 'x' }], frames: 40 }).pass, false); // ok missing is a failure
+});
+
+test('soundCheck: started then ended, or (no audio device) playback_error after the sound decoded; a missing one is unsupported', () => {
+  const ev = (event, reason = '') => ({ event, id: 'x', reason });
+  const missing = { events: [ev('sound.error', 'unsupported_or_missing_file')], ms: 30 };
+  const played = { events: [ev('sound.started'), ev('sound.ended')], decoded: 1, ms: 1400 };
+  assert.deepEqual(soundCheck({ played, missing }), { pass: true, detail: 'played: started, ended after 1400 ms; missing: unsupported_or_missing_file' });
+  const ci = { events: [ev('sound.error', 'playback_error')], decoded: 1, ms: 200 };
+  assert.deepEqual(soundCheck({ played: ci, missing }), { pass: true, detail: 'played: decoded, then playback_error (no audio device) after 200 ms; missing: unsupported_or_missing_file' });
+  // playback_error before anything decoded proves nothing about fetch and decode
+  assert.equal(soundCheck({ played: { ...ci, decoded: 0 }, missing }).pass, false);
+  // a hang (no end), a second end, the wrong reason, or nothing at all
+  assert.equal(soundCheck({ played: { events: [ev('sound.started')], decoded: 1 }, missing }).pass, false);
+  assert.equal(soundCheck({ played: { events: [ev('sound.started'), ev('sound.ended'), ev('sound.ended')], decoded: 1 }, missing }).pass, false);
+  assert.equal(soundCheck({ played: { events: [ev('sound.error', 'network_error')], decoded: 1 }, missing }).pass, false);
+  assert.equal(soundCheck({ played: { events: [ev('sound.started'), ev('sound.error', 'playback_error')], decoded: 1 }, missing }).pass, true, 'an output that fails after starting still ends once');
+  assert.equal(soundCheck({ played, missing: { events: [] } }).pass, false);
+  assert.equal(soundCheck({ played, missing: { events: [ev('sound.error', 'network_error')] } }).pass, false);
+  assert.equal(soundCheck({}).pass, false);
+  assert.equal(soundCheck({ played: null, missing: null }).pass, false);
 });

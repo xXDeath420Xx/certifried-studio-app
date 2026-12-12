@@ -7,6 +7,8 @@
 #include <QRandomGenerator>
 #include <QtGlobal>
 
+#include <cstring>
+
 namespace cf {
 
 namespace {
@@ -176,6 +178,49 @@ void onMic(obs_data_t *, obs_data_t *response, void *priv)
 	respond(response, nlohmann::json{{"frames", frames}, {"states", states}});
 }
 
+// A sound name the smoke test may ask for: plain, so the address needs no encoding.
+bool plainSoundName(const char *name)
+{
+	const std::size_t n = name ? std::strlen(name) : 0;
+	if (n == 0 || n > 64) {
+		return false;
+	}
+	for (std::size_t i = 0; i < n; ++i) {
+		const char c = name[i];
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
+		      c == '_' || c == '-')) {
+			return false;
+		}
+	}
+	return std::strcmp(name, ".") != 0 && std::strcmp(name, "..") != 0;
+}
+
+void onSoundPlay(obs_data_t *request, obs_data_t *response, void *priv)
+{
+	auto *v = static_cast<Vendor *>(priv);
+	const char *name = request ? obs_data_get_string(request, "name") : nullptr;
+	const char *id = request ? obs_data_get_string(request, "id") : nullptr;
+	const bool ok = !!v->actions.soundPlay && plainSoundName(name) && plainSoundName(id);
+	if (ok) {
+		v->actions.soundPlay(name, id);
+	}
+	respond(response, nlohmann::json{{"started", ok}});
+}
+
+void onSound(obs_data_t *, obs_data_t *response, void *priv)
+{
+	auto *v = static_cast<Vendor *>(priv);
+	nlohmann::json events = nlohmann::json::array();
+	{
+		std::lock_guard<std::mutex> lock(v->state->mutex);
+		for (const auto &e : v->state->soundEvents) {
+			events.push_back({{"event", e.event}, {"id", e.id}, {"reason", e.reason}});
+		}
+	}
+	const int decoded = v->actions.soundsDecoded ? v->actions.soundsDecoded() : 0;
+	respond(response, nlohmann::json{{"decoded", decoded}, {"events", events}});
+}
+
 void onSecrets(obs_data_t *, obs_data_t *response, void *priv)
 {
 	auto *v = static_cast<Vendor *>(priv);
@@ -269,6 +314,8 @@ void registerSmokeVendor(std::shared_ptr<DockSmokeState> state, SmokeActions act
 		obs_websocket_vendor_register_request(vendor, "mic-start", onMicStart, g_vendor) &&
 		obs_websocket_vendor_register_request(vendor, "mic-stop", onMicStop, g_vendor) &&
 		obs_websocket_vendor_register_request(vendor, "mic", onMic, g_vendor) &&
+		obs_websocket_vendor_register_request(vendor, "sound-play", onSoundPlay, g_vendor) &&
+		obs_websocket_vendor_register_request(vendor, "sound", onSound, g_vendor) &&
 		obs_websocket_vendor_register_request(vendor, "secrets", onSecrets, g_vendor);
 	blog(ok ? LOG_INFO : LOG_WARNING, "[certifried-bridge] smoke: vendor certifried-smoke %s (CF_SMOKE=1)",
 	     ok ? "registered" : "could not register its requests");

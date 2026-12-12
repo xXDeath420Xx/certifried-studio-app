@@ -11,12 +11,12 @@
 import { spawn, execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, openSync, readSync, closeSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, openSync, readSync, closeSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from '../../tools/measure/lib/obs-client.mjs';
-import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck, micTapCheck } from './lib/checks.mjs';
+import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck, micTapCheck, soundCheck } from './lib/checks.mjs';
 import { prepareFixture, makePassword } from './lib/fixture.mjs';
 import { parseArgs, formatReport, attachCommand, smokeFileText } from './lib/report.mjs';
 
@@ -461,6 +461,37 @@ async function micTapSmoke(client) {
   }
 }
 
+// Task 2.10: Studio's sounds through the bridge's native player. The voice fixture is put in Studio's own Sounds folder
+// (<config root>\studio\Sounds, served by studio-engine's /sounds/ to the bridge's session cookie); the vendor's
+// sound-play sends sound.play for it at volume 0 on the default device through the bridge's own handler.
+async function soundSmoke(client, configRoot) {
+  const dir = join(configRoot, 'studio', 'Sounds');
+  mkdirSync(dir, { recursive: true });
+  copyFileSync(join(HERE, 'fixtures', 'voice-hello.wav'), join(dir, 'cf-smoke-sound.wav'));
+  const sound = async () => {
+    const r = await smokeVendor(client, 'sound');
+    return { decoded: Number(r.decoded) || 0, events: Array.isArray(r.events) ? r.events : [] };
+  };
+  // Plays `name` as `id`; waits up to `ms` for its end (ended or error), then 1 s more for anything after it.
+  const playOne = async (name, id, ms) => {
+    const t0 = Date.now();
+    if (!(await smokeVendor(client, 'sound-play', { name, id })).started) return { events: [], decoded: 0, ms: 0 };
+    let s = await sound();
+    const mine = () => s.events.filter((e) => e?.id === id);
+    while (Date.now() - t0 < ms && !mine().some((e) => e?.event !== 'sound.started')) {
+      await sleep(100);
+      s = await sound();
+    }
+    const took = Date.now() - t0;
+    await sleep(1000);
+    s = await sound();
+    return { events: mine(), decoded: s.decoded, ms: took };
+  };
+  const played = await playOne('cf-smoke-sound.wav', 'smoke-sound-1', 15000);
+  const missing = await playOne('cf-smoke-missing.wav', 'smoke-sound-2', 10000);
+  return { played, missing };
+}
+
 async function run(args) {
   const checks = [];
   const add = (name, pass, detail) => checks.push({ name, pass: !!pass, detail });
@@ -586,6 +617,12 @@ async function run(args) {
           add('mic-tap', r.pass, r.detail);
           console.log(`smoke: mic-tap: ${r.detail}`);
         } catch (e) { add('mic-tap', false, e.message); }
+        // 20 sound (Task 2.10)
+        try {
+          const r = soundCheck(await soundSmoke(client, configRoot));
+          add('sound', r.pass, r.detail);
+          console.log(`smoke: sound: ${r.detail}`);
+        } catch (e) { add('sound', false, e.message); }
         // this run's tokens and dock keys, as hashes, for no-secrets-on-disk
         try { secretHashes = new Set(vendorList((await smokeVendor(client, 'secrets')).hashes, 'sha256')); } catch { /* reported below */ }
         // Give the UI a moment to see the stop signal before the window is closed.
@@ -598,7 +635,7 @@ async function run(args) {
         add('studio-dock-after-restart', false, 'no websocket');
         add('server-docks-local', false, 'no websocket');
         add('read-shortcut', false, 'no websocket'); add('link-second-copy', false, 'no websocket');
-        add('mic-tap', false, 'no websocket');
+        add('mic-tap', false, 'no websocket'); add('sound', false, 'no websocket');
       }
 
       // 9 clean-exit

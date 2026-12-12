@@ -249,3 +249,22 @@ export function micTapCheck({ steps, frames }) {
   if (!(Number(frames) >= 10)) return { pass: false, detail: `only ${Number(frames) || 0} PCM frames reached studio-engine (want >= 10)` };
   return { pass: true, detail: `${list.map((s) => `${s.name}: ${s.detail ?? 'ok'}`).join('; ')}; ${frames} PCM frames` };
 }
+
+// Task 2.10: a sound from studio-engine's /sounds/ through the bridge's sound.play. With an audio device it says
+// sound.started then sound.ended; on a CI runner (no audio device) it must say playback_error, cleanly, after its bytes
+// were fetched (session cookie) and decoded. Either way exactly one end, never a hang. A sound the engine does not have
+// says unsupported_or_missing_file.
+export function soundCheck({ played, missing } = {}) {
+  const names = (r) => (Array.isArray(r?.events) ? r.events : []).map((e) => (e?.event === 'sound.error' ? `error:${e?.reason ?? ''}` : String(e?.event ?? '').replace(/^sound\./, '')));
+  const p = names(played);
+  const m = names(missing);
+  const ends = p.filter((n) => n !== 'started');
+  let playedOk = '';
+  if (p.length === 2 && p[0] === 'started' && p[1] === 'ended') playedOk = `started, ended after ${played.ms} ms`;
+  else if (ends.length === 1 && ends[0] === 'error:playback_error' && p[p.length - 1] === 'error:playback_error' && p.length <= 2 && Number(played?.decoded) >= 1) {
+    playedOk = `decoded, then playback_error (no audio device) after ${played.ms} ms`;
+  }
+  if (!playedOk) return { pass: false, detail: `played: ${p.join(', ') || 'no events'} (decoded ${Number(played?.decoded) || 0})` };
+  if (m.length !== 1 || m[0] !== 'error:unsupported_or_missing_file') return { pass: false, detail: `missing: ${m.join(', ') || 'no events'}` };
+  return { pass: true, detail: `played: ${playedOk}; missing: unsupported_or_missing_file` };
+}

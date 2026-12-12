@@ -21,6 +21,10 @@
 //                 it only while Studio's voice commands are on); mic-stop -> {started}   mic.stop the same way
 //   mic           -> {frames, states:[{state, reason}]}   mic PCM frames the link took for studio-engine this run, and
 //                 every mic.state sent (reason "" for none)
+//   sound-play {name, id} -> {started}   sound.play through the bridge's own handler (Task 2.10) of
+//                 http://127.0.0.1:<engine port>/sounds/<name> at volume 0 to the default device (name: 1-64 of
+//                 [A-Za-z0-9._-]); sound -> {decoded, events:[{event, id, reason}]}   sounds decoded this run and every
+//                 sound.started / sound.ended / sound.error sent (reason "" for none)
 //   secrets       -> {hashes:[{sha256}]}   SHA-256 (hex, of the UTF-8 text) of every studio-engine token and dock key
 //                 the bridge saw this run, for the scan of the config folder after exit
 //
@@ -46,6 +50,8 @@ struct SmokeActions {
 	std::function<void(const std::string &path)> readShortcut;
 	std::function<void(const std::string &deviceId)> micStart;
 	std::function<void()> micStop;
+	std::function<void(const std::string &name, const std::string &id)> soundPlay;
+	std::function<int()> soundsDecoded; // any thread
 };
 
 // Made-up dock keys, random for each run (sbk_ + 22 base64url characters, as real ones): the local one is only ever

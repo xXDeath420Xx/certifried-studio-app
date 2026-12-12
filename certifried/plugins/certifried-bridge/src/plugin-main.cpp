@@ -3,9 +3,11 @@
 // CertiFried server docks and Studio's tray items (Task 2.7, docks/studio-docks.hpp, tray/tray-items.hpp), and the
 // native services Studio's Electron features need (Task 2.8, services/): file dialogs, automation questions, the
 // clipboard, shortcut files, global hotkeys, start with Windows, and certifried-studio:// links; and voice commands'
-// microphone, an OBS audio source tapped as 16 kHz mono PCM16 (Task 2.9, audio/mic-tap.hpp).
+// microphone, an OBS audio source tapped as 16 kHz mono PCM16 (Task 2.9, audio/mic-tap.hpp); and Studio's sounds and
+// PC feedback tones, played natively on the chosen Windows output device (Task 2.10, audio/sound-player.hpp).
 
 #include "audio/mic-tap.hpp"
+#include "audio/sound-player.hpp"
 #include "docks/dock-rules.hpp"
 #include "docks/studio-docks.hpp"
 #include "engine/host-link.hpp"
@@ -101,6 +103,9 @@ std::string g_pendingLink;
 
 // Task 2.9. Made once in startEngine; never deleted (mic-tap.hpp). Its callbacks run on its own worker thread.
 cf::MicTap *g_mic = nullptr;
+// Task 2.10. Made once in startEngine; never deleted (its methods hold a reference to it; shutdown() at exit stops it).
+// Its callbacks run on its own threads.
+cf::SoundPlayer *g_sound = nullptr;
 
 std::set<std::string> g_unhandledLogged;
 // False from OBS_FRONTEND_EVENT_EXIT on: work posted by the engine's threads is then dropped.
@@ -382,6 +387,10 @@ void startEngine()
 				if (g_mic) {
 					g_mic->detach();
 				}
+				// Its sounds too (no events: that engine is gone); the next engine gets a new session.
+				if (g_sound) {
+					g_sound->engineGone();
+				}
 				if (g_hotkeys) {
 					g_hotkeys->unregisterAll();
 				}
@@ -401,6 +410,9 @@ void startEngine()
 		onUi([port, token]() {
 			if (g_docks) {
 				g_docks->engineReady(port, token);
+			}
+			if (g_sound) {
+				g_sound->engineReady(port, token);
 			}
 			// After the status callback (the supervisor sets Ready first), so the link goes out now.
 			if (!g_pendingLink.empty()) {
@@ -484,6 +496,24 @@ void startEngine()
 	}
 	cf::addMicMethods(g_hostMethods, *g_mic);
 
+	// Task 2.10: Studio's sounds. Shut down by stopEngine before the supervisor goes (its events write to it).
+	cf::SoundPlayer::Callbacks sound;
+	sound.event = [engine, smoke](const std::string &event, const nlohmann::json &data) {
+		engine->sendEvent(event, data);
+		if (smoke) {
+			const auto id = data.find("id");
+			const auto reason = data.find("reason");
+			std::lock_guard<std::mutex> lock(smoke->mutex);
+			smoke->soundEvents.push_back(
+				{event, id != data.end() && id->is_string() ? id->get<std::string>() : "",
+				 reason != data.end() && reason->is_string() ? reason->get<std::string>() : ""});
+		}
+	};
+	if (!g_sound) {
+		g_sound = new cf::SoundPlayer(std::move(sound));
+	}
+	cf::addSoundMethods(g_hostMethods, *g_sound);
+
 	g_engine->start();
 }
 
@@ -497,6 +527,9 @@ void stopEngine(std::chrono::milliseconds grace)
 	// Before the supervisor: the tap's callbacks write to it. Also takes the tap off its OBS source.
 	if (g_mic) {
 		g_mic->shutdown();
+	}
+	if (g_sound) {
+		g_sound->shutdown();
 	}
 	if (g_engine) {
 		g_engine->stop(grace);
@@ -727,6 +760,21 @@ void obs_module_post_load(void)
 		};
 		actions.micStop = []() {
 			onUi([]() { g_hostMethods.dispatch("mic.stop", nlohmann::json::object(), cf::Reply()); });
+		};
+		// Task 2.10: sound.play of one of the engine's own sounds, through the same handler the engine's request
+		// reaches, silent (volume 0) on the default device.
+		actions.soundPlay = [](const std::string &name, const std::string &id) {
+			onUi([name, id]() {
+				const std::string src = "http://127.0.0.1:" + std::to_string(g_engineStatus.httpPort) +
+							"/sounds/" + name;
+				g_hostMethods.dispatch(
+					"sound.play",
+					nlohmann::json{{"id", id}, {"src", src}, {"volume", 0}, {"sinkId", "default"}},
+					cf::Reply());
+			});
+		};
+		actions.soundsDecoded = []() {
+			return g_sound ? g_sound->decodedSounds() : 0;
 		};
 		cf::registerSmokeVendor(g_smoke, std::move(actions));
 	}

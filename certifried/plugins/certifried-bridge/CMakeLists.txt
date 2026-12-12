@@ -2,11 +2,16 @@ cmake_minimum_required(VERSION 3.28...3.30)
 
 find_package(Qt6 REQUIRED Core Widgets Network)
 find_package(nlohmann_json 3.11 REQUIRED)
+# Studio's sounds (Task 2.10) decode with the FFmpeg OBS's own build uses (.deps, FFmpeg 8): the import libraries bind to
+# avcodec-62.dll, avformat-62.dll, avutil-60.dll and swresample-6.dll, the very DLLs the official package ships in
+# bin/64bit (n8.1.2), so the app ships no second copy.
+find_package(FFmpeg 8.0 REQUIRED COMPONENTS avcodec avformat avutil swresample)
 
 # Pure logic with no libobs, so the unit tests link without OBS: the updater (versions, GitHub release JSON,
 # pending/installed bookkeeping, SHA-256), the studio-engine link (frames, restart backoff, host methods and
 # message routing, handshake and engine-log lines), the docks' and tray items' rules, and the native services' request
-# shapes, Electron accelerators and link rules (Task 2.8), and the voice mic tap's resampler and rules (Task 2.9).
+# shapes, Electron accelerators and link rules (Task 2.8), the voice mic tap's resampler and rules (Task 2.9), and the
+# sound output's request shapes, device choice, session cookie, mix and PC feedback tones (Task 2.10).
 add_library(certifried-bridge-core STATIC)
 target_sources(
   certifried-bridge-core
@@ -15,6 +20,10 @@ target_sources(
     src/audio/mic-rules.hpp
     src/audio/resampler.cpp
     src/audio/resampler.hpp
+    src/audio/sound-rules.cpp
+    src/audio/sound-rules.hpp
+    src/audio/tones.cpp
+    src/audio/tones.hpp
     src/docks/dock-rules.cpp
     src/docks/dock-rules.hpp
     src/docks/page-guard.hpp.in
@@ -64,6 +73,14 @@ target_sources(
   PRIVATE
     src/audio/mic-tap.cpp
     src/audio/mic-tap.hpp
+    src/audio/sound-decoder.cpp
+    src/audio/sound-decoder.hpp
+    src/audio/sound-fetch.cpp
+    src/audio/sound-fetch.hpp
+    src/audio/sound-player.cpp
+    src/audio/sound-player.hpp
+    src/audio/wasapi-out.cpp
+    src/audio/wasapi-out.hpp
     src/docks/studio-docks.cpp
     src/docks/studio-docks.hpp
     src/engine/host-shell.cpp
@@ -114,11 +131,17 @@ target_link_libraries(
     OBS::browser-panels
     Qt::Widgets
     Qt::Network
+    FFmpeg::avcodec
+    FFmpeg::avformat
+    FFmpeg::avutil
+    FFmpeg::swresample
+    avrt
     bcrypt
     advapi32
     ole32
     shell32
     user32
+    winhttp
 )
 
 configure_file(cmake/windows/obs-module.rc.in certifried-bridge.rc)

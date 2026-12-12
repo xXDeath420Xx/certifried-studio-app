@@ -91,6 +91,12 @@ struct DockSmokeState {
 	nlohmann::json shortcut;             // the last read-shortcut reply ({id, result} or {id, error}), or null
 	int micFrames = 0;                   // mic PCM frames the link took for studio-engine (Task 2.9, plugin-main)
 	std::vector<std::pair<std::string, std::string>> micStates; // every mic.state sent: {state, reason}
+	struct SoundEvent {
+		std::string event; // sound.started, sound.ended or sound.error
+		std::string id;
+		std::string reason; // sound.error only
+	};
+	std::vector<SoundEvent> soundEvents; // every sound event sent (Task 2.10, plugin-main)
 };
 
 // One dock's widget: a status text (and at times an action button) until its page has loaded, then the page.
