@@ -253,6 +253,14 @@ WsEnsureResult ensureWebsocketConfigFile(const fs::path &file, const std::functi
 			return r;
 		}
 		r.generated = !hadPassword;
+		if (current.status == WsFileStatus::Ok) {
+			const auto isTrue = [&](const char *key) {
+				const auto it = current.json.find(key);
+				return it != current.json.end() && it->is_boolean() && it->get<bool>();
+			};
+			r.forcedServer = !isTrue("server_enabled");
+			r.forcedAuth = !isTrue("auth_required");
+		}
 		if (current.status == WsFileStatus::Ok && ensured == current.json) {
 			r.ok = true;
 			r.message = "obs-websocket's config.json already has the server on with a password";
@@ -260,6 +268,8 @@ WsEnsureResult ensureWebsocketConfigFile(const fs::path &file, const std::functi
 			std::string error;
 			if (!writeFileAtomically(file, dumpConfig(ensured), &error)) {
 				r.generated = false;
+				r.forcedServer = false;
+				r.forcedAuth = false;
 				r.message = "obs-websocket's config.json could not be written (" + error + ")";
 				return r;
 			}

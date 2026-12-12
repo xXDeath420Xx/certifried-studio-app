@@ -4,7 +4,8 @@
 // out) fills a "CertiFried Studio" submenu:
 //   - in the app's tray menu, just above Exit, when the main window has a QSystemTrayIcon (OBS makes one whenever
 //     Windows has a notification area, also when the person hides the icon in Settings);
-//   - else under Tools -> "CertiFried Studio".
+//   - else in Tools -> "CertiFried Studio", the one submenu the bridge shares (it also holds the websocket switch,
+//     Task 2.11): Studio's items go at its top, above a separator, and only they are replaced or greyed out.
 // A click sends the engine tray.click {id}. While studio-engine is not running the submenu is greyed out (a click
 // would reach no one). Qt thread only.
 
@@ -25,7 +26,8 @@ class TrayItems {
 public:
 	using Click = std::function<void(const std::string &id)>;
 
-	explicit TrayItems(Click click);
+	// `toolsMenu` gives the shared Tools -> "CertiFried Studio" submenu (made on first use; may give nullptr).
+	TrayItems(Click click, std::function<QMenu *()> toolsMenu);
 	~TrayItems();
 	TrayItems(const TrayItems &) = delete;
 	TrayItems &operator=(const TrayItems &) = delete;
@@ -43,9 +45,12 @@ private:
 	void attach();
 
 	Click click_;
-	QPointer<QMenu> menu_;
-	QPointer<QAction> separator_;   // ours, under the submenu in the tray menu
-	QPointer<QAction> toolsAction_; // Tools -> CertiFried Studio, when there is no tray icon
+	std::function<QMenu *()> toolsMenu_;
+	QPointer<QMenu> menu_;                     // ours, in the tray menu
+	QPointer<QAction> separator_;              // ours, under the submenu in the tray menu
+	QPointer<QMenu> host_;                     // the shared Tools submenu, when there is no tray icon (not ours)
+	QPointer<QAction> hostSeparator_;          // ours, under Studio's items in host_
+	std::vector<QPointer<QAction>> hostItems_; // ours, Studio's items in host_
 	bool running_ = false;
 	bool closed_ = false;
 };

@@ -92,6 +92,10 @@ cf::EngineStatus g_engineStatus;
 // Task 2.7. Made at obs_module_post_load (docks) and at the first tray.set (tray). Qt thread only.
 std::unique_ptr<cf::Docks> g_docks;
 std::unique_ptr<cf::TrayItems> g_tray;
+// Tools -> "CertiFried Studio": one submenu, shared by the websocket switch (Task 2.11) and, when there is no tray icon,
+// Studio's tray items (Task 2.7). Parented to the main window. Qt thread only.
+QPointer<QMenu> g_toolsMenu;
+QMenu *toolsMenu();
 std::shared_ptr<cf::DockSmokeState> g_smoke; // CF_SMOKE=1 only
 // The CertiFried dock pages found in this app's own user.ini ExtraBrowserDocks at start (their addresses hold a dock
 // key; memory only). Studio asks for them (docks.imported) and names the ones it took (docks.importDone).
@@ -290,11 +294,13 @@ void addDockMethods()
 			return;
 		}
 		if (!g_tray) {
-			g_tray = std::make_unique<cf::TrayItems>([](const std::string &id) {
-				if (g_engine) {
-					g_engine->sendEvent("tray.click", nlohmann::json{{"id", id}});
-				}
-			});
+			g_tray = std::make_unique<cf::TrayItems>(
+				[](const std::string &id) {
+					if (g_engine) {
+						g_engine->sendEvent("tray.click", nlohmann::json{{"id", id}});
+					}
+				},
+				toolsMenu);
 			g_tray->setEngineRunning(g_engineStatus.state == cf::EngineState::Ready);
 		}
 		g_tray->set(items);
@@ -624,17 +630,30 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 	}
 }
 
+// The shared Tools -> "CertiFried Studio" submenu, made on first use; nullptr when the frontend gives no Tools entry.
+QMenu *toolsMenu()
+{
+	if (!g_toolsMenu) {
+		auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+		auto *tools = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("CertiFried Studio"));
+		if (!tools) {
+			return nullptr;
+		}
+		g_toolsMenu = new QMenu(QStringLiteral("CertiFried Studio"), main);
+		tools->setMenu(g_toolsMenu);
+	}
+	return g_toolsMenu;
+}
+
 // Task 2.11: Tools > CertiFried Studio > "Allow other devices to control the app (websocket)". It sets "cf_allow_lan"
 // in obs-websocket's config.json; rule W01 reads it when the server starts, so it takes effect after a restart.
 void addWebsocketMenu(const fs::path &wsFile, bool allowLan)
 {
 	auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
-	auto *tools = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("CertiFried Studio"));
-	if (!tools) {
+	QMenu *menu = toolsMenu();
+	if (!menu) {
 		return;
 	}
-	auto *menu = new QMenu(main);
-	tools->setMenu(menu);
 	QAction *lan = menu->addAction(QStringLiteral("Allow other devices to control the app (websocket)"));
 	lan->setCheckable(true);
 	lan->setChecked(allowLan);
@@ -721,7 +740,23 @@ bool obs_module_load(void)
 					L"obs-websocket" / L"config.json";
 		const cf::WsEnsureResult ws = cf::ensureWebsocketConfigFile(wsFile);
 		blog(ws.ok ? LOG_INFO : LOG_WARNING, "[certifried-bridge] websocket: %s", ws.message.c_str());
+		if (ws.forcedServer || ws.forcedAuth) {
+			blog(LOG_INFO, "[certifried-bridge] websocket: %s%s%s back on (Studio connects through it)",
+			     ws.forcedServer ? "the server" : "", ws.forcedServer && ws.forcedAuth ? " and " : "",
+			     ws.forcedAuth ? "the password check" : "");
+		}
 		addWebsocketMenu(wsFile, ws.allowLan);
+	}
+
+	// Rule M01 made Local\CertiFriedStudio-App before anything loaded; Electron Studio 0.2.32 refuses to start only
+	// while it can open it (OpenMutexW SYNCHRONIZE). If it is missing, say so: Electron Studio would not see this app.
+	if (HANDLE app = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\CertiFriedStudio-App")) {
+		CloseHandle(app);
+	} else {
+		blog(LOG_WARNING,
+		     "[certifried-bridge] Local\\CertiFriedStudio-App cannot be opened (%lu): Electron Studio would not see "
+		     "that this app runs",
+		     GetLastError());
 	}
 
 	// certifried-studio:// links from a second copy (rules D01-D03), as early as possible: that copy waits at most 5 s.

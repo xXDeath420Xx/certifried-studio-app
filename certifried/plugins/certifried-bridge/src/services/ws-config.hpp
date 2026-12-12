@@ -64,6 +64,10 @@ struct WsEnsureResult {
 	bool written = false;   // the file was (re)written
 	bool generated = false; // a new password was made
 	bool allowLan = false;  // "cf_allow_lan": true in the file
+	// The file was there and had the server or auth not on (turned off in obs-websocket's settings, or obs-websocket's
+	// own first-run file, which has the server off): turned back on. The bridge logs one line for it.
+	bool forcedServer = false;
+	bool forcedAuth = false;
 	std::string message;    // for the log; never the password
 };
 

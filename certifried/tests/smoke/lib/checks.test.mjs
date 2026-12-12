@@ -354,7 +354,7 @@ test('wsPasswordCheck: the generated password connects and a wrong one is refuse
 });
 
 test('refusalCheck: the box titled exactly "CertiFried Studio", never the main window, exit 0, no app log', () => {
-  const good = { titles: ['CertiFried Studio'], exitCode: 0, newLogs: 0, blocker: 'held' };
+  const good = { titles: ['CertiFried Studio'], exitCode: 0, newLogs: 0, blocker: 'held', sentinel: { ran: true, before: 0, left: 0 } };
   assert.equal(refusalCheck(good).pass, true);
   assert.equal(refusalCheck({ ...good, titles: ['CertiFried Studio', 'CertiFried Studio 33.0.3-cf.41 - Profile: Smoke - Scenes: Smoke'] }).pass, false);
   assert.equal(refusalCheck({ ...good, titles: [] }).pass, false);
@@ -363,5 +363,9 @@ test('refusalCheck: the box titled exactly "CertiFried Studio", never the main w
   assert.equal(refusalCheck({ ...good, exitCode: 1 }).pass, false);
   assert.equal(refusalCheck({ ...good, newLogs: 1 }).pass, false);
   assert.equal(refusalCheck({ ...good, blocker: null }).pass, false);
+  assert.equal(refusalCheck({ ...good, sentinel: undefined }).pass, false);
+  assert.equal(refusalCheck({ ...good, sentinel: { ran: false, before: 0, left: 0 } }).pass, false);
+  assert.match(refusalCheck({ ...good, sentinel: { ran: true, before: 0, left: 1 } }).detail, /unclean shutdown/);
+  assert.equal(refusalCheck({ ...good, sentinel: { ran: true, before: 1, left: 0 } }).pass, false);
   assert.equal(refusalCheck({}).pass, false);
 });

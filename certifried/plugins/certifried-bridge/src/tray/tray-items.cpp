@@ -28,7 +28,11 @@ QAction *exitAction(QMenu *trayMenu)
 
 } // namespace
 
-TrayItems::TrayItems(Click click) : click_(std::move(click)) {}
+TrayItems::TrayItems(Click click, std::function<QMenu *()> toolsMenu)
+	: click_(std::move(click)),
+	  toolsMenu_(std::move(toolsMenu))
+{
+}
 
 TrayItems::~TrayItems()
 {
@@ -37,7 +41,7 @@ TrayItems::~TrayItems()
 
 void TrayItems::attach()
 {
-	if (menu_ || closed_) {
+	if (menu_ || host_ || closed_) {
 		return;
 	}
 	auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
@@ -58,42 +62,64 @@ void TrayItems::attach()
 		separator_ = trayMenu->insertSeparator(exit);
 		return;
 	}
-	// No tray icon (no notification area): Tools -> CertiFried Studio.
-	auto *action = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction(kMenuTitle.toUtf8().constData()));
-	if (!action) {
+	// No tray icon (no notification area): the shared Tools -> CertiFried Studio submenu, Studio's items at its top.
+	QMenu *host = toolsMenu_ ? toolsMenu_() : nullptr;
+	if (!host) {
 		return;
 	}
-	menu_ = new QMenu(kMenuTitle, main);
-	action->setMenu(menu_);
-	toolsAction_ = action;
+	host_ = host;
+	const auto actions = host->actions();
+	hostSeparator_ = host->insertSeparator(actions.isEmpty() ? nullptr : actions.first());
+	hostSeparator_->setVisible(false);
 }
 
 void TrayItems::set(const std::vector<TrayItem> &items)
 {
 	attach();
-	if (!menu_) {
+	if (menu_) {
+		menu_->clear();
+	} else if (host_ && hostSeparator_) {
+		for (const QPointer<QAction> &old : hostItems_) {
+			if (old) {
+				delete old.data();
+			}
+		}
+		hostItems_.clear();
+	} else {
 		return;
 	}
-	menu_->clear();
 	for (const TrayItem &item : items) {
 		// '&' would be read as a keyboard shortcut marker
 		QString label = QString::fromStdString(item.label);
 		label.replace(QLatin1Char('&'), QStringLiteral("&&"));
-		QAction *action = menu_->addAction(label);
-		action->setEnabled(item.enabled);
+		QAction *action = nullptr;
+		if (menu_) {
+			action = menu_->addAction(label);
+			action->setEnabled(item.enabled);
+		} else {
+			action = new QAction(label, host_);
+			host_->insertAction(hostSeparator_, action);
+			action->setProperty("cfEnabled", item.enabled);
+			action->setEnabled(running_ && item.enabled);
+			hostItems_.emplace_back(action);
+		}
 		const std::string id = item.id;
-		QObject::connect(action, &QAction::triggered, menu_, [this, id]() {
+		QObject::connect(action, &QAction::triggered, action, [this, id]() {
 			if (click_) {
 				click_(id);
 			}
 		});
 	}
-	menu_->setEnabled(running_ && !items.empty());
+	if (menu_) {
+		menu_->setEnabled(running_ && !items.empty());
+	} else {
+		hostSeparator_->setVisible(!items.empty());
+	}
 }
 
 const char *TrayItems::place() const
 {
-	return separator_ ? "tray" : toolsAction_ ? "tools" : "";
+	return separator_ ? "tray" : host_ ? "tools" : "";
 }
 
 void TrayItems::setEngineRunning(bool running)
@@ -101,6 +127,11 @@ void TrayItems::setEngineRunning(bool running)
 	running_ = running;
 	if (menu_) {
 		menu_->setEnabled(running_ && !menu_->actions().isEmpty());
+	}
+	for (const QPointer<QAction> &action : hostItems_) {
+		if (action) {
+			action->setEnabled(running_ && action->property("cfEnabled").toBool());
+		}
 	}
 }
 
@@ -110,9 +141,16 @@ void TrayItems::close()
 		return;
 	}
 	closed_ = true;
-	// Deleting an action takes it out of every menu; deleting the submenu also takes out its own entry.
-	if (toolsAction_) {
-		delete toolsAction_.data();
+	// Deleting an action takes it out of every menu; deleting the submenu also takes out its own entry. The shared Tools
+	// submenu is not ours: only Studio's items and our separator leave it.
+	for (const QPointer<QAction> &action : hostItems_) {
+		if (action) {
+			delete action.data();
+		}
+	}
+	hostItems_.clear();
+	if (hostSeparator_) {
+		delete hostSeparator_.data();
 	}
 	if (separator_) {
 		delete separator_.data();

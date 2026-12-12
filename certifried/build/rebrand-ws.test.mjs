@@ -126,25 +126,38 @@ test('W02: obs-websocket reads config.json again in obs_module_post_load, before
   assert.ok(t.indexOf('_config->Load(migratedConfig);') < post, 'the upstream load in obs_module_load stays');
 });
 
-test('M01: claims Local\\CertiFriedStudio-App first, then refuses on the Electron mutex or a CertiFried Studio.exe in this session', () => {
+test('M01: claims Local\\CertiFriedStudio-App first (shared header), then refuses while Electron Studio runs', () => {
   const { text } = applied();
   const t = text.M01;
   const at = (s) => { const i = t.indexOf(s); assert.ok(i >= 0, s); return i; };
   assert.ok(at('bool cf_claim_app_instance(void)') < at('RunOnceMutex CheckIfAlreadyRunning(bool &already_running)'));
+  // The checks come from the header the bridge's unit test also runs (relative to frontend/utility/).
+  assert.ok(at('#include "../../certifried/shared/app-exclusion.hpp"') < at('bool cf_claim_app_instance(void)'));
   const fn = t.slice(at('bool cf_claim_app_instance(void)'), at('RunOnceMutex CheckIfAlreadyRunning(bool &already_running)'));
-  // Claim first, then check.
-  assert.ok(fn.indexOf('CreateMutexW(nullptr, FALSE, L"Local\\\\CertiFriedStudio-App")') < fn.indexOf('cf_electron_studio_running()'));
-  assert.match(t, /OpenMutexW\(SYNCHRONIZE, FALSE, L"Local\\\\CertiFriedStudio-Electron"\)/);
-  // The process check: the exact image name (never our own certifried-studio.exe), in this Windows session only.
-  assert.match(t, /_wcsicmp\(entry\.szExeFile, L"CertiFried Studio\.exe"\) == 0/);
-  assert.match(t, /ProcessIdToSessionId\(entry\.th32ProcessID, &other\) && other == session/);
-  assert.ok(!/certifried-studio\.exe/i.test(t.slice(at('static bool cf_electron_studio_process_running'), at('bool cf_claim_app_instance(void)'))));
+  // Claim first, then check; a mutex that cannot be made is logged and the app goes on.
+  assert.ok(fn.indexOf('cf_exclusion::createAppMutex(cf_exclusion::kAppMutex, &error)') < fn.indexOf('cf_exclusion::electronStudioRunning()'));
+  assert.match(fn, /if \(!cf_app_mutex\)\n\t\t\tblog\(LOG_WARNING, /);
   // A quitting Electron Studio gets a bounded moment (10 x 200 ms), never an endless wait.
   assert.match(fn, /for \(int i = 0; running && i < 10; i\+\+\) \{\n\t\tSleep\(200\);/);
   // On refusal: our mutex released before the box, the brief's exact box, false.
   const refuse = fn.slice(fn.indexOf('if (cf_app_mutex) {'));
   assert.ok(refuse.indexOf('CloseHandle(cf_app_mutex);') < refuse.indexOf('QMessageBox::warning('));
   assert.match(fn, /QMessageBox::warning\(nullptr, QStringLiteral\("CertiFried Studio"\),\n\t\t\t     QStringLiteral\("CertiFried Studio \(the older app\) is running\. Quit it from its tray icon, then open this one\."\)\);\n\treturn false;/);
+});
+
+test('certifried/shared/app-exclusion.hpp: the names, the SDDL, access denied counts as running, sessions without a process handle', () => {
+  const h = readFileSync(join(REPO, 'certifried', 'shared', 'app-exclusion.hpp'), 'utf8');
+  // Electron Studio 0.2.32 (exclusive.js) uses exactly these names and OpenMutexW(SYNCHRONIZE).
+  assert.match(h, /kAppMutex = L"Local\\\\CertiFriedStudio-App";/);
+  assert.match(h, /kElectronMutex = L"Local\\\\CertiFriedStudio-Electron";/);
+  assert.match(h, /kElectronImage = L"CertiFried Studio\.exe";/);
+  assert.match(h, /return L"O:" \+ userSid \+ L"D:P\(A;;0x00100000;;;" \+ userSid \+ L"\)";/);
+  assert.match(h, /CreateMutexExW\(&sa, name, 0, SYNCHRONIZE\)/);
+  assert.match(h, /OpenMutexW\(SYNCHRONIZE, FALSE, name\);[\s\S]*return GetLastError\(\) == ERROR_ACCESS_DENIED;/);
+  assert.match(h, /WTSEnumerateProcessesW\(WTS_CURRENT_SERVER_HANDLE, 0, 1, &info, &count\)/);
+  assert.match(h, /info\[i\]\.SessionId == session && info\[i\]\.pProcessName &&\n\t\t\t_wcsicmp\(info\[i\]\.pProcessName, image\) == 0/);
+  assert.ok(!/ProcessIdToSessionId\(info|OpenProcess\(/.test(h), 'no process handle is needed to see another process');
+  assert.ok(!/L"[^"]*certifried-studio\.exe/i.test(h), "never our own exe name as a literal");
 });
 
 test('M02: run_program refuses before the single-instance check and the link hand-off, and returns 0 (a normal exit)', () => {

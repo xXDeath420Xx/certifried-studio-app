@@ -182,7 +182,7 @@ int main()
 		CHECK(cf::readWebsocketConfig(dir / L"no-such-folder" / L"config.json").status ==
 		      cf::WsFileStatus::Absent);
 		const auto r = cf::ensureWebsocketConfigFile(file);
-		CHECK(r.ok && r.written && r.generated && !r.allowLan);
+		CHECK(r.ok && r.written && r.generated && !r.allowLan && !r.forcedServer && !r.forcedAuth); // no file: nothing "back on"
 		CHECK(r.message.find("password") != std::string::npos);
 		const auto f = cf::readWebsocketConfig(file);
 		CHECK(f.status == cf::WsFileStatus::Ok);
@@ -202,12 +202,29 @@ int main()
 		writeAll(file, R"({"alerts_enabled":true,"auth_required":false,"first_load":false,"server_enabled":false,)"
 			       R"("server_password":"Owner-Pass-1","server_port":42069})");
 		const auto r = cf::ensureWebsocketConfigFile(file);
-		CHECK(r.ok && r.written && !r.generated);
+		CHECK(r.ok && r.written && !r.generated && r.forcedServer && r.forcedAuth);
 		const json j = cf::readWebsocketConfig(file).json;
 		CHECK(j["server_password"] == "Owner-Pass-1" && j["server_port"] == 42069);
 		CHECK(j["auth_required"] == true && j["server_enabled"] == true && j["alerts_enabled"] == true);
 		CHECK(r.message.find("Owner-Pass-1") == std::string::npos);
 		CHECK(onlyFile(dir, {L"config.json"}));
+	}
+
+	// The real first run: obs-websocket (a core module, loaded before the bridge) finds no config.json, makes its own
+	// 16-character password and saves the file with the server off. The bridge keeps that password and turns the server
+	// on (forcedServer: the one-line log).
+	{
+		writeAll(file, R"({"alerts_enabled":false,"auth_required":true,"first_load":false,"server_enabled":false,)"
+			       R"("server_password":"Ab3dEf6hIj9kLm2n","server_port":4455})");
+		const auto r = cf::ensureWebsocketConfigFile(file, []() -> std::string {
+			CHECK(false); // obs-websocket's own password is kept
+			return "Abcdefghijklmnop01234567";
+		});
+		CHECK(r.ok && r.written && !r.generated && r.forcedServer && !r.forcedAuth);
+		const json j = cf::readWebsocketConfig(file).json;
+		CHECK(j["server_password"] == "Ab3dEf6hIj9kLm2n" && j["server_enabled"] == true && j["auth_required"] == true);
+		const auto again = cf::ensureWebsocketConfigFile(file);
+		CHECK(again.ok && !again.written && !again.forcedServer && !again.forcedAuth);
 	}
 
 	// A UTF-8 BOM (Notepad) still reads.

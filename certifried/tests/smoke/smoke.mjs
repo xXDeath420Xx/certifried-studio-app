@@ -643,15 +643,21 @@ async function fakeElectronProcess(dir) {
 
 // Task 2.11 (rules M01, M02): with Electron Studio's sign in place (`blocker`), the app shows only its refusal box,
 // titled "CertiFried Studio", never the main window. The box is closed as a person would (CloseMainWindow); the app
-// must then exit 0, having written no log (OBS never started).
-async function refusedStart(exe, binDir, logsDir, blocker) {
+// must then exit 0, having written no log (OBS never started). Started without --multi, like a person would, so OBS's
+// crash sentinel is made (<config root>\.sentinel\run_<uuid>, by the OBSApp before the refusal) and must be gone
+// again: a refused start must not make the next start ask about an unclean shutdown.
+async function refusedStart(exe, binDir, configRoot, blocker) {
+  const logsDir = join(configRoot, 'logs');
+  const sentinelDir = join(configRoot, '.sentinel');
   const countLogs = () => (existsSync(logsDir) ? readdirSync(logsDir).filter((f) => f.endsWith('.txt')).length : 0);
+  const sentinels = () => (existsSync(sentinelDir) ? readdirSync(sentinelDir).filter((f) => f.startsWith('run_')).length : 0);
   let held;
   try { held = await blocker(); } catch (e) { return { pass: false, detail: `could not set up: ${e.message}` }; }
   const logsBefore = countLogs();
   const titles = new Set();
   let exitCode = null;
-  const app = spawn(exe, ['--multi', '--profile', 'Smoke', '--collection', 'Smoke'], { cwd: binDir, stdio: 'ignore', windowsHide: false });
+  const sentinelsBefore = sentinels();
+  const app = spawn(exe, ['--profile', 'Smoke', '--collection', 'Smoke'], { cwd: binDir, stdio: 'ignore', windowsHide: false });
   const exited = new Promise((r) => { app.once('exit', (code) => r(code)); app.once('error', () => r(-1)); });
   const title = async () => {
     try { return (await ps(`(Get-Process -Id ${app.pid} -ErrorAction SilentlyContinue).MainWindowTitle`)).trim(); } catch { return ''; }
@@ -680,7 +686,10 @@ async function refusedStart(exe, binDir, logsDir, blocker) {
     }
     await held.release();
   }
-  return refusalCheck({ titles: [...titles], exitCode, newLogs: countLogs() - logsBefore, blocker: held.what });
+  return refusalCheck({
+    titles: [...titles], exitCode, newLogs: countLogs() - logsBefore, blocker: held.what,
+    sentinel: { ran: existsSync(sentinelDir), before: sentinelsBefore, left: sentinels() },
+  });
 }
 
 async function run(args) {
@@ -903,7 +912,7 @@ async function run(args) {
       ['refused-electron-process', () => fakeElectronProcess(join(scratchRoot, 'electron-studio'))],
     ]) {
       try {
-        const r = await refusedStart(exe, binDir, logsDir, blocker);
+        const r = await refusedStart(exe, binDir, configRoot, blocker);
         add(name, r.pass, r.detail);
         console.log(`smoke: ${name}: ${r.detail}`);
       } catch (e) { add(name, false, e.message); }

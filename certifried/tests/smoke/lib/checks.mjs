@@ -332,7 +332,9 @@ export function wsPasswordCheck({ config, connected, wrongRefused } = {}) {
 // Task 2.11 (rules M01, M02): a start while Electron Studio "runs" (its mutex, or a process named CertiFried Studio.exe,
 // `blocker` says which was in place) shows only the refusal box, titled exactly "CertiFried Studio", never the main window
 // ("CertiFried Studio <version> - ..."); after the box is closed the app exits 0, and it wrote no log (OBS never started).
-export function refusalCheck({ titles, exitCode, newLogs, blocker } = {}) {
+// sentinel: {ran, before, left}: OBS's crash sentinel folder exists (the start made its run_ file) and no run_ file is
+// left (the refused start removed its own; `before` must be 0 for that to mean anything).
+export function refusalCheck({ titles, exitCode, newLogs, blocker, sentinel } = {}) {
   const seen = Array.isArray(titles) ? titles : [];
   const box = seen.includes('CertiFried Studio');
   const main = seen.filter((t) => t !== 'CertiFried Studio');
@@ -342,5 +344,8 @@ export function refusalCheck({ titles, exitCode, newLogs, blocker } = {}) {
   else if (!box) why = 'no refusal box';
   else if (exitCode !== 0) why = exitCode === null ? 'still running after the box was closed' : `exited ${exitCode}`;
   else if (newLogs !== 0) why = `${newLogs} new app log(s): OBS started`;
-  return why ? { pass: false, detail: why } : { pass: true, detail: `${blocker}: the refusal box, then exit 0; no main window, no app log` };
+  else if (!sentinel || sentinel.before !== 0) why = `crash sentinel: ${sentinel ? `${sentinel.before} run_ file(s) before the start` : 'not checked'}`;
+  else if (!sentinel.ran) why = 'crash sentinel: no .sentinel folder (the sentinel path did not run)';
+  else if (sentinel.left !== 0) why = `crash sentinel: ${sentinel.left} run_ file(s) left: the next start would report an unclean shutdown`;
+  return why ? { pass: false, detail: why } : { pass: true, detail: `${blocker}: the refusal box, then exit 0; no main window, no app log, no crash sentinel left` };
 }
