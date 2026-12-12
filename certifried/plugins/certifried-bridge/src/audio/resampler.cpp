@@ -98,13 +98,11 @@ void Resampler::push(const float *const *planes, std::size_t frames)
 		return;
 	}
 	in_.reserve(in_.size() + frames);
-	const float scale = 1.0f / (float)channels_;
+	const float *left = planes[0];
+	const float *right = channels_ >= 2 ? planes[1] : nullptr;
 	for (std::size_t i = 0; i < frames; ++i) {
-		float sum = 0.0f;
-		for (int c = 0; c < channels_; ++c) {
-			sum += planes[c] ? planes[c][i] : 0.0f;
-		}
-		in_.push_back(sum * scale);
+		const float l = left ? left[i] : 0.0f;
+		in_.push_back(channels_ >= 2 ? 0.5f * (l + (right ? right[i] : 0.0f)) : l);
 	}
 	produce();
 }
@@ -115,13 +113,9 @@ void Resampler::pushInterleaved(const float *samples, std::size_t frames)
 		return;
 	}
 	in_.reserve(in_.size() + frames);
-	const float scale = 1.0f / (float)channels_;
 	for (std::size_t i = 0; i < frames; ++i) {
-		float sum = 0.0f;
-		for (int c = 0; c < channels_; ++c) {
-			sum += samples[i * channels_ + c];
-		}
-		in_.push_back(sum * scale);
+		const float *frame = samples + i * channels_;
+		in_.push_back(channels_ >= 2 ? 0.5f * (frame[0] + frame[1]) : frame[0]);
 	}
 	produce();
 }

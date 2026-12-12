@@ -204,7 +204,58 @@ int main()
 		CHECK(rs.ready() == 0);
 	}
 
-	// Channels are mixed to mono by their mean: opposite channels cancel.
+	// A stereo mic in a 5.1 or 7.1 OBS mix: libobs fills only FL/FR for a stereo source
+	// (libobs/media-io/audio-resampler-ffmpeg.c), so the mono mix is 0.5 * (FL + FR) and the other channels do not
+	// count. The level and the tone equal the stereo case (a mean over 6 or 8 channels would be 9.5-12 dB quieter).
+	{
+		const auto stereo = sine(48000, 2, 1000.0, amp, 1.0);
+		Resampler rs(48000, 2);
+		std::vector<float> stereoLevels;
+		const auto ref = run(rs, stereo, {480}, &stereoLevels);
+		for (int channels : {6, 8}) {
+			std::vector<std::vector<float>> planes(channels, std::vector<float>(stereo[0].size(), 0.0f));
+			planes[0] = stereo[0];
+			planes[1] = stereo[1];
+			Resampler r(48000, channels);
+			std::vector<float> levels;
+			const auto out = run(r, planes, {480}, &levels);
+			CHECK(out == ref);
+			CHECK(levels == stereoLevels);
+			const double gain = db(rms(out, 2048) / inRms);
+			std::printf("48k %d ch (stereo mic) 1 kHz: %.3f dB\n", channels, gain);
+			CHECK(gain > -1.0 && gain < 1.0);
+			CHECK(db(toneAmp(out, 2048, 1000.0) / amp) > -1.0);
+
+			// Interleaved the same.
+			std::vector<float> inter(stereo[0].size() * channels, 0.0f);
+			for (std::size_t i = 0; i < stereo[0].size(); ++i) {
+				inter[i * channels] = stereo[0][i];
+				inter[i * channels + 1] = stereo[1][i];
+			}
+			Resampler ri(48000, channels);
+			std::vector<std::int16_t> outI;
+			for (std::size_t at = 0; at < stereo[0].size(); at += 480) {
+				ri.pushInterleaved(inter.data() + at * channels, 480);
+				std::int16_t frame[Resampler::kFrameSamples];
+				float level = 0;
+				while (ri.pop(frame, level)) {
+					outI.insert(outI.end(), frame, frame + Resampler::kFrameSamples);
+				}
+			}
+			CHECK(outI == ref);
+		}
+	}
+
+	// A mono mix stays as it is.
+	{
+		const auto mono = sine(48000, 1, 1000.0, amp, 1.0);
+		Resampler r(48000, 1);
+		const auto out = run(r, mono, {480});
+		const double gain = db(rms(out, 2048) / inRms);
+		CHECK(gain > -1.0 && gain < 1.0);
+	}
+
+	// Channels are mixed to mono as 0.5 * (FL + FR): opposite channels cancel.
 	{
 		auto in = sine(48000, 2, 1000.0, amp, 0.5);
 		for (float &v : in[1]) {

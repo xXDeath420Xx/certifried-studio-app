@@ -5,7 +5,9 @@
 // (desktop/studio/src/renderer/voice-worklet.js: an AudioContext at 16 kHz, then 512-sample Int16 chunks and an RMS
 // level). studio-engine accepts only that frame (engine/frame.hpp kPcmSamples).
 //
-//   - The channels are mixed to mono (their mean), as Chromium does for a channelCount 1 microphone.
+//   - Mono is taken as it is; with 2 or more channels the mono mix is 0.5 * (FL + FR), the front pair only. OBS's mix
+//     may be 5.1 or 7.1 while the mic is stereo or mono: libobs then fills only FL/FR for it
+//     (libobs/media-io/audio-resampler-ffmpeg.c), so a mean over all channels would make it 9.5-12 dB quieter.
 //   - The rate is changed with a Kaiser-windowed sinc low-pass (cut-off 0.475 x the lower rate, about 80 dB stop band
 //     at 0.5 x 16 kHz + 1 kHz and beyond), evaluated at the exact rational output positions (no drift).
 //   - Each output frame is converted by toPcm16 (the worklet's formula).
@@ -33,7 +35,8 @@ public:
 	int inRate() const { return inRate_; }
 	int channels() const { return channels_; }
 
-	// Planar float input: planes[0 .. channels-1], each `frames` samples long (OBS's audio_data).
+	// Planar float input: planes[0 .. channels-1], each `frames` samples long (OBS's audio_data). Only planes 0 and 1
+	// are read (see above).
 	void push(const float *const *planes, std::size_t frames);
 	// Interleaved float input: frames * channels samples.
 	void pushInterleaved(const float *samples, std::size_t frames);
