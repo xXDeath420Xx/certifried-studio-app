@@ -108,7 +108,8 @@ std::string checkRunScript(std::wstring_view file, const std::vector<std::wstrin
 	const auto unsafe = [](std::wstring_view s) {
 		return hasControl(s) || s.find_first_of(L"%\"") != std::wstring_view::npos;
 	};
-	if (file.empty() || unsafe(file) || !isFullDrivePath(file)) {
+	// A ':' after the drive would name an alternate data stream (C:\x.txt:s.bat).
+	if (file.empty() || unsafe(file) || !isFullDrivePath(file) || file.find(L':', 2) != std::wstring_view::npos) {
 		return "Studio runs only a batch file named by its full drive path, without % or quotes in it";
 	}
 	const std::wstring ext = file.size() >= 4 ? lowered(file.substr(file.size() - 4)) : std::wstring();

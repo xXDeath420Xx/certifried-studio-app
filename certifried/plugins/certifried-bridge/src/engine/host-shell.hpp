@@ -15,6 +15,9 @@
 //                                                 or a control character in the path or an argument, or not a batch
 //                                                 file: 'protected'; Windows failed: 'failed'
 //
+// Any of them: at most 64 calls wait for the worker; one more is answered 'busy' at once (a call stuck in Windows holds
+// the rest), and after stop 'host_stopping'.
+//
 // The calls run on one worker thread (COM apartment-threaded, no OLE1 DDE, as the engine's shell-worker.js), so a slow
 // target never stalls the Qt thread; the reply is sent from there when Windows answers. Windows only.
 //
@@ -35,7 +38,7 @@ class ShellWorker;
 std::shared_ptr<ShellWorker> addShellMethods(HostMethods &methods);
 
 // Runs `job` on the worker's thread (COM apartment-threaded), after the calls already queued. False when the worker is
-// gone or stopping (the job is dropped). Task 2.8's shell.readShortcut runs here too.
+// gone or stopping, or 64 calls already wait (the job is dropped). Task 2.8's shell.readShortcut runs here too.
 bool postToShellWorker(const std::weak_ptr<ShellWorker> &worker, std::function<void()> job);
 
 // Ends the worker: waits up to 1 s for a call in progress, then leaves it (a call stuck in Windows cannot be stopped;

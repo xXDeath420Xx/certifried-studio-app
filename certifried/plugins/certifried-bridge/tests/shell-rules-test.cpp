@@ -92,6 +92,7 @@ int main()
 	CHECK(!cf::checkRunScript(L"\\\\?\\C:\\scene.bat", {}, L"").empty());
 	CHECK(!cf::checkRunScript(L"C:\\100%\\scene.bat", {}, L"").empty());
 	CHECK(!cf::checkRunScript(L"C:\\x\"\\scene.bat", {}, L"").empty());
+	CHECK(!cf::checkRunScript(L"C:\\x\\notes.txt:hidden.bat", {}, L"").empty()); // an alternate data stream
 	CHECK(!cf::checkRunScript(L"C:\\x\n\\scene.bat", {}, L"").empty());
 	CHECK(!cf::checkRunScript(L"C:\\Tools\\scene.bat", {L"%PATH%"}, L"").empty());
 	CHECK(!cf::checkRunScript(L"C:\\Tools\\scene.bat", {L"50%"}, L"").empty());

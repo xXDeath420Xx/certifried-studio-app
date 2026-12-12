@@ -35,7 +35,7 @@ std::string checkLaunch(std::wstring_view file, const std::vector<std::wstring> 
 			std::wstring_view comSpec = std::wstring_view());
 
 // shell.runScript (Task 2.10b, ruling R20b): "" when it may run, else the refusal text. `file` is a batch file (.bat,
-// .cmd) named by its full drive path; cwd as checkLaunch's. Neither the path nor any argument may hold % (cmd expands
+// .cmd) named by its full drive path (no ':' after the drive: an alternate data stream); cwd as checkLaunch's. Neither the path nor any argument may hold % (cmd expands
 // %VAR% even inside quotes), a quote (it would end the quoted part) or a control character (CR and LF end cmd's
 // command; C0, DEL, C1).
 std::string checkRunScript(std::wstring_view file, const std::vector<std::wstring> &args, std::wstring_view cwd);
