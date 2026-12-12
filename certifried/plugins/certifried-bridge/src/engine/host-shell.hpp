@@ -8,12 +8,19 @@
 //   shell.launch {file, args[], cwd?, hidden?}  -> {pid}; wrong types: error 'bad_params'; refused: error
 //                                                 'protected' (also cmd.exe, %ComSpec%, PowerShell); Windows failed:
 //                                                 error 'failed'
+//   shell.runScript {file, args[], cwd?}        (Task 2.10b) a batch file (.bat, .cmd) by its full drive path, run by
+//                                                 Windows' own <System32>\cmd.exe, hidden, with every argument quoted
+//                                                 for cmd (shell-rules.hpp scriptCommandLine) -> {pid} (cmd's); wrong
+//                                                 types or a line over cmd's 8191 characters: 'bad_params'; % or a quote
+//                                                 or a control character in the path or an argument, or not a batch
+//                                                 file: 'protected'; Windows failed: 'failed'
 //
 // The calls run on one worker thread (COM apartment-threaded, no OLE1 DDE, as the engine's shell-worker.js), so a slow
 // target never stalls the Qt thread; the reply is sent from there when Windows answers. Windows only.
 //
-// Phase (b), Task 2.10's Studio landing: Studio's pc-run, programs, openPath and openExternal switch to these methods,
-// and the job changes from SILENT_BREAKAWAY_OK to BREAKAWAY_OK, so the engine's own helpers stay in the job.
+// Phase (b), Task 2.10b: Studio's pc-run, programs, openPath, openExternal and showItemInFolder use these methods in the
+// app; once that engine is pinned, the job changes from SILENT_BREAKAWAY_OK to BREAKAWAY_OK, so the engine's own helpers
+// stay in the job.
 
 #include "engine/host-methods.hpp"
 
@@ -24,7 +31,7 @@ namespace cf {
 
 class ShellWorker;
 
-// Registers shell.open and shell.launch on `methods`. The returned worker must outlive their use; stop it at exit.
+// Registers shell.open, shell.launch and shell.runScript on `methods`. The returned worker must outlive their use; stop it at exit.
 std::shared_ptr<ShellWorker> addShellMethods(HostMethods &methods);
 
 // Runs `job` on the worker's thread (COM apartment-threaded), after the calls already queued. False when the worker is

@@ -80,7 +80,7 @@ fs::path g_configRoot;
 fs::path g_pluginDir; // <config root>\plugin_config\certifried-bridge
 // The engine's requests, by method. Tasks 2.7-2.10 register handlers; anything else answers 'unknown_method'.
 cf::HostMethods g_hostMethods;
-std::shared_ptr<cf::ShellWorker> g_shell; // shell.open / shell.launch run here, outside the engine's job
+std::shared_ptr<cf::ShellWorker> g_shell; // the shell.* host methods run here, outside the engine's job
 std::unique_ptr<cf::Supervisor> g_engine;
 // The engine's last status ("Studio is starting…", "…restarting…"); the Studio dock shows its text meanwhile.
 cf::EngineStatus g_engineStatus;

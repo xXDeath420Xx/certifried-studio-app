@@ -101,6 +101,53 @@ std::string checkLaunch(std::wstring_view file, const std::vector<std::wstring> 
 	return std::string();
 }
 
+std::string checkRunScript(std::wstring_view file, const std::vector<std::wstring> &args, std::wstring_view cwd)
+{
+	// % (cmd expands %VAR% even inside quotes), a quote (it would end the quoted part), a control character (CR and LF
+	// end cmd's command).
+	const auto unsafe = [](std::wstring_view s) {
+		return hasControl(s) || s.find_first_of(L"%\"") != std::wstring_view::npos;
+	};
+	if (file.empty() || unsafe(file) || !isFullDrivePath(file)) {
+		return "Studio runs only a batch file named by its full drive path, without % or quotes in it";
+	}
+	const std::wstring ext = file.size() >= 4 ? lowered(file.substr(file.size() - 4)) : std::wstring();
+	if (ext != L".bat" && ext != L".cmd") {
+		return "Studio runs only batch files (.bat, .cmd) this way";
+	}
+	if (!cwd.empty() && (hasControl(cwd) || !isFullDrivePath(cwd))) {
+		return "The batch file's folder must be a full drive path";
+	}
+	for (const auto &a : args) {
+		if (unsafe(a)) {
+			return "A batch file argument must not hold %, a quote or a control character";
+		}
+	}
+	return std::string();
+}
+
+std::wstring scriptCommandLine(std::wstring_view cmdExe, std::wstring_view file, const std::vector<std::wstring> &args)
+{
+	std::wstring out = quoteArg(cmdExe);
+	out += L" /d /v:off /s /c \"\"";
+	out += file;
+	out.push_back(L'"');
+	for (const auto &a : args) {
+		out += L" \"";
+		out += a;
+		// Backslashes before the closing quote, doubled: "C:\dir\\" reads back as C:\dir\ for a program the script
+		// passes "%1" to (CommandLineToArgvW); cmd itself treats backslashes as text.
+		std::size_t trailing = 0;
+		while (trailing < a.size() && a[a.size() - 1 - trailing] == L'\\') {
+			++trailing;
+		}
+		out.append(trailing, L'\\');
+		out.push_back(L'"');
+	}
+	out.push_back(L'"');
+	return out;
+}
+
 std::wstring quoteArg(std::wstring_view arg)
 {
 	if (arg.empty()) {

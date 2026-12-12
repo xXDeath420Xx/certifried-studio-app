@@ -34,6 +34,7 @@ namespace {
 
 constexpr std::size_t kMaxArgs = 256;
 constexpr std::size_t kMaxCommandLine = 32000; // CreateProcessW's limit is 32767 characters
+constexpr std::size_t kMaxScriptLine = 8191;   // cmd.exe's own command-line limit
 
 // Strict UTF-8 to UTF-16: invalid input is refused, not replaced.
 bool toWide(const std::string &in, std::wstring &out)
@@ -72,6 +73,63 @@ bool optionalString(const json &params, const char *key, std::wstring &out)
 		return true;
 	}
 	return it->is_string() && toWide(it->get<std::string>(), out);
+}
+
+// "args": missing or null (none), else an array of at most kMaxArgs strings: false for anything else.
+bool optionalArgs(const json &params, std::vector<std::wstring> &out)
+{
+	out.clear();
+	const auto a = params.find("args");
+	if (a == params.end() || a->is_null()) {
+		return true;
+	}
+	if (!a->is_array() || a->size() > kMaxArgs) {
+		return false;
+	}
+	for (const json &item : *a) {
+		std::wstring w;
+		if (!item.is_string() || !toWide(item.get<std::string>(), w)) {
+			return false;
+		}
+		out.push_back(std::move(w));
+	}
+	return true;
+}
+
+// Windows' own cmd.exe (<System32>\cmd.exe), never %ComSpec% or one found on PATH; "" when Windows will not say.
+std::wstring systemCmd()
+{
+	wchar_t buf[MAX_PATH];
+	const UINT n = GetSystemDirectoryW(buf, static_cast<UINT>(std::size(buf)));
+	return n > 0 && n < std::size(buf) ? std::wstring(buf, n) + L"\\cmd.exe" : std::wstring();
+}
+
+// Starts `cmd` (lpApplicationName `app`) outside studio-engine's job and answers {pid} or 'failed'. Runs on the worker.
+void startProcess(const std::wstring &app, const std::wstring &cmd, const std::wstring &cwd, bool hidden, DWORD flags,
+		  const Reply &reply)
+{
+	std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+	buf.push_back(L'\0');
+	STARTUPINFOW si{};
+	si.cb = sizeof(si);
+	if (hidden) {
+		si.dwFlags = STARTF_USESHOWWINDOW;
+		si.wShowWindow = SW_HIDE;
+	}
+	PROCESS_INFORMATION pi{};
+	const BOOL ok = CreateProcessW(app.c_str(), buf.data(), nullptr, nullptr, FALSE,
+				       flags | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT |
+					       CREATE_DEFAULT_ERROR_MODE,
+				       nullptr, cwd.empty() ? nullptr : cwd.c_str(), &si, &pi);
+	if (!ok) {
+		const DWORD e = GetLastError();
+		reply.fail("failed", "Windows could not start it (error " + std::to_string(e) + ")");
+		return;
+	}
+	const DWORD pid = pi.dwProcessId;
+	CloseHandle(pi.hThread);
+	CloseHandle(pi.hProcess);
+	reply.ok(json{{"pid", pid}});
 }
 
 } // namespace
@@ -212,19 +270,9 @@ std::shared_ptr<ShellWorker> addShellMethods(HostMethods &methods)
 		if (shapeOk) {
 			const auto f = params.find("file");
 			shapeOk = f != params.end() && f->is_string() && toWide(f->get<std::string>(), file) &&
-				  optionalString(params, "cwd", cwd);
+				  optionalString(params, "cwd", cwd) && optionalArgs(params, args);
 		}
 		if (shapeOk) {
-			const auto a = params.find("args");
-			if (a != params.end() && !a->is_null()) {
-				shapeOk = a->is_array() && a->size() <= kMaxArgs;
-				for (std::size_t i = 0; shapeOk && i < a->size(); ++i) {
-					const json &item = (*a)[i];
-					std::wstring w;
-					shapeOk = item.is_string() && toWide(item.get<std::string>(), w);
-					args.push_back(std::move(w));
-				}
-			}
 			const auto h = params.find("hidden");
 			if (h != params.end() && !h->is_null()) {
 				shapeOk = shapeOk && h->is_boolean();
@@ -247,31 +295,48 @@ std::shared_ptr<ShellWorker> addShellMethods(HostMethods &methods)
 			reply.fail("bad_params", "the program's arguments are too long");
 			return;
 		}
+		// As Node's spawn({detached: true}): its own process group, no console shared with the app.
 		const bool queued = post([file, cwd, cmd, hidden, reply] {
-			std::vector<wchar_t> buf(cmd.begin(), cmd.end());
-			buf.push_back(L'\0');
-			STARTUPINFOW si{};
-			si.cb = sizeof(si);
-			if (hidden) {
-				si.dwFlags = STARTF_USESHOWWINDOW;
-				si.wShowWindow = SW_HIDE;
-			}
-			PROCESS_INFORMATION pi{};
-			// As Node's spawn({detached: true}): its own process group, no console shared with the app.
-			const BOOL ok = CreateProcessW(file.c_str(), buf.data(), nullptr, nullptr, FALSE,
-						       CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS |
-							       CREATE_UNICODE_ENVIRONMENT | CREATE_DEFAULT_ERROR_MODE,
-						       nullptr, cwd.empty() ? nullptr : cwd.c_str(), &si, &pi);
-			if (!ok) {
-				const DWORD e = GetLastError();
-				reply.fail("failed", "Windows could not start it (error " + std::to_string(e) + ")");
-				return;
-			}
-			const DWORD pid = pi.dwProcessId;
-			CloseHandle(pi.hThread);
-			CloseHandle(pi.hProcess);
-			reply.ok(json{{"pid", pid}});
+			startProcess(file, cmd, cwd, hidden, DETACHED_PROCESS, reply);
 		});
+		if (!queued) {
+			reply.fail("host_stopping", "the app is closing");
+		}
+	});
+
+	methods.add("shell.runScript", [post](const json &params, Reply reply) {
+		std::wstring file, cwd;
+		std::vector<std::wstring> args;
+		bool shapeOk = params.is_object();
+		if (shapeOk) {
+			const auto f = params.find("file");
+			shapeOk = f != params.end() && f->is_string() && toWide(f->get<std::string>(), file) &&
+				  optionalString(params, "cwd", cwd) && optionalArgs(params, args);
+		}
+		if (!shapeOk) {
+			reply.fail("bad_params",
+				   "shell.runScript needs {file: string, args?: [strings], cwd?: string}");
+			return;
+		}
+		const std::string refused = checkRunScript(file, args, cwd);
+		if (!refused.empty()) {
+			reply.fail("protected", refused);
+			return;
+		}
+		const std::wstring cmdExe = systemCmd();
+		if (cmdExe.empty()) {
+			reply.fail("failed", "Windows did not say where its cmd.exe is");
+			return;
+		}
+		std::wstring cmd = scriptCommandLine(cmdExe, file, args);
+		if (cmd.size() > kMaxScriptLine) {
+			reply.fail("bad_params", "the batch file's arguments are too long");
+			return;
+		}
+		// Hidden, as Studio ran scripts (windowsHide): cmd gets a console without a window, which the console programs
+		// the script starts share (DETACHED_PROCESS would give each of them a new, visible console).
+		const bool queued = post(
+			[cmdExe, cwd, cmd, reply] { startProcess(cmdExe, cmd, cwd, true, CREATE_NO_WINDOW, reply); });
 		if (!queued) {
 			reply.fail("host_stopping", "the app is closing");
 		}

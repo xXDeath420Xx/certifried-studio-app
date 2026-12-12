@@ -1,6 +1,7 @@
 #include "check.hpp"
 #include "engine/shell-rules.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -76,6 +77,50 @@ int main()
 	CHECK(cf::quoteArg(L"tab\there") == L"\"tab\there\"");
 	CHECK(cf::commandLine(L"C:\\Program Files\\A\\a.exe", {L"--x", L"C:\\My Files\\v.mp4"}) ==
 	      L"\"C:\\Program Files\\A\\a.exe\" --x \"C:\\My Files\\v.mp4\"");
+
+	// shell.runScript (Task 2.10b): a batch file (.bat, .cmd) by its full drive path; no %, quote or control character in
+	// the path or any argument (cmd expands %VAR% even inside quotes; a quote would end the quoted part).
+	CHECK(cf::checkRunScript(L"C:\\Tools\\scene.bat", {L"one", L"two words", L"a&b|c>d<e^f(g)h!i"}, L"C:\\Tools")
+		      .empty());
+	CHECK(cf::checkRunScript(L"D:/My Scripts/Go Live.CMD", {}, L"").empty());
+	CHECK(cf::checkRunScript(L"C:\\a&b (x)\\run.bat", {L""}, L"").empty()); // metacharacters stay inside quotes
+	CHECK(!cf::checkRunScript(L"C:\\Tools\\app.exe", {}, L"").empty());
+	CHECK(!cf::checkRunScript(L"C:\\Tools\\script.ps1", {}, L"").empty());
+	CHECK(!cf::checkRunScript(L"C:\\Tools\\scene.bat.txt", {}, L"").empty());
+	CHECK(!cf::checkRunScript(L"scene.bat", {}, L"").empty());
+	CHECK(!cf::checkRunScript(L"\\\\server\\share\\scene.bat", {}, L"").empty());
+	CHECK(!cf::checkRunScript(L"\\\\?\\C:\\scene.bat", {}, L"").empty());
+	CHECK(!cf::checkRunScript(L"C:\\100%\\scene.bat", {}, L"").empty());
+	CHECK(!cf::checkRunScript(L"C:\\x\"\\scene.bat", {}, L"").empty());
+	CHECK(!cf::checkRunScript(L"C:\\x\n\\scene.bat", {}, L"").empty());
+	CHECK(!cf::checkRunScript(L"C:\\Tools\\scene.bat", {L"%PATH%"}, L"").empty());
+	CHECK(!cf::checkRunScript(L"C:\\Tools\\scene.bat", {L"50%"}, L"").empty());
+	CHECK(!cf::checkRunScript(L"C:\\Tools\\scene.bat", {L"a\"&calc&\""}, L"").empty());
+	CHECK(!cf::checkRunScript(L"C:\\Tools\\scene.bat", {L"a\r\ncalc"}, L"").empty());
+	CHECK(!cf::checkRunScript(L"C:\\Tools\\scene.bat", {L"a\ncalc"}, L"").empty());
+	CHECK(!cf::checkRunScript(L"C:\\Tools\\scene.bat", {std::wstring(L"a\0b", 3)}, L"").empty());
+	CHECK(!cf::checkRunScript(L"C:\\Tools\\scene.bat", {L"tab\there"}, L"").empty());
+	CHECK(!cf::checkRunScript(L"C:\\Tools\\scene.bat", {L"x\x85y"}, L"").empty()); // C1 control
+	CHECK(!cf::checkRunScript(L"C:\\Tools\\scene.bat", {}, L"Tools").empty());
+	CHECK(!cf::checkRunScript(L"C:\\Tools\\scene.bat", {}, L"\\\\server\\x").empty());
+
+	// The command line for cmd.exe: /d (no AutoRun), /v:off (no !VAR!), /s /c with the whole command in one more pair of
+	// quotes that /s strips; the script and every argument quoted, so & | < > ^ ( ) stay text. Backslashes before the
+	// closing quote are doubled (a program the script hands "%1" to reads them back as typed).
+	const std::wstring cmd = L"C:\\Windows\\system32\\cmd.exe";
+	CHECK(cf::scriptCommandLine(cmd, L"C:\\Tools\\scene.bat", {}) ==
+	      L"C:\\Windows\\system32\\cmd.exe /d /v:off /s /c \"\"C:\\Tools\\scene.bat\"\"");
+	CHECK(cf::scriptCommandLine(cmd, L"C:\\a&b\\x.cmd", {L"one", L"two words", L"a&calc", L"", L"C:\\dir\\"}) ==
+	      L"C:\\Windows\\system32\\cmd.exe /d /v:off /s /c \"\"C:\\a&b\\x.cmd\" \"one\" \"two words\" \"a&calc\" \"\" "
+	      L"\"C:\\dir\\\\\"\"");
+	CHECK(cf::scriptCommandLine(L"C:\\Win Dows\\cmd.exe", L"C:\\x.bat", {L"^|<>()!"}) ==
+	      L"\"C:\\Win Dows\\cmd.exe\" /d /v:off /s /c \"\"C:\\x.bat\" \"^|<>()!\"\"");
+	// Every quote on the line comes in pairs: after each argument cmd is outside quotes again, so no argument can end
+	// another's quoted part (arguments holding a quote are refused above).
+	{
+		const std::wstring line = cf::scriptCommandLine(cmd, L"C:\\x.bat", {L"a b", L"c&d", L"e\\"});
+		CHECK(std::count(line.begin(), line.end(), L'"') % 2 == 0);
+	}
 
 	// openPath's error texts (engine electron-shim.js openError).
 	CHECK(cf::shellOpenError(2, 0) == "The file or folder was not found");

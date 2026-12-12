@@ -10,6 +10,9 @@
 //                                 a program (.exe) named by its full drive path, started by the app (CreateProcessW),
 //                                 outside the job. Paths follow pc-run.js FULL_PATH_RE: never relative, drive-relative, a
 //                                 device path or a share.
+//   shell.runScript {file, args[], cwd?}
+//                                 (Task 2.10b) a batch file run by Windows' own cmd.exe with every argument quoted for
+//                                 cmd (checkRunScript, scriptCommandLine), outside the job.
 
 #include <cstdint>
 #include <string>
@@ -30,6 +33,21 @@ std::string checkOpenTarget(std::wstring_view target);
 // whatever `comSpec` (%ComSpec%) names, because an argument would become code there.
 std::string checkLaunch(std::wstring_view file, const std::vector<std::wstring> &args, std::wstring_view cwd,
 			std::wstring_view comSpec = std::wstring_view());
+
+// shell.runScript (Task 2.10b, ruling R20b): "" when it may run, else the refusal text. `file` is a batch file (.bat,
+// .cmd) named by its full drive path; cwd as checkLaunch's. Neither the path nor any argument may hold % (cmd expands
+// %VAR% even inside quotes), a quote (it would end the quoted part) or a control character (CR and LF end cmd's
+// command; C0, DEL, C1).
+std::string checkRunScript(std::wstring_view file, const std::vector<std::wstring> &args, std::wstring_view cwd);
+
+// The command line that runs a checked batch file through cmd.exe:
+//   <cmdExe> /d /v:off /s /c ""<file>" "<arg>" ..."
+// /d: no AutoRun commands; /v:off: no !VAR! expansion; /s /c: cmd strips the outer pair of quotes and runs the rest. The
+// script and every argument are quoted, so cmd's metacharacters (& | < > ^ ( ) !) are text, never commands, and every
+// quote on the line comes in pairs (an argument cannot end another's quoted part). Backslashes before an argument's
+// closing quote are doubled (a program the script passes "%1" to reads them back as typed, as Rust's std does since
+// CVE-2024-24576).
+std::wstring scriptCommandLine(std::wstring_view cmdExe, std::wstring_view file, const std::vector<std::wstring> &args);
 
 // One argument as CommandLineToArgvW reads it back (and as libuv quotes it).
 std::wstring quoteArg(std::wstring_view arg);
