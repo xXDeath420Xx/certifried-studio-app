@@ -238,6 +238,68 @@ std::string sessionFromSetCookie(const std::string &header, int port)
 	return value;
 }
 
+bool soundInputOk(int rate, int channels, bool allowUnknown)
+{
+	const bool rateOk = (rate >= kMinInputRate && rate <= kMaxInputRate) || (allowUnknown && rate == 0);
+	const bool channelsOk = (channels >= 1 && channels <= kMaxInputChannels) || (allowUnknown && channels == 0);
+	return rateOk && channelsOk;
+}
+
+long long projectedOutFrames(long long inFrames, int inRate, int outRate)
+{
+	if (inFrames <= 0 || outRate <= 0) {
+		return 0;
+	}
+	const long long rate = inRate > 0 ? inRate : kMinInputRate;
+	return (inFrames * outRate + rate - 1) / rate;
+}
+
+bool SoundBudget::take(std::size_t n)
+{
+	std::lock_guard<std::mutex> lock(m_);
+	if (n > total_ - used_) {
+		return false;
+	}
+	used_ += n;
+	return true;
+}
+
+void SoundBudget::give(std::size_t n)
+{
+	std::lock_guard<std::mutex> lock(m_);
+	used_ -= std::min(n, used_);
+}
+
+std::size_t SoundBudget::used() const
+{
+	std::lock_guard<std::mutex> lock(m_);
+	return used_;
+}
+
+bool BudgetHold::holdTotal(std::size_t bytes)
+{
+	if (!budget_) {
+		return false;
+	}
+	if (bytes > held_) {
+		if (!budget_->take(bytes - held_)) {
+			return false;
+		}
+	} else if (bytes < held_) {
+		budget_->give(held_ - bytes);
+	}
+	held_ = bytes;
+	return true;
+}
+
+void BudgetHold::release()
+{
+	if (budget_ && held_) {
+		budget_->give(held_);
+	}
+	held_ = 0;
+}
+
 void mixAdd(float *acc, const float *src, std::size_t n, float gain)
 {
 	for (std::size_t i = 0; i < n; ++i) {

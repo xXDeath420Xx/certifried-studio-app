@@ -10,6 +10,8 @@
 #include <nlohmann/json.hpp>
 
 #include <cstddef>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -21,6 +23,74 @@ constexpr const char *kSoundMissing = "unsupported_or_missing_file";
 constexpr const char *kSoundNetwork = "network_error";
 constexpr const char *kSoundDecode = "decode_error";
 constexpr const char *kSoundPlayback = "playback_error";
+
+// Memory. A sound file from studio-engine is at most kMaxSoundFileBytes; every engine fetch in flight, every
+// fetched file still being decoded and every sound's decoded audio together stay within kSoundBudgetBytes. Over either:
+// unsupported_or_missing_file.
+constexpr std::size_t kMaxSoundFileBytes = 64u * 1024 * 1024;
+constexpr std::size_t kSoundBudgetBytes = 256u * 1024 * 1024;
+
+// The input a decoder accepts: 8000..384000 Hz and 1..32 channels (anything else could make the resampler's output
+// enormous: one second at 1 Hz is 48000 output frames per input frame). A rate or channel count of 0 (not known yet) is
+// checked again on every decoded frame.
+constexpr int kMinInputRate = 8000;
+constexpr int kMaxInputRate = 384000;
+constexpr int kMaxInputChannels = 32;
+bool soundInputOk(int rate, int channels, bool allowUnknown);
+
+// Output frames at `outRate` that `inFrames` input frames at `inRate` make, rounded up (plus the resampler's few frames of
+// delay, which callers allow for). inRate <= 0 is treated as the slowest allowed rate.
+long long projectedOutFrames(long long inFrames, int inRate, int outRate);
+
+// A thread-safe byte budget shared by every sound.
+class SoundBudget {
+public:
+	explicit SoundBudget(std::size_t total) : total_(total) {}
+	// Takes n bytes, or nothing (false) when that would go over the total.
+	bool take(std::size_t n);
+	void give(std::size_t n);
+	std::size_t used() const;
+	std::size_t total() const { return total_; }
+
+private:
+	const std::size_t total_;
+	mutable std::mutex m_;
+	std::size_t used_ = 0;
+};
+
+// One sound's share of a budget, given back when it is released or destroyed. Not thread-safe itself (one owner).
+class BudgetHold {
+public:
+	BudgetHold() = default;
+	explicit BudgetHold(std::shared_ptr<SoundBudget> budget) : budget_(std::move(budget)) {}
+	~BudgetHold() { release(); }
+	BudgetHold(const BudgetHold &) = delete;
+	BudgetHold &operator=(const BudgetHold &) = delete;
+	BudgetHold(BudgetHold &&other) noexcept : budget_(std::move(other.budget_)), held_(other.held_)
+	{
+		other.held_ = 0;
+	}
+	BudgetHold &operator=(BudgetHold &&other) noexcept
+	{
+		if (this != &other) {
+			release();
+			budget_ = std::move(other.budget_);
+			held_ = other.held_;
+			other.held_ = 0;
+		}
+		return *this;
+	}
+
+	// Holds `bytes` in all (more is taken, less is given back). False, holding what it held before, when the budget has
+	// no room.
+	bool holdTotal(std::size_t bytes);
+	void release();
+	std::size_t held() const { return held_; }
+
+private:
+	std::shared_ptr<SoundBudget> budget_;
+	std::size_t held_ = 0;
+};
 
 // Sounds playing (or loading) at once. Studio allows 10 overlapping sounds plus its queued one (sound.js MAX_OVERLAP);
 // this is the bridge's own ceiling above that. A sound over it is answered with sound.error playback_error.

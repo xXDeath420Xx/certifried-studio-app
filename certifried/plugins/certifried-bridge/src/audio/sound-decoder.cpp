@@ -8,6 +8,7 @@ extern "C" {
 #include <libavutil/channel_layout.h>
 #include <libavutil/error.h>
 #include <libavutil/mem.h>
+#include <libavutil/samplefmt.h>
 #include <libswresample/swresample.h>
 }
 
@@ -195,13 +196,19 @@ bool SoundDecoder::open(const char *url, std::string &reason)
 			fmt_->streams[i]->discard = AVDISCARD_ALL; // cover art and the like
 		}
 	}
+	const AVCodecParameters *par = fmt_->streams[stream_]->codecpar;
+	if (!soundInputOk(par->sample_rate, par->ch_layout.nb_channels, true)) {
+		reason = kSoundMissing; // e.g. a WAV header saying 1 Hz or 64 channels
+		return false;
+	}
 	codec_ = avcodec_alloc_context3(codec);
 	if (!codec_ || avcodec_parameters_to_context(codec_, fmt_->streams[stream_]->codecpar) < 0) {
 		reason = kSoundMissing;
 		return false;
 	}
 	codec_->pkt_timebase = fmt_->streams[stream_]->time_base;
-	if (avcodec_open2(codec_, codec, nullptr) < 0) {
+	if (avcodec_open2(codec_, codec, nullptr) < 0 ||
+	    !soundInputOk(codec_->sample_rate, codec_->ch_layout.nb_channels, true)) {
 		reason = kSoundMissing;
 		return false;
 	}
@@ -210,9 +217,14 @@ bool SoundDecoder::open(const char *url, std::string &reason)
 
 bool SoundDecoder::convert(const AVFrame *frame, std::vector<float> &out)
 {
+	const int inChannels = frame->ch_layout.nb_channels;
+	if (!soundInputOk(frame->sample_rate, inChannels, false) || frame->nb_samples < 0 ||
+	    projectedOutFrames(frame->nb_samples, frame->sample_rate, kRate) > kMaxDecodeStepFrames) {
+		return false;
+	}
 	AVChannelLayout in{};
-	if (frame->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC || frame->ch_layout.nb_channels <= 0) {
-		av_channel_layout_default(&in, std::max(1, frame->ch_layout.nb_channels));
+	if (frame->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC) {
+		av_channel_layout_default(&in, inChannels);
 	} else if (av_channel_layout_copy(&in, &frame->ch_layout) < 0) {
 		return false;
 	}
@@ -234,24 +246,42 @@ bool SoundDecoder::convert(const AVFrame *frame, std::vector<float> &out)
 		swrChannels_ = in.nb_channels;
 	}
 	av_channel_layout_uninit(&in);
-	const int room = swr_get_out_samples(swr_, frame->nb_samples);
-	if (room < 0) {
+
+	// In pieces of at most 1 s of input (so at most about 1 s of output each).
+	const AVSampleFormat format = (AVSampleFormat)frame->format;
+	const bool planar = av_sample_fmt_is_planar(format) != 0;
+	const int bytes = av_get_bytes_per_sample(format);
+	if (bytes <= 0 || !frame->extended_data) {
 		return false;
 	}
+	const int planes = planar ? inChannels : 1;
+	const int stride = planar ? bytes : bytes * inChannels; // bytes per input frame within a plane
 	const int channels = swrMono_ ? 1 : 2;
-	scratch_.resize((std::size_t)room * channels + channels);
-	uint8_t *dst = reinterpret_cast<uint8_t *>(scratch_.data());
-	const int n = swr_convert(swr_, &dst, room, (const uint8_t *const *)frame->extended_data, frame->nb_samples);
-	if (n < 0) {
-		return false;
-	}
-	if (swrMono_) {
-		for (int i = 0; i < n; ++i) {
-			out.push_back(scratch_[(std::size_t)i]);
-			out.push_back(scratch_[(std::size_t)i]);
+	const uint8_t *in_[kMaxInputChannels];
+	for (int done = 0; done < frame->nb_samples;) {
+		const int n = std::min(frame->nb_samples - done, frame->sample_rate);
+		for (int p = 0; p < planes; ++p) {
+			in_[p] = frame->extended_data[p] + (std::ptrdiff_t)done * stride;
 		}
-	} else {
-		out.insert(out.end(), scratch_.begin(), scratch_.begin() + (std::ptrdiff_t)n * 2);
+		const int room = swr_get_out_samples(swr_, n);
+		if (room < 0) {
+			return false;
+		}
+		scratch_.resize((std::size_t)room * channels + channels);
+		uint8_t *dst = reinterpret_cast<uint8_t *>(scratch_.data());
+		const int got = swr_convert(swr_, &dst, room, in_, n);
+		if (got < 0) {
+			return false;
+		}
+		if (swrMono_) {
+			for (int i = 0; i < got; ++i) {
+				out.push_back(scratch_[(std::size_t)i]);
+				out.push_back(scratch_[(std::size_t)i]);
+			}
+		} else {
+			out.insert(out.end(), scratch_.begin(), scratch_.begin() + (std::ptrdiff_t)got * 2);
+		}
+		done += n;
 	}
 	return true;
 }

@@ -4,6 +4,8 @@
 
 #include <winhttp.h>
 
+#include <algorithm>
+
 namespace cf {
 
 namespace {
@@ -24,7 +26,8 @@ struct Handle {
 } // namespace
 
 LoopbackResponse loopbackGet(int port, const std::string &pathAndQuery, const std::string &cookie, bool readBody,
-			     std::size_t maxBody, const std::atomic<bool> &abort)
+			     std::size_t maxBody, const std::function<bool(std::size_t total)> &reserve,
+			     const std::atomic<bool> &abort)
 {
 	LoopbackResponse r;
 	std::wstring path, cookieLine;
@@ -86,6 +89,24 @@ LoopbackResponse loopbackGet(int port, const std::string &pathAndQuery, const st
 		r.setCookies.push_back(toUtf8(value));
 	}
 	if (readBody && status == 200) {
+		// The declared length first: over the cap or the budget, nothing is read.
+		ULONGLONG declared = 0;
+		DWORD declaredSize = sizeof(declared);
+		const bool hasLength = WinHttpQueryHeaders(request.h,
+							   WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER64,
+							   WINHTTP_HEADER_NAME_BY_INDEX, &declared, &declaredSize,
+							   WINHTTP_NO_HEADER_INDEX) != FALSE;
+		if (hasLength) {
+			if (declared > maxBody) {
+				r.result = LoopbackResponse::Result::TooLarge;
+				return r;
+			}
+			if (reserve && !reserve((std::size_t)declared)) {
+				r.result = LoopbackResponse::Result::OverBudget;
+				return r;
+			}
+			r.body.reserve((std::size_t)declared);
+		}
 		for (;;) {
 			if (abort.load()) {
 				r.result = LoopbackResponse::Result::Aborted;
@@ -98,10 +119,23 @@ LoopbackResponse loopbackGet(int port, const std::string &pathAndQuery, const st
 			if (avail == 0) {
 				break;
 			}
-			if (r.body.size() + avail > maxBody) {
+			const std::size_t limit = hasLength ? (std::size_t)declared : maxBody;
+			if (r.body.size() + avail > limit) {
 				r.result = LoopbackResponse::Result::TooLarge;
 				r.body.clear();
 				return r;
+			}
+			if (!hasLength && r.body.size() + avail > r.body.capacity()) {
+				// No declared length: grow by doubling (up to the cap), and count what is allocated, not only
+				// what is filled.
+				const std::size_t want =
+					std::min(limit, std::max(r.body.size() + avail, r.body.capacity() * 2));
+				if (reserve && !reserve(want)) {
+					r.result = LoopbackResponse::Result::OverBudget;
+					r.body.clear();
+					return r;
+				}
+				r.body.reserve(want);
 			}
 			const std::size_t at = r.body.size();
 			r.body.resize(at + avail);

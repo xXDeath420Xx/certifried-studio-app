@@ -509,6 +509,9 @@ void startEngine()
 				 reason != data.end() && reason->is_string() ? reason->get<std::string>() : ""});
 		}
 	};
+	sound.log = [](const std::string &line) {
+		blog(LOG_INFO, "[certifried-bridge] sound: %s", line.c_str());
+	};
 	if (!g_sound) {
 		g_sound = new cf::SoundPlayer(std::move(sound));
 	}

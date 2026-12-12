@@ -47,25 +47,34 @@ bool deviceGone(HRESULT hr);
 // "0x8889000A" for the log.
 std::string hrText(HRESULT hr);
 
-class WasapiOut {
+// One render stream of 48 kHz interleaved stereo float on one endpoint. WasapiOut is the real one; the sound player
+// takes any (tests use a fake).
+class OutputStream {
+public:
+	virtual ~OutputStream() = default;
+	// Opens the stream on the endpoint (not started). S_OK, or the HRESULT that failed.
+	virtual HRESULT open(const std::string &endpointId) = 0;
+	virtual void close() = 0;
+	// Signalled whenever the stream can take more audio (the player also wakes every 100 ms).
+	virtual HANDLE event() const = 0;
+	// How many frames can be written now.
+	virtual HRESULT writable(UINT32 &frames) = 0;
+	// Writes `frames` frames (at most writable()). Starts the stream on the first write.
+	virtual HRESULT write(const float *interleaved, UINT32 frames) = 0;
+};
+
+class WasapiOut : public OutputStream {
 public:
 	WasapiOut() = default;
-	~WasapiOut();
+	~WasapiOut() override;
 	WasapiOut(const WasapiOut &) = delete;
 	WasapiOut &operator=(const WasapiOut &) = delete;
 
-	// Opens a shared-mode stream on the endpoint (not started). S_OK, or the HRESULT that failed.
-	HRESULT open(const std::string &endpointId);
-	void close();
-	bool isOpen() const { return client_ != nullptr; }
-
-	// Signalled by Windows whenever the stream can take more audio.
-	HANDLE event() const { return event_; }
-
-	// How many frames can be written now.
-	HRESULT writable(UINT32 &frames);
-	// Writes `frames` frames of interleaved stereo float (at most writable()). Starts the stream on the first write.
-	HRESULT write(const float *interleaved, UINT32 frames);
+	HRESULT open(const std::string &endpointId) override;
+	void close() override;
+	HANDLE event() const override { return event_; }
+	HRESULT writable(UINT32 &frames) override;
+	HRESULT write(const float *interleaved, UINT32 frames) override;
 
 private:
 	IAudioClient *client_ = nullptr;

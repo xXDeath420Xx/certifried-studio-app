@@ -16,6 +16,11 @@
 // In both, only audio containers are accepted (mp3, wav, ogg, mov/mp4/m4a, aac, flac, matroska/webm: Studio's own
 // sound file types), so a file can never make FFmpeg open another address or file (a playlist, concat, ...).
 //
+// Bounds: an input below 8000 Hz or above 384000 Hz, or with more than 32 channels, is refused when it opens
+// (unsupported_or_missing_file) and on every frame (decode_error); one decoded frame may make at most
+// kMaxDecodeStepFrames of output (more: decode_error), and it is resampled in pieces of at most 1 s, so one step of next()
+// adds at most that much to `out`.
+//
 // Mono comes out as the same signal on both channels (as Chromium plays it); anything with more channels is mixed down
 // to stereo by swresample.
 //
@@ -37,6 +42,9 @@ struct AVPacket;
 struct SwrContext;
 
 namespace cf {
+
+// The most output (48 kHz frames, 5 s) one step of SoundDecoder::next may add.
+constexpr long long kMaxDecodeStepFrames = 5LL * 48000;
 
 class SoundDecoder {
 public:

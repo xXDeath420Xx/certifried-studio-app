@@ -27,3 +27,37 @@ foreach(test_name IN LISTS _cf_tests)
     PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt::Core>"
   )
 endforeach()
+
+# The sound player and decoder (Task 2.10): their plugin sources with a fake Windows output, real FFmpeg (.deps) and
+# WinHTTP, and a loopback page server in the test itself. No libobs and no audio device.
+add_executable(
+  certifried-test-sound-player
+  sound-player-test.cpp
+  check.hpp
+  ../src/audio/sound-decoder.cpp
+  ../src/audio/sound-fetch.cpp
+  ../src/audio/sound-player.cpp
+  ../src/audio/wasapi-out.cpp
+)
+target_link_libraries(
+  certifried-test-sound-player
+  PRIVATE
+    certifried-bridge-core
+    FFmpeg::avcodec
+    FFmpeg::avformat
+    FFmpeg::avutil
+    FFmpeg::swresample
+    avrt
+    ole32
+    winhttp
+    ws2_32
+)
+set_target_properties(certifried-test-sound-player PROPERTIES FOLDER certifried/tests)
+add_dependencies(certifried-bridge-tests certifried-test-sound-player)
+add_test(NAME certifried-sound-player COMMAND certifried-test-sound-player)
+set_tests_properties(
+  certifried-sound-player
+  PROPERTIES
+    ENVIRONMENT_MODIFICATION
+      "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt::Core>;PATH=path_list_prepend:$<TARGET_FILE_DIR:FFmpeg::avcodec>"
+)

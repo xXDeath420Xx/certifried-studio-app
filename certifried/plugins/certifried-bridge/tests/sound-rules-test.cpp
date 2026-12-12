@@ -218,10 +218,52 @@ void mixing()
 	CHECK(sum[7] == 1.0f);
 }
 
+void limits()
+{
+	CHECK(cf::kMaxSoundFileBytes == 64u * 1024 * 1024);
+	CHECK(cf::kSoundBudgetBytes == 256u * 1024 * 1024);
+	CHECK(cf::soundInputOk(8000, 1, false) && cf::soundInputOk(384000, 32, false) &&
+	      cf::soundInputOk(44100, 2, false));
+	CHECK(!cf::soundInputOk(1, 1, false) && !cf::soundInputOk(7999, 2, false) &&
+	      !cf::soundInputOk(384001, 2, false));
+	CHECK(!cf::soundInputOk(48000, 33, false) && !cf::soundInputOk(48000, -1, false));
+	CHECK(!cf::soundInputOk(0, 2, false) && cf::soundInputOk(0, 2, true) && cf::soundInputOk(48000, 0, true));
+	CHECK(!cf::soundInputOk(1, 0, true) && !cf::soundInputOk(0, 64, true));
+	CHECK(cf::projectedOutFrames(1024, 48000, 48000) == 1024);
+	CHECK(cf::projectedOutFrames(1, 44100, 48000) == 2);
+	CHECK(cf::projectedOutFrames(8000, 8000, 48000) == 48000);
+	CHECK(cf::projectedOutFrames(8000, 0, 48000) == 48000);
+	CHECK(cf::projectedOutFrames(0, 48000, 48000) == 0 && cf::projectedOutFrames(-5, 48000, 48000) == 0);
+
+	auto budget = std::make_shared<cf::SoundBudget>(100);
+	CHECK(budget->take(60) && !budget->take(41) && budget->used() == 60 && budget->take(40) &&
+	      budget->used() == 100);
+	budget->give(100);
+	CHECK(budget->used() == 0);
+	budget->give(5); // never below zero
+	CHECK(budget->used() == 0);
+	{
+		cf::BudgetHold a(budget), b(budget);
+		CHECK(a.holdTotal(70) && a.held() == 70);
+		CHECK(!b.holdTotal(31) && b.held() == 0 && budget->used() == 70); // refused: nothing taken
+		CHECK(b.holdTotal(30) && budget->used() == 100);
+		CHECK(a.holdTotal(50) && budget->used() == 80); // shrinking gives back
+		CHECK(!a.holdTotal(71) && a.held() == 50);      // growing past the room keeps the old share
+		a.release();
+		CHECK(a.held() == 0 && budget->used() == 30);
+		a.release(); // twice is harmless
+		CHECK(budget->used() == 30);
+	}
+	CHECK(budget->used() == 0); // destroyed holds give everything back
+	cf::BudgetHold none;
+	CHECK(!none.holdTotal(1));
+}
+
 } // namespace
 
 int main()
 {
+	limits();
 	playParams();
 	stopAndTone();
 	sources();
