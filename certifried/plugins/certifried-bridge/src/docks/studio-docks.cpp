@@ -25,6 +25,8 @@ namespace {
 constexpr int kFallbackMs = 8000; // a page that never sets a title of its own is shown after this
 constexpr int kRetryFirstMs = 5000;
 constexpr int kHiddenHeight = 1; // the page's widget while the status text shows
+constexpr int kStallMs = 4000;   // a shown page that has not started loading by then gets its browser made again
+constexpr int kMaxRemakes = 5;
 constexpr int kRetryMaxMs = 60000;
 constexpr const char *kStudioCookies = "certifried_studio_dock";
 constexpr const char *kServerCookies = "certifried_server_docks";
@@ -78,6 +80,10 @@ DockPage::DockPage(const std::string &name, const QString &waitingText, OpenExte
 		fallback_->start(kFallbackMs);
 	});
 
+	stall_ = new QTimer(this);
+	stall_->setSingleShot(true);
+	connect(stall_, &QTimer::timeout, this, &DockPage::checkStarted);
+
 	fallback_ = new QTimer(this);
 	fallback_->setSingleShot(true);
 	// A page that started loading its own site but never set a title is shown anyway. One that never started (its
@@ -97,6 +103,7 @@ void DockPage::showStatus(const QString &text)
 {
 	retry_->stop();
 	fallback_->stop();
+	stall_->stop();
 	awaiting_ = false;
 	loaded_ = false;
 	statusText_ = text.isEmpty() ? waitingText_ : text;
@@ -118,6 +125,8 @@ void DockPage::open(QCef *cef, QCefCookieManager *cookies, const std::string &ur
 		return;
 	}
 	retry_->stop();
+	cef_ = cef;
+	cookies_ = cookies;
 	url_ = url;
 	allowedOrigin_ = allowedOrigin;
 	homeUrl_ = homeUrl;
@@ -126,25 +135,67 @@ void DockPage::open(QCef *cef, QCefCookieManager *cookies, const std::string &ur
 	awaiting_ = true;
 	started_ = false;
 	if (!browser_) {
-		browser_ = cef->create_widget(this, url_, cookies);
-		if (!browser_) {
+		if (!makeBrowser()) {
 			awaiting_ = false;
 			showStatus(kNoBrowser);
 			return;
 		}
-		browser_->setMaximumHeight(kHiddenHeight);
-		layout()->addWidget(browser_);
-		static_cast<QVBoxLayout *>(layout())->setStretchFactor(browser_, 1);
-		// Queued, as the frontend's own browser docks do: obs-browser emits these from CEF's threads.
-		connect(browser_, &QCefWidget::urlChanged, this, &DockPage::onUrl, Qt::QueuedConnection);
-		connect(browser_, &QCefWidget::titleChanged, this, &DockPage::onTitle, Qt::QueuedConnection);
 	} else {
 		browser_->setMaximumHeight(kHiddenHeight);
 		browser_->setURL(url_);
 	}
 	label_->show();
 	fallback_->start(kFallbackMs);
+	stall_->start(kStallMs);
 	emit changed();
+}
+
+bool DockPage::makeBrowser()
+{
+	browser_ = cef_ ? cef_->create_widget(this, url_, cookies_) : nullptr;
+	if (!browser_) {
+		return false;
+	}
+	browser_->setMaximumHeight(kHiddenHeight);
+	layout()->addWidget(browser_);
+	static_cast<QVBoxLayout *>(layout())->setStretchFactor(browser_, 1);
+	// Queued, as the frontend's own browser docks do: obs-browser emits these from CEF's threads. By name, so the
+	// connection does not depend on this module's own moc copy of QCefWidget.
+	const bool urlOk =
+		connect(browser_, SIGNAL(urlChanged(QString)), this, SLOT(onUrl(QString)), Qt::QueuedConnection);
+	const bool titleOk =
+		connect(browser_, SIGNAL(titleChanged(QString)), this, SLOT(onTitle(QString)), Qt::QueuedConnection);
+	if (!urlOk || !titleOk) {
+		blog(LOG_WARNING, "[certifried-bridge] the dock '%s' could not follow its page (url %d, title %d)",
+		     name_.c_str(), urlOk, titleOk);
+	}
+	return true;
+}
+
+// obs-browser makes the page's browser the first time its widget is shown, once only. When the cookie store is new,
+// CEF may not have its request context ready yet and the browser is not made at all (no navigation ever starts).
+// A shown page that has not started loading after kStallMs gets a new widget (at most kMaxRemakes times).
+void DockPage::checkStarted()
+{
+	if (!awaiting_ || started_ || failed_ || !browser_) {
+		return;
+	}
+	if (!browser_->isVisible()) {
+		stall_->start(kStallMs); // a hidden dock: its browser is made when it is shown
+		return;
+	}
+	if (remakes_ >= kMaxRemakes) {
+		blog(LOG_WARNING, "[certifried-bridge] the dock '%s' could not start its page", name_.c_str());
+		return;
+	}
+	remakes_++;
+	blog(LOG_INFO, "[certifried-bridge] the dock '%s' has not started its page; making its browser again (%d)",
+	     name_.c_str(), remakes_);
+	delete browser_;
+	browser_ = nullptr;
+	if (makeBrowser()) {
+		stall_->start(kStallMs);
+	}
 }
 
 void DockPage::runScript(const std::string &script)
@@ -165,6 +216,7 @@ void DockPage::onUrl(const QString &url)
 	const Navigation nav = classifyNavigation(u, allowedOrigin_);
 	if (nav == Navigation::Allowed && awaiting_ && !started_) {
 		started_ = true;
+		stall_->stop();
 		blog(LOG_INFO, "[certifried-bridge] the dock '%s' is loading its page", name_.c_str());
 		if (!fallback_->isActive()) {
 			fallback_->start(kFallbackMs);
@@ -327,6 +379,15 @@ QDockWidget *Docks::dockWidget(const std::string &id) const
 
 void Docks::finishedLoading()
 {
+	// Start CEF and make the cookie stores now, so that their request contexts are ready before the first page opens.
+	if (studio_ || !server_.empty()) {
+		whenBrowserReady([this]() {
+			if (studio_) {
+				cookies(studioCookies_, kStudioCookies);
+			}
+			cookies(serverCookies_, kServerCookies);
+		});
+	}
 	if (!studio_ || memory_.studioPlaced) {
 		return;
 	}

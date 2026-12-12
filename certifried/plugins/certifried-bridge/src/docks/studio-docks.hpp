@@ -101,16 +101,25 @@ signals:
 	void changed();                       // loaded, title or status changed
 	void titleSeen(const QString &title); // every title the page sets (the smoke probe answers through it)
 
-private:
+private slots:
+	// Connected by name (SIGNAL/SLOT), so the connection uses the widget's own meta-object from obs-browser.
 	void onUrl(const QString &url);
 	void onTitle(const QString &title);
+
+private:
 	void reveal();
 	void retryLater();
+	bool makeBrowser();
+	void checkStarted();
 
 	QLabel *label_ = nullptr;
 	QCefWidget *browser_ = nullptr;
 	QTimer *retry_ = nullptr;
 	QTimer *fallback_ = nullptr;
+	QTimer *stall_ = nullptr; // the page has not started loading: its browser may need making again
+	QCef *cef_ = nullptr;
+	QCefCookieManager *cookies_ = nullptr;
+	int remakes_ = 0;
 	OpenExternal openExternal_;
 	std::string name_;
 	QString waitingText_;
