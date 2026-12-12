@@ -156,6 +156,8 @@ private:
 	QTimer *fallback_ = nullptr;
 	QTimer *stall_ = nullptr; // the page has not started loading: its browser may need making again
 	QTimer *start_ = nullptr; // runs startScript_
+	QTimer *guard_ = nullptr; // runs pageGuardScript while a page starts loading
+	int guardRuns_ = 0;
 	QCef *cef_ = nullptr;
 	QCefCookieManager *cookies_ = nullptr;
 	OpenExternal openExternal_;
@@ -214,7 +216,7 @@ public:
 	void runSmokeProbe();
 	// Smoke test: shows the server dock `id` (so its page loads).
 	void showServerDock(const std::string &id);
-	// What docks.json remembers (plugin-main reads and sets importDone).
+	// What docks.json remembers.
 	DockMemory &memory() { return memory_; }
 	void saveMemory();
 	// OBS_FRONTEND_EVENT_EXIT: the docks are removed (their browsers closed while CEF still runs), then the cookie

@@ -122,6 +122,18 @@ DockPage::DockPage(const std::string &name, bool studioPage, const QString &wait
 		}
 	});
 
+	// The guard (pageGuardScript) also runs as obs-browser's startup script at each load end; this installs it earlier,
+	// while a page starts loading (idempotent per document).
+	guard_ = new QTimer(this);
+	guard_->setInterval(100);
+	connect(guard_, &QTimer::timeout, this, [this]() {
+		if (!browser_ || ++guardRuns_ > 30) {
+			guard_->stop();
+			return;
+		}
+		browser_->executeJavaScript(pageGuardScript());
+	});
+
 	stall_ = new QTimer(this);
 	stall_->setSingleShot(true);
 	connect(stall_, &QTimer::timeout, this, &DockPage::checkStarted);
@@ -236,6 +248,8 @@ bool DockPage::makeBrowser()
 		return false;
 	}
 	browser_->setMaximumHeight(kHiddenHeight);
+	browser_->setStartupScript(
+		pageGuardScript()); // set once, before the browser exists (obs-browser reads it later)
 	auto *box = static_cast<QVBoxLayout *>(layout());
 	box->addWidget(browser_, 1);
 	// Queued, as the frontend's own browser docks do: obs-browser emits these from CEF's threads. By name, so the
@@ -302,6 +316,10 @@ void DockPage::onUrl(const QString &url)
 	urlEvents_++;
 	emit changed();
 	const Navigation nav = classifyNavigation(u, allowedOrigin_);
+	if (nav == Navigation::Allowed) {
+		guardRuns_ = 0;
+		guard_->start();
+	}
 	if (nav == Navigation::Allowed && awaiting_ && !started_) {
 		started_ = true;
 		stall_->stop();
@@ -343,6 +361,15 @@ void DockPage::onTitle(const QString &title)
 	emit titleSeen(title);
 	titleEvents_++;
 	const std::string t = title.toStdString();
+	if (t.rfind(kOpenRequestPrefix, 0) == 0) {
+		// the page's guard asks for a pop-up or middle-clicked link: http(s) only, then the dock's own rule, the 2 s
+		// gate and shell.open (openExternal_)
+		const std::string url = parseOpenRequest(t);
+		if (!url.empty() && openExternal_) {
+			openExternal_(url);
+		}
+		return;
+	}
 	if (t.rfind(kDockStatePrefix, 0) == 0) {
 		if (t == std::string(kDockStatePrefix) + "denied" && !studioPage_ && !denied_) {
 			denied_ = true;
@@ -355,8 +382,8 @@ void DockPage::onTitle(const QString &title)
 	if (!failed_ && t.rfind(kSmokeProbePrefix, 0) != 0 && isPageTitle(t)) {
 		pageTitle_ = title;
 		if (browser_) {
-			// every page this dock shows: no pop-ups or middle clicks the bridge cannot check (pageGuardScript)
-			browser_->executeJavaScript(pageGuardScript(studioPage_));
+			// every page this dock shows: pop-ups and middle clicks go through the bridge (pageGuardScript)
+			browser_->executeJavaScript(pageGuardScript());
 			if (!studioPage_ && t == kDockDeniedTitle) {
 				browser_->executeJavaScript(deniedProbeScript());
 			}

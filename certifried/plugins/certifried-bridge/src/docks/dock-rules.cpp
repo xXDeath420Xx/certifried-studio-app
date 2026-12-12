@@ -262,10 +262,14 @@ std::string parseDocksSet(const json &params, std::vector<ServerDock> &out, std:
 		if (!n->is_string()) {
 			return "notice is not text";
 		}
-		text = n->get<std::string>();
-		if (text.size() > 200 ||
-		    std::any_of(text.begin(), text.end(), [](char c) { return isControl((unsigned char)c); })) {
-			return "notice is too long or has control characters";
+		const std::string raw = n->get<std::string>();
+		std::size_t points = 0;
+		for (char ch : raw) {
+			const unsigned char c = (unsigned char)ch;
+			if ((c & 0xC0) != 0x80 && ++points > 200) {
+				break; // cut before the 201st code point, never inside one
+			}
+			text += isControl(c) ? ' ' : ch;
 		}
 	}
 	out = std::move(docks);
@@ -311,35 +315,75 @@ std::string dockKeyOf(const std::string &url)
 ImportedDocks takeCertiFriedDocks(const std::string &extraBrowserDocks)
 {
 	ImportedDocks out;
-	out.remaining = extraBrowserDocks;
 	const json list = json::parse(extraBrowserDocks, nullptr, false);
 	if (!list.is_array()) {
 		return out;
 	}
-	json kept = json::array();
-	std::set<std::string> seen;
 	for (const json &entry : list) {
 		const std::string *url = entry.is_object() ? stringField(entry, "url") : nullptr;
-		const std::size_t at = url ? url->find(kDockPath) : std::string::npos;
-		if (!url || urlOrigin(*url).empty() || at == std::string::npos) {
-			kept.push_back(entry);
+		if (!url || urlOrigin(*url).empty() || dockKeyOf(*url).empty()) {
 			continue;
 		}
-		out.found = true;
-		const std::size_t start = at + std::char_traits<char>::length(kDockPath);
-		const std::string kind = url->substr(start, url->find_first_of("/?#", start) - start);
-		if ((kind == "activity" || kind == "controls" || kind == "chat") && seen.insert(kind).second) {
-			const std::string *title = stringField(entry, "title");
-			out.docks.push_back({kind, title && validTitle(*title) ? *title : "CertiFried", *url});
+		const std::size_t authority = url->find("://") + 3;
+		const std::size_t pathStart = url->find('/', authority);
+		if (pathStart == std::string::npos) {
+			continue;
+		}
+		const std::size_t pathEnd = url->find_first_of("?#", pathStart);
+		const std::string path =
+			url->substr(pathStart, pathEnd == std::string::npos ? std::string::npos : pathEnd - pathStart);
+		for (const char *kind : {"activity", "controls", "chat"}) {
+			if (path == std::string(kDockPath) + kind) {
+				const std::string *title = stringField(entry, "title");
+				out.docks.push_back({kind, title ? *title : std::string(), *url});
+			}
 		}
 	}
-	if (out.found) {
-		std::sort(out.docks.begin(), out.docks.end(), [](const ServerDock &a, const ServerDock &b) {
-			auto rank = [](const std::string &k) {
-				return k == "activity" ? 0 : k == "controls" ? 1 : 2;
-			};
-			return rank(a.id) < rank(b.id);
-		});
+	return out;
+}
+
+std::string parseImportDone(const json &params, std::vector<std::pair<std::string, std::string>> &taken)
+{
+	const auto list = params.is_object() ? params.find("docks") : params.end();
+	if (!params.is_object() || list == params.end() || !list->is_array() || list->size() > 32) {
+		return "docks.importDone needs {docks:[{title, url}]}";
+	}
+	std::vector<std::pair<std::string, std::string>> out;
+	for (const json &entry : *list) {
+		const std::string *title = entry.is_object() ? stringField(entry, "title") : nullptr;
+		const std::string *url = entry.is_object() ? stringField(entry, "url") : nullptr;
+		if (!title || !url) {
+			return "a taken dock needs a title and an address";
+		}
+		out.emplace_back(*title, *url);
+	}
+	taken = std::move(out);
+	return std::string();
+}
+
+RemovedDocks removeExactDocks(const std::string &extraBrowserDocks,
+			      const std::vector<std::pair<std::string, std::string>> &entries)
+{
+	RemovedDocks out;
+	out.remaining = extraBrowserDocks;
+	const json list = json::parse(extraBrowserDocks, nullptr, false);
+	if (!list.is_array() || entries.empty()) {
+		return out;
+	}
+	json kept = json::array();
+	for (const json &entry : list) {
+		const std::string *title = entry.is_object() ? stringField(entry, "title") : nullptr;
+		const std::string *url = entry.is_object() ? stringField(entry, "url") : nullptr;
+		const bool match = title && url && std::any_of(entries.begin(), entries.end(), [&](const auto &e) {
+					   return e.first == *title && e.second == *url;
+				   });
+		if (match) {
+			out.removed++;
+		} else {
+			kept.push_back(entry);
+		}
+	}
+	if (out.removed) {
 		out.remaining = kept.dump();
 	}
 	return out;
@@ -358,7 +402,6 @@ std::string dockMemoryText(const DockMemory &memory)
 	}
 	return json{{"version", 1},
 		    {"studioPlaced", memory.studioPlaced},
-		    {"importDone", memory.importDone},
 		    {"ukmCleaned", memory.ukmCleaned},
 		    {"serverDocks", docks}}
 		       .dump(2) +
@@ -377,7 +420,6 @@ DockMemory parseDockMemory(const std::string &text)
 		return it != j.end() && it->is_boolean() && it->get<bool>();
 	};
 	memory.studioPlaced = flag("studioPlaced");
-	memory.importDone = flag("importDone");
 	memory.ukmCleaned = flag("ukmCleaned");
 	const auto docks = j.find("serverDocks");
 	if (docks == j.end() || !docks->is_array()) {
@@ -424,20 +466,30 @@ int retryDelayMs(int attempt)
 	return std::min(60000, 5000 << std::min(std::max(attempt, 0), 4));
 }
 
-std::string pageGuardScript(bool studio)
+std::string pageGuardScript()
 {
-	// Capture phase, before the page's own handlers; idempotent per document.
-	const std::string allowed = studio ? "function(){return false;}"
-					   : "function(u){return /^https?:/i.test(String(u));}";
-	return "(function(){if(window.__cfGuard)return;window.__cfGuard=1;var ok=" + allowed +
-	       ";var open=window.open;"
-	       "window.open=function(u){return ok(u)?open.apply(window,arguments):null;};"
-	       "var link=function(e){var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;return a;};"
+	// Capture phase, before the page's own handlers; idempotent per document. The request title is put back at once.
+	return std::string("(function(){if(window.__cfGuard)return;window.__cfGuard=1;var ask=function(u){var a;"
+			   "try{a=new URL(String(u),location.href).href;}catch(e){return;}var t=document.title;"
+			   "document.title='") +
+	       kOpenRequestPrefix +
+	       "'+a;setTimeout(function(){document.title=t;},0);};"
+	       "window.open=function(u){ask(u);return null;};"
+	       "var link=function(e){return e.target&&e.target.closest?e.target.closest('a[href]'):null;};"
 	       "document.addEventListener('click',function(e){var a=link(e);if(!a)return;"
-	       "var away=(a.target&&a.target!=='_self')||e.ctrlKey||e.shiftKey||e.metaKey;"
-	       "if(away&&!ok(a.href))e.preventDefault();},true);"
-	       "document.addEventListener('auxclick',function(e){var a=link(e);if(a&&!ok(a.href))e.preventDefault();},"
+	       "if((a.target&&a.target!=='_self')||e.ctrlKey||e.shiftKey||e.metaKey){e.preventDefault();ask(a.href);}},"
+	       "true);"
+	       "document.addEventListener('auxclick',function(e){var a=link(e);if(a&&e.button===1){e.preventDefault();ask(a.href);}},"
 	       "true);})();";
+}
+
+std::string parseOpenRequest(const std::string &title)
+{
+	if (!startsWith(title, kOpenRequestPrefix)) {
+		return std::string();
+	}
+	const std::string url = title.substr(std::char_traits<char>::length(kOpenRequestPrefix));
+	return urlOrigin(url).empty() ? std::string() : url;
 }
 
 std::string deniedProbeScript()

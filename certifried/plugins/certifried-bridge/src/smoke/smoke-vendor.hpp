@@ -9,10 +9,10 @@
 //   probe         -> {started}   runs window.studio.call('state:get') in the Studio dock (only once its page loaded)
 //   probe-result  -> {done, result}   result: {ok, state} or {ok:false, error}, once the page has answered
 //   docks-set     {clear?}  -> {started}   a fake docks.set through the bridge's own docks.set handler: the fixed
-//                 list testDocksSetParams() (activity and chat, made-up keys), or [] with clear:true. The test docks are
+//                 list testDocksSetParams() (activity and chat, a made-up random key), or [] with clear:true. The test docks are
 //                 hidden, as any new server dock, so their pages are never opened (nothing leaves the PC).
 //   docks-set-local {port} -> {started, key}   docks.set with the test's own local dock pages
-//                 (http://127.0.0.1:<port>/stream/bot/dock/{activity,chat}?key=kSmokeLocalDockKey), and those docks
+//                 (http://127.0.0.1:<port>/stream/bot/dock/{activity,chat}?key=smokeLocalDockKey()), and those docks
 //                 shown, so their pages load: the scan for the key on disk afterwards, and the "denied" page
 //   secrets       -> {hashes:[{sha256}]}   SHA-256 (hex, of the UTF-8 text) of every studio-engine token and dock key
 //                 the bridge saw this run, for the scan of the config folder after exit
@@ -38,8 +38,10 @@ struct SmokeActions {
 	std::function<void(int port)> docksSetLocal;
 };
 
-// A made-up dock key, only ever sent to the smoke test's own local page.
-inline constexpr const char *kSmokeLocalDockKey = "sbk_cfSmokeFakeKey000000000";
+// Made-up dock keys, random for each run (sbk_ + 22 base64url characters, as real ones): the local one is only ever
+// sent to the smoke test's own local page; the other one is in docks that are never shown.
+const std::string &smokeLocalDockKey();
+const std::string &smokeHiddenDockKey();
 nlohmann::json testDocksSetLocalParams(int port);
 
 // The fake docks.set params of the docks-set request (clear: an empty list).

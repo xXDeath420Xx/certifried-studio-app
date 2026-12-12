@@ -244,8 +244,22 @@ int main()
 			      .empty());
 		CHECK(notice == "Connect Studio to CertiFried first.");
 		CHECK(refused(json{{"docks", json::array()}, {"notice", 5}}));
-		CHECK(refused(json{{"docks", json::array()}, {"notice", std::string(201, 'x')}}));
-		CHECK(refused(json{{"docks", json::array()}, {"notice", "a\nb"}}));
+		// fix round 2: a long notice is cut to 200 Unicode code points (Studio's cap too), control characters
+		// become spaces; never refused for that
+		std::string longText;
+		for (int i = 0; i < 60; i++) {
+			longText += "Ünï 🎉"; // 5 code points, 10 bytes
+		}
+		CHECK(cf::parseDocksSet(json{{"docks", json::array()}, {"notice", longText}}, out, &notice).empty());
+		std::size_t points = 0;
+		for (unsigned char c : notice) {
+			points += (c & 0xC0) != 0x80;
+		}
+		CHECK(points == 200);
+		CHECK(notice == longText.substr(0, notice.size()));
+		CHECK(json::parse(json(notice).dump()).get<std::string>() == notice); // still valid UTF-8
+		CHECK(cf::parseDocksSet(json{{"docks", json::array()}, {"notice", "a\nb\tc"}}, out, &notice).empty());
+		CHECK(notice == "a b c");
 	}
 
 	// the dock key in an address (for the smoke test's hashes); nothing else counts
@@ -257,46 +271,67 @@ int main()
 	CHECK(cf::dockKeyOf("https://x.test/stream/bot/dock/chat#key=sbk_abc").empty());
 	CHECK(cf::dockKeyOf("").empty());
 
-	// the app's own user.ini ExtraBrowserDocks: CertiFried dock pages are taken out, everything else kept as it was
+	// the app's own user.ini ExtraBrowserDocks: the CertiFried dock pages (path exactly /stream/bot/dock/<kind>, with a
+	// dock key), in that list's order, with their titles; nothing is removed here
 	{
 		const std::string ini =
 			R"([{"title":"Twitch chat","url":"https://www.twitch.tv/popout/x/chat","uuid":"{1}"},)"
-			R"({"title":"CertiFried Activity","url":"https://certifriedmultitool.com/stream/bot/dock/activity?key=sbk_K","uuid":"{2}"},)"
-			R"({"title":"CertiFried Controls","url":"https://certifriedmultitool.com/stream/bot/dock/controls?key=sbk_K","uuid":"{3}"},)"
-			R"({"title":"CertiFried Chat","url":"https://certifriedmultitool.com/stream/bot/dock/chat?key=sbk_K","uuid":"{4}"}])";
+			R"({"title":"CertiFried Chat","url":"https://certifriedmultitool.com/stream/bot/dock/chat?key=sbk_K1","uuid":"{4}"},)"
+			R"({"title":"CertiFried Activity","url":"https://certifriedmultitool.com/stream/bot/dock/activity?key=sbk_K1","uuid":"{2}"},)"
+			R"({"title":"Mine","url":"https://my.site/page?next=/stream/bot/dock/chat&key=sbk_K1","uuid":"{5}"},)"
+			R"({"title":"Old","url":"https://certifriedmultitool.com/stream/bot/dock/chat/extra?key=sbk_K1","uuid":"{6}"},)"
+			R"({"title":"No key","url":"https://certifriedmultitool.com/stream/bot/dock/chat","uuid":"{7}"}])";
 		const cf::ImportedDocks got = cf::takeCertiFriedDocks(ini);
-		CHECK(got.found);
-		CHECK(got.docks.size() == 3);
-		CHECK(got.docks[0].id == "activity" && got.docks[1].id == "controls" && got.docks[2].id == "chat");
-		CHECK(got.docks[2].url == "https://certifriedmultitool.com/stream/bot/dock/chat?key=sbk_K");
-		const json rest = json::parse(got.remaining);
-		CHECK(rest.is_array() && rest.size() == 1);
-		CHECK(rest[0]["title"] == "Twitch chat" && rest[0]["uuid"] == "{1}");
-		CHECK(got.remaining.find("sbk_") == std::string::npos);
+		CHECK(got.docks.size() == 2);
+		CHECK(got.docks[0].id == "chat" && got.docks[0].title == "CertiFried Chat");
+		CHECK(got.docks[0].url == "https://certifriedmultitool.com/stream/bot/dock/chat?key=sbk_K1");
+		CHECK(got.docks[1].id == "activity");
+		CHECK(cf::takeCertiFriedDocks(R"([{"title":"A","url":"https://a.test/"}])").docks.empty());
+		CHECK(cf::takeCertiFriedDocks("").docks.empty());
+		CHECK(cf::takeCertiFriedDocks("not json").docks.empty());
+		CHECK(cf::takeCertiFriedDocks(R"([{"title":"X","url":"file:///C:/stream/bot/dock/chat?key=sbk_K"}])")
+			      .docks.empty());
 
-		const cf::ImportedDocks none = cf::takeCertiFriedDocks(R"([{"title":"A","url":"https://a.test/"}])");
-		CHECK(!none.found && none.docks.empty() &&
-		      none.remaining == R"([{"title":"A","url":"https://a.test/"}])");
-		CHECK(!cf::takeCertiFriedDocks("").found);
-		CHECK(!cf::takeCertiFriedDocks("not json").found);
-		CHECK(cf::takeCertiFriedDocks("not json").remaining == "not json");
-		// an unknown dock page kind is still ours (taken out), but only the three known ones are handed over
-		const cf::ImportedDocks odd = cf::takeCertiFriedDocks(
-			R"([{"title":"X","url":"https://certifriedmultitool.com/stream/bot/dock/other?key=sbk_K"},5,{"url":7}])");
-		CHECK(odd.found && odd.docks.empty());
-		CHECK(json::parse(odd.remaining).size() == 2);
-		// a dock page on a non-web address is not a CertiFried dock
-		CHECK(!cf::takeCertiFriedDocks(R"([{"title":"X","url":"file:///C:/stream/bot/dock/chat"}])").found);
+		// only the entries Studio reports it took, matched exactly (title and address); everything else stays as it was
+		const cf::RemovedDocks rm = cf::removeExactDocks(
+			ini, {{"CertiFried Chat", "https://certifriedmultitool.com/stream/bot/dock/chat?key=sbk_K1"},
+			      {"Renamed", "https://certifriedmultitool.com/stream/bot/dock/activity?key=sbk_K1"}});
+		CHECK(rm.removed == 1);
+		const json rest = json::parse(rm.remaining);
+		CHECK(rest.size() == 5);
+		CHECK(rest[0]["title"] == "Twitch chat" && rest[0]["uuid"] == "{1}");
+		CHECK(rest[1]["title"] == "CertiFried Activity"); // its title differs from the reported one: kept
+		CHECK(rest[2]["title"] == "Mine");                // the substring in its query: never ours
+		CHECK(cf::removeExactDocks(ini, {}).removed == 0);
+		CHECK(cf::removeExactDocks(ini, {}).remaining == ini);
+		CHECK(cf::removeExactDocks("not json", {{"a", "b"}}).remaining == "not json");
+	}
+
+	// docks.importDone {docks:[{title, url}]}
+	{
+		std::vector<std::pair<std::string, std::string>> taken;
+		CHECK(cf::parseImportDone(
+			      json{{"docks", json::array({json{{"title", "T"}, {"url", "https://x.test/a"}}})}}, taken)
+			      .empty());
+		CHECK(taken.size() == 1 && taken[0].first == "T" && taken[0].second == "https://x.test/a");
+		CHECK(!cf::parseImportDone(json{{"docks", "x"}}, taken).empty());
+		CHECK(!cf::parseImportDone(json{{"docks", json::array({json{{"title", 1}, {"url", "u"}}})}}, taken)
+			       .empty());
+		CHECK(!cf::parseImportDone(json(), taken).empty());
+		json many = json::array();
+		for (int i = 0; i < 33; i++) {
+			many.push_back(json{{"title", "T"}, {"url", "u"}});
+		}
+		CHECK(!cf::parseImportDone(json{{"docks", many}}, taken).empty());
 	}
 
 	// remembered between runs: the import was handed to Studio; the shared ukm_db was cleaned once
 	{
 		cf::DockMemory m;
-		m.importDone = true;
 		m.ukmCleaned = true;
 		const cf::DockMemory b = cf::parseDockMemory(cf::dockMemoryText(m));
-		CHECK(b.importDone && b.ukmCleaned && !b.studioPlaced);
-		CHECK(!cf::parseDockMemory("{}").importDone);
+		CHECK(b.ukmCleaned && !b.studioPlaced);
+		CHECK(!cf::parseDockMemory("{}").ukmCleaned);
 	}
 
 	// external browser launches from the docks: at most one per 2 s, the rest dropped
@@ -324,14 +359,19 @@ int main()
 	CHECK(cf::retryDelayMs(0) == 5000 && cf::retryDelayMs(1) == 10000 && cf::retryDelayMs(3) == 40000);
 	CHECK(cf::retryDelayMs(4) == 60000 && cf::retryDelayMs(50) == 60000);
 
-	// pop-ups and middle clicks: the Studio page opens none; a server dock page only http(s)
+	// pop-ups and middle clicks: the page asks the bridge through its title ("cf-open:<address>"), which applies the
+	// dock's own rule, the 2 s gate and shell.open; only http(s) addresses are ever taken
 	{
-		const std::string s = cf::pageGuardScript(true);
-		const std::string v = cf::pageGuardScript(false);
-		CHECK(s.find("window.open") != std::string::npos && s.find("auxclick") != std::string::npos);
-		CHECK(s.find("__cfGuard") != std::string::npos);
-		CHECK(v.find("/^https?:/i") != std::string::npos);
-		CHECK(s != v);
+		const std::string g = cf::pageGuardScript();
+		CHECK(g.find("window.open") != std::string::npos && g.find("auxclick") != std::string::npos);
+		CHECK(g.find("__cfGuard") != std::string::npos && g.find(cf::kOpenRequestPrefix) != std::string::npos);
+		CHECK(cf::parseOpenRequest("cf-open:https://www.twitch.tv/x") == "https://www.twitch.tv/x");
+		CHECK(cf::parseOpenRequest("cf-open:http://example.test/") == "http://example.test/");
+		CHECK(cf::parseOpenRequest("cf-open:c:/windows/system32/calc.exe").empty());
+		CHECK(cf::parseOpenRequest("cf-open:file:///C:/x").empty());
+		CHECK(cf::parseOpenRequest("cf-open:ms-settings:privacy").empty());
+		CHECK(cf::parseOpenRequest("cf-open:https://a b/").empty());
+		CHECK(cf::parseOpenRequest("Chat · CertiFried").empty());
 	}
 
 	// a server dock page whose key was replaced or removed (the server's 401 "denied" page)

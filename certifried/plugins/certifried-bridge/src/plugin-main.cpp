@@ -25,6 +25,7 @@
 #include <QMetaObject>
 #include <QPointer>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -72,10 +73,10 @@ std::shared_ptr<cf::DockSmokeState> g_smoke; // CF_SMOKE=1 only
 // External browser launches from the docks: at most one per 2 s (Qt thread only).
 cf::RateGate g_externalGate(std::chrono::milliseconds(2000));
 // The CertiFried dock pages found in this app's own user.ini ExtraBrowserDocks at start (their addresses hold a dock
-// key; memory only). Studio takes them with docks.imported and says docks.importDone once it has dealt with them.
+// key; memory only). Studio asks for them (docks.imported) and names the ones it took (docks.importDone).
 std::vector<cf::ServerDock> g_importedDocks;
-bool g_importTaken = false;
-bool g_removeImportedAtExit = false;
+std::vector<std::pair<std::string, std::string>> g_removeAtExit; // (title, url) Studio took
+
 std::set<std::string> g_unhandledLogged;
 // False from OBS_FRONTEND_EVENT_EXIT on: work posted by the engine's threads is then dropped.
 const auto g_uiAlive = std::make_shared<std::atomic<bool>>(true);
@@ -161,10 +162,10 @@ void openExternal(const std::string &url)
 }
 
 // The CertiFried docks among this app's own custom browser docks (user.ini [BasicWindow] ExtraBrowserDocks, e.g.
-// imported from OBS): their addresses are kept in memory for Studio (docks.imported), so the app reuses that dock key
-// instead of making a new one. Once Studio has taken them (docks.importDone, remembered in docks.json), they are
-// taken out of the list: at this start before OBS loads its custom docks, else at exit. Only this app's config is read
-// or changed, never stock OBS's.
+// imported from OBS): their titles and addresses are kept in memory for Studio (docks.imported), so the app reuses
+// that dock key instead of making a new one. Studio names exactly the entries it took (docks.importDone); only those
+// are taken out of the list, at exit after OBS has saved it (this run still shows them as custom docks). Only this
+// app's config is read or changed, never stock OBS's.
 void readImportedDocks()
 {
 	config_t *cfg = obs_frontend_get_user_config();
@@ -172,35 +173,29 @@ void readImportedDocks()
 	if (!raw || !*raw) {
 		return;
 	}
-	const cf::ImportedDocks found = cf::takeCertiFriedDocks(raw);
-	if (!found.found) {
-		return;
-	}
-	g_importedDocks = found.docks;
-	if (g_docks && g_docks->memory().importDone) {
-		config_set_string(cfg, "BasicWindow", "ExtraBrowserDocks", found.remaining.c_str());
-		blog(LOG_INFO,
-		     "[certifried-bridge] took the CertiFried docks out of this app's custom browser docks (built in)");
-	} else {
+	g_importedDocks = cf::takeCertiFriedDocks(raw).docks;
+	if (!g_importedDocks.empty()) {
 		blog(LOG_INFO, "[certifried-bridge] found %d CertiFried docks among this app's custom browser docks",
-		     (int)found.docks.size());
+		     (int)g_importedDocks.size());
 	}
 }
 
 void removeImportedDocksAtExit()
 {
-	if (!g_removeImportedAtExit) {
+	if (g_removeAtExit.empty()) {
 		return;
 	}
 	config_t *cfg = obs_frontend_get_user_config();
 	const char *raw = cfg ? config_get_string(cfg, "BasicWindow", "ExtraBrowserDocks") : nullptr;
-	const cf::ImportedDocks found = cf::takeCertiFriedDocks(raw ? raw : "");
-	if (found.found) {
-		config_set_string(cfg, "BasicWindow", "ExtraBrowserDocks", found.remaining.c_str());
+	const cf::RemovedDocks rm = cf::removeExactDocks(raw ? raw : "", g_removeAtExit);
+	if (rm.removed) {
+		config_set_string(cfg, "BasicWindow", "ExtraBrowserDocks", rm.remaining.c_str());
 		config_save_safe(cfg, "tmp", nullptr);
 		blog(LOG_INFO,
-		     "[certifried-bridge] took the CertiFried docks out of this app's custom browser docks (built in)");
+		     "[certifried-bridge] took %d CertiFried docks out of this app's custom browser docks (built in)",
+		     rm.removed);
 	}
+	g_removeAtExit.clear();
 }
 
 // Task 2.7's host methods (Qt thread): tray.set, docks.set, docks.imported, docks.importDone, window.show.
@@ -245,23 +240,32 @@ void addDockMethods()
 		}
 		reply.ok(nlohmann::json::object());
 	});
-	// The CertiFried dock pages from this app's user.ini (readImportedDocks): [{id, url}], or [] when there are none.
+	// The CertiFried dock pages from this app's user.ini (readImportedDocks): [{id, title, url}], or [].
 	g_hostMethods.add("docks.imported", [](const nlohmann::json &, cf::Reply reply) {
 		nlohmann::json docks = nlohmann::json::array();
 		for (const cf::ServerDock &d : g_importedDocks) {
-			docks.push_back({{"id", d.id}, {"url", d.url}});
+			docks.push_back({{"id", d.id}, {"title", d.title}, {"url", d.url}});
 		}
-		g_importTaken = !g_importedDocks.empty();
 		reply.ok(nlohmann::json{{"docks", docks}});
 	});
-	// Studio has dealt with them (kept their key, or has its own): they leave the custom browser docks.
-	g_hostMethods.add("docks.importDone", [](const nlohmann::json &, cf::Reply reply) {
-		if (g_importTaken && g_docks) {
-			g_docks->memory().importDone = true;
-			g_docks->saveMemory();
-			g_removeImportedAtExit = true;
+	// Studio uses their key: exactly the entries it names (and that were offered) leave the custom browser docks at
+	// exit. Anything else stays.
+	g_hostMethods.add("docks.importDone", [](const nlohmann::json &params, cf::Reply reply) {
+		std::vector<std::pair<std::string, std::string>> taken;
+		const std::string why = cf::parseImportDone(params, taken);
+		if (!why.empty()) {
+			reply.fail("bad_params", why);
+			return;
 		}
-		g_importedDocks.clear();
+		for (const auto &t : taken) {
+			const bool offered = std::any_of(g_importedDocks.begin(), g_importedDocks.end(),
+							 [&](const cf::ServerDock &d) {
+								 return d.title == t.first && d.url == t.second;
+							 });
+			if (offered) {
+				g_removeAtExit.push_back(t);
+			}
+		}
 		reply.ok(nlohmann::json::object());
 	});
 	g_hostMethods.add("window.show", [](const nlohmann::json &, cf::Reply reply) {

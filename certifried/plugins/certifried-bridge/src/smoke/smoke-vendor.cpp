@@ -3,6 +3,8 @@
 #include <obs-module.h>
 #include <obs-websocket-api.h>
 
+#include <QByteArray>
+#include <QRandomGenerator>
 #include <QtGlobal>
 
 namespace cf {
@@ -98,7 +100,7 @@ void onDocksSetLocal(obs_data_t *request, obs_data_t *response, void *priv)
 	if (ok) {
 		v->actions.docksSetLocal((int)port);
 	}
-	respond(response, nlohmann::json{{"started", ok}, {"key", kSmokeLocalDockKey}});
+	respond(response, nlohmann::json{{"started", ok}, {"key", smokeLocalDockKey()}});
 }
 
 void onSecrets(obs_data_t *, obs_data_t *response, void *priv)
@@ -116,15 +118,38 @@ void onSecrets(obs_data_t *, obs_data_t *response, void *priv)
 
 } // namespace
 
+namespace {
+
+std::string randomDockKey()
+{
+	QByteArray bytes(16, 0);
+	QRandomGenerator::system()->fillRange(reinterpret_cast<quint32 *>(bytes.data()), 4);
+	return "sbk_" + bytes.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals).toStdString();
+}
+
+} // namespace
+
+const std::string &smokeLocalDockKey()
+{
+	static const std::string key = randomDockKey();
+	return key;
+}
+
+const std::string &smokeHiddenDockKey()
+{
+	static const std::string key = randomDockKey();
+	return key;
+}
+
 nlohmann::json testDocksSetLocalParams(int port)
 {
 	const std::string base = "http://127.0.0.1:" + std::to_string(port) + "/stream/bot/dock/";
 	return nlohmann::json{{"docks", nlohmann::json::array({{{"id", "activity"},
 								{"title", "CertiFried Activity"},
-								{"url", base + "activity?key=" + kSmokeLocalDockKey}},
+								{"url", base + "activity?key=" + smokeLocalDockKey()}},
 							       {{"id", "chat"},
 								{"title", "CertiFried Chat"},
-								{"url", base + "chat?key=" + kSmokeLocalDockKey}}})}};
+								{"url", base + "chat?key=" + smokeLocalDockKey()}}})}};
 }
 
 nlohmann::json testDocksSetParams(bool clear)
@@ -132,7 +157,7 @@ nlohmann::json testDocksSetParams(bool clear)
 	nlohmann::json docks = nlohmann::json::array();
 	if (!clear) {
 		// Made-up keys on the real site's dock pages: the shape Studio sends. Never opened (the docks stay hidden).
-		const std::string key = "sbk_smoketestsmoketest00";
+		const std::string &key = smokeHiddenDockKey();
 		docks.push_back({{"id", "activity"},
 				 {"title", "CertiFried Activity"},
 				 {"url", "https://certifriedmultitool.com/stream/bot/dock/activity?key=" + key}});

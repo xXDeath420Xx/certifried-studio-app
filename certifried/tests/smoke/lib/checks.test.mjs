@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo,
   htmlTitle, dockCheck, secretHits, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck,
@@ -198,9 +198,9 @@ test('serverDocksCheck: a docks.set makes certifried-<id> docks, remembered by i
 
 test('scanSecrets: tokens and dock keys of this run found by hash, in UTF-8 and UTF-16LE, also inside longer runs', () => {
   const sha = (s) => createHash('sha256').update(s, 'utf8').digest('hex');
-  const token = 'ab'.repeat(32);                 // 64 hex, as studio-engine's tokens
-  const key = 'sbk_' + 'Q'.repeat(22);           // a dock key
-  const odd = 'Zz_-'.repeat(5);                  // any token-shaped run (20 chars)
+  const token = randomBytes(32).toString('hex');                    // 64 hex, as studio-engine's tokens
+  const key = `sbk_${randomBytes(16).toString('base64url')}`;       // a dock key, as the server makes them
+  const odd = randomBytes(15).toString('base64url');                // any token-shaped run (20 characters)
   const hashes = new Set([token, key, odd].map(sha));
   const scan = (buf) => scanSecrets(buf, { hashes });
   assert.deepEqual(scan(Buffer.from('nothing here, 0123456789abcdef0123456789abcdef', 'latin1')), []);
@@ -215,7 +215,7 @@ test('scanSecrets: tokens and dock keys of this run found by hash, in UTF-8 and 
 });
 
 test('localDocksCheck: the test\'s own dock pages loaded (chat) and denied (activity) with the made-up key', () => {
-  const key = 'sbk_cfSmokeFakeKey000000000';
+  const key = `sbk_${randomBytes(16).toString('base64url')}`;
   const docks = [{ name: 'certifried-chat', loaded: true, denied: false }, { name: 'certifried-activity', loaded: false, denied: true }];
   const requests = [`/stream/bot/dock/chat?key=${key}`, `/stream/bot/dock/activity?key=${key}`];
   assert.deepEqual(localDocksCheck({ started: true, docks, requests, key, cleared: [] }),

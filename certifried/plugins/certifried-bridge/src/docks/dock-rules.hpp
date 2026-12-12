@@ -74,9 +74,10 @@ struct ServerDock {
 inline constexpr std::size_t kMaxServerDocks = 8;
 
 // docks.set params {docks:[{id, title, url}], notice?}. A dock whose url is "" exists but is not set up yet: Studio
-// has no dock key, and the dock offers "Set up CertiFried docks" (an explicit new key). `notice` (optional, at most
-// 200 characters, no control characters) is shown in such docks, e.g. why the last try failed. "" and the docks on
-// success; else the reason (answered as error 'bad_params'; nothing changes). Never throws.
+// has no dock key, and the dock offers "Set up CertiFried docks" (an explicit new key). `notice` (optional text) is
+// shown in such docks, e.g. why the last try failed: cut to 200 Unicode code points (Studio's cap too), control
+// characters made spaces; never a reason to refuse. "" and the docks on success; else the reason (answered as error
+// 'bad_params'; nothing changes). Never throws.
 std::string parseDocksSet(const nlohmann::json &params, std::vector<ServerDock> &out, std::string *notice = nullptr);
 
 // The dock key in a dock address: the value of its `key` query parameter when it is "sbk_" + [A-Za-z0-9_-]{1,64};
@@ -84,16 +85,26 @@ std::string parseDocksSet(const nlohmann::json &params, std::vector<ServerDock> 
 std::string dockKeyOf(const std::string &url);
 
 // The app's own user.ini [BasicWindow] ExtraBrowserDocks (OBS custom browser docks, imported from OBS with the rest of
-// its settings): the CertiFried dock pages are taken out, because the app has them built in. `docks` are the
-// activity, controls and chat ones (id = the page kind, with their title and address) for Studio to keep their dock
-// key; `remaining` is the list without any CertiFried dock page, every other entry as it was. When there is none,
-// or the text is not a JSON array, found is false and remaining is the text unchanged. Never throws.
+// its settings): the CertiFried dock pages among them, for Studio to keep their dock key (docks.imported). A
+// CertiFried dock page is an http(s) address whose path is exactly /stream/bot/dock/activity, /controls or /chat and
+// which has a dock key (dockKeyOf); id = the page kind. In the list's order, with their titles. Nothing is removed
+// here. Never throws.
 struct ImportedDocks {
-	bool found = false;
-	std::string remaining;
 	std::vector<ServerDock> docks;
 };
 ImportedDocks takeCertiFriedDocks(const std::string &extraBrowserDocks);
+
+// docks.importDone {docks:[{title, url}]}: the entries Studio took (at most 32). "" on success, else the reason.
+std::string parseImportDone(const nlohmann::json &params, std::vector<std::pair<std::string, std::string>> &taken);
+
+// ExtraBrowserDocks without exactly the given (title, url) entries; every other entry as it was. With nothing removed
+// (or not a JSON array), remaining is the text unchanged. Never throws.
+struct RemovedDocks {
+	int removed = 0;
+	std::string remaining;
+};
+RemovedDocks removeExactDocks(const std::string &extraBrowserDocks,
+			      const std::vector<std::pair<std::string, std::string>> &entries);
 
 // "certifried-<id>"
 std::string serverDockObjectName(const std::string &id);
@@ -103,8 +114,6 @@ std::string serverDockObjectName(const std::string &id);
 // layout at the next start. URLs are never written.
 struct DockMemory {
 	bool studioPlaced = false;
-	bool importDone =
-		false; // Studio took the user.ini CertiFried docks: they are removed from user.ini from now on
 	bool ukmCleaned = false; // obs-browser's shared segmentation_platform/ukm_db was deleted once (earlier betas)
 	std::vector<ServerDock> serverDocks; // url always empty
 };
@@ -143,11 +152,15 @@ private:
 // A failed dock page is tried again after 5, 10, 20, 40, then 60 s (attempt 0, 1, ...), while its dock is shown.
 int retryDelayMs(int attempt);
 
-// Run in every page a dock shows (each load): pop-ups and middle clicks. obs-browser itself hands a pop-up's or a
-// middle-clicked link's address to QDesktopServices::openUrl whatever its scheme (file:, ms-settings:, ...), and has
-// no hook for it. studio = true: the Studio page opens none at all (it has none; its CertiFried links go through
-// Studio). Else (server docks): only http and https.
-std::string pageGuardScript(bool studio);
+// Run in every page a dock shows (as obs-browser's startup script at each load end, and while a page starts loading):
+// window.open, new-window and middle clicks on links. obs-browser itself hands a pop-up's or a middle-clicked link's
+// address to QDesktopServices::openUrl whatever its scheme (file:, ms-settings:, ...) and has no hook for it, so the
+// page cancels them and asks the bridge through its title instead: "cf-open:<address>". The bridge applies the dock's
+// own rule (Studio: studioMayOpenExternally), the 2 s gate and shell.open.
+inline constexpr const char *kOpenRequestPrefix = "cf-open:";
+std::string pageGuardScript();
+// The address of an open request title when it is an http(s) address (urlOrigin), else "".
+std::string parseOpenRequest(const std::string &title);
 
 // The server's "denied" dock page (401: "This dock key was replaced or removed"; dashboard stream-bot/dock.ejs) has the
 // title kDockDeniedTitle, as its error page does. deniedProbeScript tells them apart from the page text and answers
