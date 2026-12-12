@@ -6,6 +6,8 @@
     "core/rtmp-services/**",
     "core/win-capture/win-capture.dll",
     "core/win-capture/win-capture.pdb",
+    "core/obs-websocket/obs-websocket.dll",
+    "core/obs-websocket/obs-websocket.pdb",
     "obs-plugins/64bit/certifried-bridge.dll",
     "obs-plugins/64bit/certifried-bridge.pdb",
     "bin/64bit/tls/qschannelbackend.dll",

@@ -17,11 +17,11 @@ function* walk(dir) {
 }
 
 // Copies <fixtureDir>/config/certifried-studio-app into <packageDir>/config/certifried-studio-app, substitutes
-// __PW__ (obs-websocket password) and __REC__ (recording folder), writes portable_mode.txt at the package root and
-// a fresh updater.json so the bridge's updater makes no GitHub call during the run.
+// __PW__ (a password, when a fixture file has one) and __REC__ (recording folder), writes portable_mode.txt at the
+// package root and a fresh updater.json so the bridge's updater makes no GitHub call during the run.
+// The real fixture's obs-websocket config.json has no password: the bridge makes one (Task 2.11).
 // The password is never returned or logged.
 export function prepareFixture({ packageDir, fixtureDir, password, now = Math.floor(Date.now() / 1000) }) {
-  if (!password) throw new Error('password is required');
   if (!existsSync(join(packageDir, 'bin'))) throw new Error(`${packageDir} is not a package (no bin/)`);
   const configRoot = join(packageDir, 'config', APP_DIR);
   if (existsSync(configRoot)) throw new Error(`${configRoot} already exists; use a scratch copy of the package`);
@@ -36,6 +36,7 @@ export function prepareFixture({ packageDir, fixtureDir, password, now = Math.fl
     if (!/\.(json|ini)$/i.test(f)) continue;
     const t = readFileSync(f, 'utf8');
     if (!t.includes('__PW__') && !t.includes('__REC__')) continue;
+    if (t.includes('__PW__') && !password) throw new Error('a fixture file has __PW__: a password is required');
     // function replacers: a password or path containing $& or $1 must be inserted literally
     writeFileSync(f, t.replaceAll('__PW__', () => password).replaceAll('__REC__', () => rec));
   }

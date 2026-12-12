@@ -5,6 +5,7 @@ import {
   isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo,
   htmlTitle, dockCheck, secretHits, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck,
   shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck,
+  wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck,
 } from './checks.mjs';
 
 test('isHybridMp4Header: ftyp at bytes 4-7', () => {
@@ -299,4 +300,68 @@ test('engineJobCheck: every step, in order; the first failure is the detail', ()
   assert.deepEqual(engineJobCheck({ steps: [...all.slice(0, 1), { name: 'helper-in-job', ok: false, detail: 'inJob 0' }] }), { pass: false, detail: 'helper-in-job: inJob 0' });
   assert.equal(engineJobCheck({ steps: all.slice(0, 4) }).pass, false, 'stopped early');
   assert.equal(engineJobCheck({}).pass, false);
+});
+
+// Task 2.11
+test('wsConfigReady: the bridge made a 24-character [A-Za-z0-9] password and turned the server and auth on', () => {
+  const pw = 'Abcdefghijklmnop01234567';
+  const ok = wsConfigReady(JSON.stringify({ server_password: pw, auth_required: true, server_enabled: true, server_port: 4455 }));
+  assert.equal(ok.ok, true);
+  assert.equal(ok.password, pw);
+  assert.ok(!ok.detail.includes(pw), 'the detail never holds the password');
+  for (const bad of [
+    { server_password: '', auth_required: true, server_enabled: true },
+    { server_password: 'short', auth_required: true, server_enabled: true },
+    { server_password: 'Abcdefghijklmnop0123456_', auth_required: true, server_enabled: true },
+    { server_password: pw, auth_required: false, server_enabled: true },
+    { server_password: pw, auth_required: true, server_enabled: false },
+    { server_password: pw, auth_required: 'true', server_enabled: true },
+  ]) {
+    const r = wsConfigReady(JSON.stringify(bad));
+    assert.equal(r.ok, false, JSON.stringify(bad));
+    assert.equal(r.password, undefined);
+    assert.ok(!r.detail.includes(pw));
+  }
+  assert.equal(wsConfigReady('{"server_password": "half').ok, false);
+  assert.equal(wsConfigReady('[1]').ok, false);
+  assert.equal(wsConfigReady('').ok, false);
+  assert.equal(wsConfigReady(null).ok, false);
+});
+
+test('listenersCheck: every listener of the app on 127.0.0.1, including the websocket port', () => {
+  assert.equal(listenersCheck([{ LocalAddress: '127.0.0.1', LocalPort: 4455 }], 4455).pass, true);
+  assert.equal(listenersCheck([{ LocalAddress: '127.0.0.1', LocalPort: 4455 }, { LocalAddress: '127.0.0.1', LocalPort: 50000 }], 4455).pass, true);
+  for (const bad of [
+    [],
+    [{ LocalAddress: '0.0.0.0', LocalPort: 4455 }],
+    [{ LocalAddress: '::', LocalPort: 4455 }],
+    [{ LocalAddress: '::1', LocalPort: 4455 }],
+    [{ LocalAddress: '127.0.0.1', LocalPort: 4455 }, { LocalAddress: '::', LocalPort: 4455 }],
+    [{ LocalAddress: '127.0.0.1', LocalPort: 4455 }, { LocalAddress: '192.168.1.5', LocalPort: 9000 }],
+    [{ LocalAddress: '127.0.0.1', LocalPort: 4456 }],
+  ]) assert.equal(listenersCheck(bad, 4455).pass, false, JSON.stringify(bad));
+  assert.match(listenersCheck([{ LocalAddress: '::', LocalPort: 4455 }], 4455).detail, /::.4455/);
+  assert.equal(listenersCheck([], 4455).detail, 'no listener');
+});
+
+test('wsPasswordCheck: the generated password connects and a wrong one is refused', () => {
+  const config = { ok: true, detail: 'password 24 alphanumerics' };
+  assert.equal(wsPasswordCheck({ config, connected: true, wrongRefused: true }).pass, true);
+  assert.equal(wsPasswordCheck({ config, connected: false, wrongRefused: true }).pass, false);
+  assert.equal(wsPasswordCheck({ config, connected: true, wrongRefused: false }).pass, false);
+  assert.equal(wsPasswordCheck({ config: { ok: false, detail: 'x' }, connected: true, wrongRefused: true }).pass, false);
+  assert.equal(wsPasswordCheck({}).pass, false);
+});
+
+test('refusalCheck: the box titled exactly "CertiFried Studio", never the main window, exit 0, no app log', () => {
+  const good = { titles: ['CertiFried Studio'], exitCode: 0, newLogs: 0, blocker: 'held' };
+  assert.equal(refusalCheck(good).pass, true);
+  assert.equal(refusalCheck({ ...good, titles: ['CertiFried Studio', 'CertiFried Studio 33.0.3-cf.41 - Profile: Smoke - Scenes: Smoke'] }).pass, false);
+  assert.equal(refusalCheck({ ...good, titles: [] }).pass, false);
+  assert.equal(refusalCheck({ ...good, titles: ['Already running'] }).pass, false);
+  assert.equal(refusalCheck({ ...good, exitCode: null }).pass, false);
+  assert.equal(refusalCheck({ ...good, exitCode: 1 }).pass, false);
+  assert.equal(refusalCheck({ ...good, newLogs: 1 }).pass, false);
+  assert.equal(refusalCheck({ ...good, blocker: null }).pass, false);
+  assert.equal(refusalCheck({}).pass, false);
 });

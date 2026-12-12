@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end smoke test of the packaged app. Usage:
 //   node certifried/tests/smoke/smoke.mjs --package out/package [--attach-to-release vX.Y.Z]
-// Always runs on a temp copy of the package (config/ holds the websocket password and portable_mode.txt
+// Always runs on a temp copy of the package (config/ gets the websocket password and portable_mode.txt
 // would change the package's behaviour), so the package dir stays clean and shippable.
 // Exits 0 when every check passes, 1 otherwise. Prints "PASS|FAIL <name>" per check and "RESULT PASS|FAIL".
 // Launches a real GUI process: run it on the CI runner (Task 10) or the owner's PC, never from an agent shell.
@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from '../../tools/measure/lib/obs-client.mjs';
-import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck } from './lib/checks.mjs';
+import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck, wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck } from './lib/checks.mjs';
 import { prepareFixture, makePassword } from './lib/fixture.mjs';
 import { parseArgs, formatReport, attachCommand, smokeFileText } from './lib/report.mjs';
 
@@ -578,6 +578,111 @@ async function soundSmoke(client, configRoot) {
   return { played, missing };
 }
 
+// Task 2.11: the bridge turns obs-websocket's server and auth on and makes a password at obs_module_load (the fixture has
+// none). Waits for config.json to say so; the password is only used to connect, never printed.
+async function waitForWsConfig(file, child, totalMs = 30000) {
+  const deadline = Date.now() + totalMs;
+  let last = { ok: false, detail: 'config.json not read yet' };
+  while (Date.now() < deadline && child.exitCode === null) {
+    try { last = wsConfigReady(readFileSync(file, 'utf8')); } catch (e) { last = { ok: false, detail: `config.json: ${e.code ?? 'unreadable'}` }; }
+    if (last.ok) return last;
+    await sleep(250);
+  }
+  return last;
+}
+
+// Task 2.11: obs-websocket refuses a wrong password and no password (auth is really on).
+async function wrongPasswordRefused() {
+  const refused = async (password) => {
+    try { const c = await connectObs({ url: 'ws://127.0.0.1:4455', password }, { timeoutMs: 5000 }); c.close(); return false; } catch { return true; }
+  };
+  return (await refused(`wrong-${makePassword()}`)) && (await refused(''));
+}
+
+// Task 2.11 (rules M01, M02): Electron Studio's sign, held by this test: its mutex, from a PowerShell that keeps it until
+// its stdin gets a line.
+async function holdElectronMutex() {
+  const script = "$m = New-Object System.Threading.Mutex($false, 'Local\\CertiFriedStudio-Electron'); [Console]::Out.WriteLine('held'); [Console]::Out.Flush(); [void][Console]::In.ReadLine(); $m.Dispose()";
+  const holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+  const gone = new Promise((r) => { holder.once('exit', r); holder.once('error', r); });
+  try {
+    await new Promise((res, rej) => {
+      let out = '';
+      const timer = setTimeout(() => rej(new Error('the mutex holder did not start within 20 s')), 20000);
+      holder.stdout.on('data', (d) => { out += d; if (out.includes('held')) { clearTimeout(timer); res(); } });
+      gone.then(() => { clearTimeout(timer); rej(new Error('the mutex holder ended early')); });
+    });
+  } catch (e) { await killTree(holder.pid); throw e; }
+  return {
+    what: 'Local\\CertiFriedStudio-Electron held',
+    release: async () => {
+      try { holder.stdin.end('\n'); } catch { /* already gone */ }
+      if (!(await Promise.race([gone.then(() => true), sleep(5000).then(() => false)]))) await killTree(holder.pid);
+    },
+  };
+}
+
+// Task 2.11 (rule M01): Electron Studio 0.2.31 and older have no mutex; a process named "CertiFried Studio.exe" (here a
+// copy of Windows' PING.EXE in this run's scratch folder, pinging the loopback) stands in for it.
+async function fakeElectronProcess(dir) {
+  mkdirSync(dir, { recursive: true });
+  const fake = join(dir, 'CertiFried Studio.exe');
+  copyFileSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'PING.EXE'), fake);
+  const p = spawn(fake, ['-n', '60', '127.0.0.1'], { stdio: 'ignore', windowsHide: true });
+  const gone = new Promise((r) => { p.once('exit', r); p.once('error', r); });
+  await sleep(500);
+  if (p.exitCode !== null || !p.pid) throw new Error('the stand-in "CertiFried Studio.exe" did not keep running');
+  return {
+    what: 'a process named CertiFried Studio.exe',
+    release: async () => {
+      try { p.kill(); } catch { /* already gone */ }
+      if (!(await Promise.race([gone.then(() => true), sleep(5000).then(() => false)]))) await killTree(p.pid);
+    },
+  };
+}
+
+// Task 2.11 (rules M01, M02): with Electron Studio's sign in place (`blocker`), the app shows only its refusal box,
+// titled "CertiFried Studio", never the main window. The box is closed as a person would (CloseMainWindow); the app
+// must then exit 0, having written no log (OBS never started).
+async function refusedStart(exe, binDir, logsDir, blocker) {
+  const countLogs = () => (existsSync(logsDir) ? readdirSync(logsDir).filter((f) => f.endsWith('.txt')).length : 0);
+  let held;
+  try { held = await blocker(); } catch (e) { return { pass: false, detail: `could not set up: ${e.message}` }; }
+  const logsBefore = countLogs();
+  const titles = new Set();
+  let exitCode = null;
+  const app = spawn(exe, ['--multi', '--profile', 'Smoke', '--collection', 'Smoke'], { cwd: binDir, stdio: 'ignore', windowsHide: false });
+  const exited = new Promise((r) => { app.once('exit', (code) => r(code)); app.once('error', () => r(-1)); });
+  const title = async () => {
+    try { return (await ps(`(Get-Process -Id ${app.pid} -ErrorAction SilentlyContinue).MainWindowTitle`)).trim(); } catch { return ''; }
+  };
+  try {
+    const deadline = Date.now() + 30000;
+    let box = false;
+    while (!box && Date.now() < deadline && app.exitCode === null) {
+      const t = await title();
+      if (t) titles.add(t);
+      box = t === 'CertiFried Studio';
+      if (!box) await sleep(300);
+    }
+    if (box) {
+      await sleep(1000); // nothing else may follow
+      const t = await title();
+      if (t) titles.add(t);
+      try { await ps(`(Get-Process -Id ${app.pid}).CloseMainWindow() | Out-Null`); } catch { /* already gone */ }
+    }
+    exitCode = await Promise.race([exited, sleep(15000).then(() => null)]);
+  } finally {
+    if (app.exitCode === null && app.pid) {
+      await screenshotForCi('refused-start-still-running.png');
+      await killTree(app.pid);
+      await Promise.race([exited, sleep(5000)]);
+    }
+    await held.release();
+  }
+  return refusalCheck({ titles: [...titles], exitCode, newLogs: countLogs() - logsBefore, blocker: held.what });
+}
+
 async function run(args) {
   const checks = [];
   const add = (name, pass, detail) => checks.push({ name, pass: !!pass, detail });
@@ -586,8 +691,8 @@ async function run(args) {
     const src = resolve(args.packageDir);
     const pkg = join(scratchRoot, 'package');
     cpSync(src, pkg, { recursive: true });
-    const password = makePassword();
-    const { configRoot, recordingsDir } = prepareFixture({ packageDir: pkg, fixtureDir: join(HERE, 'fixture'), password });
+    // The fixture's obs-websocket config.json has no password, auth off and the server off: the bridge must fix all three.
+    const { configRoot, recordingsDir } = prepareFixture({ packageDir: pkg, fixtureDir: join(HERE, 'fixture') });
     const binDir = join(pkg, 'bin', '64bit');
     const exe = join(binDir, 'certifried-studio.exe');
     if (!existsSync(exe)) throw new Error(`missing ${exe}`);
@@ -597,6 +702,11 @@ async function run(args) {
 
     let studioTitle = null;
     try { studioTitle = htmlTitle(readFileSync(join(pkg, 'studio-engine', 'app', 'src', 'renderer', 'index.html'), 'utf8')); } catch { /* no engine: the dock check fails */ }
+
+    // The app refuses to start alongside Electron Studio (Task 2.11): say so plainly instead of failing every check.
+    if ((await ps("@(Get-Process -Name 'CertiFried Studio' -ErrorAction SilentlyContinue).Count")).trim() !== '0') {
+      throw new Error('Electron "CertiFried Studio" is running: quit it from its tray icon first (the app refuses to start alongside it)');
+    }
 
     // CF_SMOKE=1: the bridge registers its smoke vendor (certifried-smoke); a normal start never has it.
     let secretHashes = new Set();
@@ -608,14 +718,29 @@ async function run(args) {
     const sampler = startNetSampler(child.pid);
     let client = null;
     try {
-      // 2 websocket
+      // 2 websocket, with the password the bridge made (22 ws-password below)
+      const wsConfig = await waitForWsConfig(join(configRoot, 'plugin_config', 'obs-websocket', 'config.json'), child);
       try {
+        if (!wsConfig.ok) throw new Error(`obs-websocket's config.json was not made ready: ${wsConfig.detail}`);
         // One 60 s budget for connecting and for OBS to finish loading (obs-websocket answers 207 until then).
         const wsDeadline = Date.now() + 60000;
-        client = await connectWithRetries({ url: 'ws://127.0.0.1:4455', password }, child, 60000);
+        client = await connectWithRetries({ url: 'ws://127.0.0.1:4455', password: wsConfig.password }, child, 60000);
         const v = await requestWhenReady(client, 'GetVersion', child, wsDeadline);
         add('websocket', typeof v.obsVersion === 'string' || typeof v.obsWebSocketVersion === 'string', 'GetVersion returned no version');
       } catch (e) { add('websocket', false, spawnError ? `spawn failed: ${spawnError.code ?? 'error'}` : e.message); }
+
+      // 22 ws-password, 23 ws-loopback (Task 2.11; rules W01, W02)
+      try {
+        const r = wsPasswordCheck({ config: wsConfig, connected: !!client, wrongRefused: client ? await wrongPasswordRefused() : false });
+        add('ws-password', r.pass, r.detail);
+        console.log(`smoke: ws-password: ${r.detail}`);
+      } catch (e) { add('ws-password', false, e.message); }
+      try {
+        const rows = parseNetConnections(await ps(`Get-NetTCPConnection -State Listen -OwningProcess ${child.pid} -ErrorAction SilentlyContinue | Select-Object LocalAddress,LocalPort | ConvertTo-Json -Compress`));
+        const r = listenersCheck(rows, 4455);
+        add('ws-loopback', r.pass, r.detail);
+        console.log(`smoke: ws-loopback: ${r.detail}`);
+      } catch (e) { add('ws-loopback', false, e.message); }
 
       // 3 title
       const title = await waitForTitle(child, version);
@@ -771,6 +896,18 @@ async function run(args) {
     const res = log ? checkLog(readFileSync(log, 'utf8'), allow) : { bridgeLoaded: false, moduleFailures: ['no log'] };
     add('bridge-loaded', res.bridgeLoaded, 'no "[certifried-bridge] loaded " line in the log');
     add('modules', res.moduleFailures.length === 0, res.moduleFailures.slice(0, 5).join(' | '));
+
+    // 24 refused-electron-mutex, 25 refused-electron-process (Task 2.11; rules M01, M02), after the app has gone.
+    for (const [name, blocker] of [
+      ['refused-electron-mutex', holdElectronMutex],
+      ['refused-electron-process', () => fakeElectronProcess(join(scratchRoot, 'electron-studio'))],
+    ]) {
+      try {
+        const r = await refusedStart(exe, binDir, logsDir, blocker);
+        add(name, r.pass, r.detail);
+        console.log(`smoke: ${name}: ${r.detail}`);
+      } catch (e) { add(name, false, e.message); }
+    }
     return { checks, version, exeSha256 };
   } finally {
     removeScratch(scratchRoot);

@@ -4,7 +4,9 @@
 // native services Studio's Electron features need (Task 2.8, services/): file dialogs, automation questions, the
 // clipboard, shortcut files, global hotkeys, start with Windows, and certifried-studio:// links; and voice commands'
 // microphone, an OBS audio source tapped as 16 kHz mono PCM16 (Task 2.9, audio/mic-tap.hpp); and Studio's sounds and
-// PC feedback tones, played natively on the chosen Windows output device (Task 2.10, audio/sound-player.hpp).
+// PC feedback tones, played natively on the chosen Windows output device (Task 2.10, audio/sound-player.hpp); and
+// obs-websocket's config.json, the server on with a password, 127.0.0.1 only unless the person allows other devices
+// (Task 2.11, services/ws-config.hpp; rules W01, W02).
 
 #include "audio/mic-tap.hpp"
 #include "audio/sound-player.hpp"
@@ -23,6 +25,7 @@
 #include "services/service-rules.hpp"
 #include "services/shortcut.hpp"
 #include "services/win-text.hpp"
+#include "services/ws-config.hpp"
 #include "smoke/smoke-vendor.hpp"
 #include "tray/tray-items.hpp"
 #include "tray/tray-rules.hpp"
@@ -37,9 +40,11 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QMainWindow>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QPointer>
+#include <QSignalBlocker>
 
 #include <algorithm>
 #include <atomic>
@@ -619,6 +624,42 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 	}
 }
 
+// Task 2.11: Tools > CertiFried Studio > "Allow other devices to control the app (websocket)". It sets "cf_allow_lan"
+// in obs-websocket's config.json; rule W01 reads it when the server starts, so it takes effect after a restart.
+void addWebsocketMenu(const fs::path &wsFile, bool allowLan)
+{
+	auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+	auto *tools = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("CertiFried Studio"));
+	if (!tools) {
+		return;
+	}
+	auto *menu = new QMenu(main);
+	tools->setMenu(menu);
+	QAction *lan = menu->addAction(QStringLiteral("Allow other devices to control the app (websocket)"));
+	lan->setCheckable(true);
+	lan->setChecked(allowLan);
+	QObject::connect(lan, &QAction::toggled, lan, [lan, wsFile, main](bool on) {
+		try {
+			const cf::WsEnsureResult r = cf::setWebsocketAllowLan(wsFile, on);
+			if (!r.ok) {
+				const QSignalBlocker block(lan);
+				lan->setChecked(!on);
+				blog(LOG_WARNING, "[certifried-bridge] websocket: the switch was not saved: %s",
+				     r.message.c_str());
+				QMessageBox::warning(main, QStringLiteral("CertiFried Studio"),
+						     QString::fromStdString(r.message));
+				return;
+			}
+			blog(LOG_INFO, "[certifried-bridge] websocket: other devices %s from the next start",
+			     on ? "allowed" : "not allowed");
+			QMessageBox::information(main, QStringLiteral("CertiFried Studio"),
+						 QStringLiteral("This takes effect after you restart CertiFried Studio."));
+		} catch (...) {
+			blog(LOG_WARNING, "[certifried-bridge] websocket: the switch failed (unexpected error)");
+		}
+	});
+}
+
 // obs_module_config_path("") is <root>/plugin_config/certifried-bridge/; the config root is two
 // levels above it (also right in portable mode).
 bool resolvePaths(fs::path &pluginDir, fs::path &configRoot)
@@ -671,6 +712,17 @@ bool obs_module_load(void)
 		g_pluginDir = g_configRoot / L"plugin_config" / L"certifried-bridge";
 	}
 	obs_frontend_add_event_callback(onFrontendEvent, nullptr);
+
+	// Task 2.11: obs-websocket's config.json gets the server on, auth on and a password (the person's own port and
+	// password are kept). obs-websocket, a core module, has already read it; rule W02 makes it read it again at its
+	// obs_module_post_load, right before the server starts. Never logs the password.
+	{
+		const fs::path wsFile = (g_configRoot.empty() ? configRoot : g_configRoot) / L"plugin_config" /
+					L"obs-websocket" / L"config.json";
+		const cf::WsEnsureResult ws = cf::ensureWebsocketConfigFile(wsFile);
+		blog(ws.ok ? LOG_INFO : LOG_WARNING, "[certifried-bridge] websocket: %s", ws.message.c_str());
+		addWebsocketMenu(wsFile, ws.allowLan);
+	}
 
 	// certifried-studio:// links from a second copy (rules D01-D03), as early as possible: that copy waits at most 5 s.
 	if (!g_configRoot.empty() && cf::Supervisor::filesPresent(engineConfig())) {

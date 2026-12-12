@@ -25,18 +25,18 @@ test('makePassword: random, url-safe, long enough', () => {
 test('prepareFixture with the real fixture', () => {
   const { root, pkg } = fakePackage();
   try {
-    const pw = 'PW-for-test-0123456789abcdefghijkl';
-    const r = prepareFixture({ packageDir: pkg, fixtureDir: REAL_FIXTURE, password: pw, now: 1_800_000_000 });
+    const r = prepareFixture({ packageDir: pkg, fixtureDir: REAL_FIXTURE, now: 1_800_000_000 });
     const cfg = join(pkg, 'config', 'certifried-studio-app');
     assert.equal(r.configRoot, cfg);
     assert.ok(existsSync(join(pkg, 'portable_mode.txt')));
     assert.equal(existsSync(join(pkg, 'config', 'obs-studio')), false);
 
     const ws = JSON.parse(readFileSync(join(cfg, 'plugin_config', 'obs-websocket', 'config.json'), 'utf8'));
-    assert.equal(ws.server_password, pw);
-    assert.equal(ws.server_enabled, true);
+    // Task 2.11: no password, auth and the server off; the bridge must turn them on and make a password.
+    assert.equal(ws.server_password, '');
+    assert.equal(ws.server_enabled, false);
     assert.equal(ws.server_port, 4455);
-    assert.equal(ws.auth_required, true);
+    assert.equal(ws.auth_required, false);
     assert.equal(ws.alerts_enabled, false);
     assert.equal(ws.first_load, false);
 
@@ -84,7 +84,11 @@ test('prepareFixture: refuses an existing config dir and a missing package bin',
     mkdirSync(join(pkg, 'config', 'certifried-studio-app'), { recursive: true });
     assert.throws(() => prepareFixture({ packageDir: pkg, fixtureDir: REAL_FIXTURE, password: 'x', now: 1 }), /already exists/);
     assert.throws(() => prepareFixture({ packageDir: join(root, 'nope'), fixtureDir: REAL_FIXTURE, password: 'x', now: 1 }), /not a package/);
-    assert.throws(() => prepareFixture({ packageDir: pkg, fixtureDir: REAL_FIXTURE, password: '', now: 1 }), /password/);
+    const fx = join(root, 'fx');
+    mkdirSync(join(fx, 'config', 'certifried-studio-app'), { recursive: true });
+    writeFileSync(join(fx, 'config', 'certifried-studio-app', 'a.json'), '{"p":"__PW__"}');
+    rmSync(join(pkg, 'config'), { recursive: true, force: true });
+    assert.throws(() => prepareFixture({ packageDir: pkg, fixtureDir: fx, password: '', now: 1 }), /password/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

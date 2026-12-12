@@ -11,7 +11,8 @@ find_package(FFmpeg 8.0 REQUIRED COMPONENTS avcodec avformat avutil swresample)
 # pending/installed bookkeeping, SHA-256), the studio-engine link (frames, restart backoff, host methods and
 # message routing, handshake and engine-log lines), the docks' and tray items' rules, and the native services' request
 # shapes, Electron accelerators and link rules (Task 2.8), the voice mic tap's resampler and rules (Task 2.9), and the
-# sound output's request shapes, device choice, session cookie, mix and PC feedback tones (Task 2.10).
+# sound output's request shapes, device choice, session cookie, mix and PC feedback tones (Task 2.10), and
+# obs-websocket's config.json: server on, a password, the person's own port and password kept (Task 2.11).
 add_library(certifried-bridge-core STATIC)
 target_sources(
   certifried-bridge-core
@@ -44,6 +45,8 @@ target_sources(
     src/services/accelerator.hpp
     src/services/service-rules.cpp
     src/services/service-rules.hpp
+    src/services/ws-config.cpp
+    src/services/ws-config.hpp
     src/tray/tray-rules.cpp
     src/tray/tray-rules.hpp
     src/updater/releases.cpp
@@ -64,6 +67,8 @@ configure_file(src/docks/page-guard.hpp.in "${CMAKE_CURRENT_BINARY_DIR}/generate
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/docks/page-guard.js")
 target_include_directories(certifried-bridge-core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(certifried-bridge-core PUBLIC Qt::Core nlohmann_json::nlohmann_json)
+# ws-config's password generator (BCryptGenRandom).
+target_link_libraries(certifried-bridge-core PRIVATE bcrypt)
 set_target_properties(certifried-bridge-core PROPERTIES FOLDER certifried)
 
 # The plugin itself.

@@ -296,3 +296,51 @@ export function engineJobCheck({ steps } = {}) {
   if (missing.length) return { pass: false, detail: `steps missing: ${missing.join(', ')}` };
   return { pass: true, detail: list.map((s) => `${s.name}: ${s.detail ?? 'ok'}`).join('; ') };
 }
+
+// Task 2.11: obs-websocket's config.json as the bridge leaves it (the smoke fixture starts with no password, auth off
+// and the server off): a 24-character [A-Za-z0-9] password, auth on, the server on. `password` is only for connecting;
+// `detail` never holds it.
+export function wsConfigReady(text) {
+  let j;
+  try { j = JSON.parse(String(text ?? '')); } catch { return { ok: false, detail: 'config.json is not valid JSON (yet)' }; }
+  if (!j || typeof j !== 'object' || Array.isArray(j)) return { ok: false, detail: 'config.json is not an object' };
+  const shape = typeof j.server_password === 'string' && /^[A-Za-z0-9]{24}$/.test(j.server_password);
+  const ok = shape && j.auth_required === true && j.server_enabled === true;
+  const detail = `password ${shape ? '24 alphanumerics' : 'missing or not 24 alphanumerics'}, auth_required=${JSON.stringify(j.auth_required)}, `
+    + `server_enabled=${JSON.stringify(j.server_enabled)}, server_port=${JSON.stringify(j.server_port)}`;
+  return ok ? { ok, password: j.server_password, detail } : { ok, detail };
+}
+
+// Task 2.11 (rule W01): the app's listening sockets, from
+//   Get-NetTCPConnection -State Listen -OwningProcess <pid> | Select-Object LocalAddress,LocalPort | ConvertTo-Json -Compress
+// (parsed by parseNetConnections). All on 127.0.0.1, and the websocket port among them.
+export function listenersCheck(rows, port) {
+  const list = (Array.isArray(rows) ? rows : []).map((r) => ({ address: String(r?.LocalAddress ?? ''), port: Number(r?.LocalPort) }));
+  if (!list.length) return { pass: false, detail: 'no listener' };
+  const outside = list.filter((r) => r.address !== '127.0.0.1');
+  const hasPort = list.some((r) => r.address === '127.0.0.1' && r.port === port);
+  const detail = `listening on ${list.map((r) => `${r.address}:${r.port}`).join(', ')}`;
+  return { pass: outside.length === 0 && hasPort, detail: hasPort ? detail : `${detail} (no 127.0.0.1:${port})` };
+}
+
+// Task 2.11: the password the bridge generated connects; a wrong one is refused (auth is really on).
+export function wsPasswordCheck({ config, connected, wrongRefused } = {}) {
+  const pass = !!config?.ok && connected === true && wrongRefused === true;
+  return { pass, detail: `${config?.detail ?? 'no config'}; generated password ${connected ? 'connects' : 'does NOT connect'}; wrong password ${wrongRefused ? 'refused' : 'NOT refused'}` };
+}
+
+// Task 2.11 (rules M01, M02): a start while Electron Studio "runs" (its mutex, or a process named CertiFried Studio.exe,
+// `blocker` says which was in place) shows only the refusal box, titled exactly "CertiFried Studio", never the main window
+// ("CertiFried Studio <version> - ..."); after the box is closed the app exits 0, and it wrote no log (OBS never started).
+export function refusalCheck({ titles, exitCode, newLogs, blocker } = {}) {
+  const seen = Array.isArray(titles) ? titles : [];
+  const box = seen.includes('CertiFried Studio');
+  const main = seen.filter((t) => t !== 'CertiFried Studio');
+  let why = '';
+  if (!blocker) why = 'the blocker was not in place';
+  else if (main.length) why = `another window showed: ${main.map((t) => JSON.stringify(t)).join(', ')}`;
+  else if (!box) why = 'no refusal box';
+  else if (exitCode !== 0) why = exitCode === null ? 'still running after the box was closed' : `exited ${exitCode}`;
+  else if (newLogs !== 0) why = `${newLogs} new app log(s): OBS started`;
+  return why ? { pass: false, detail: why } : { pass: true, detail: `${blocker}: the refusal box, then exit 0; no main window, no app log` };
+}
