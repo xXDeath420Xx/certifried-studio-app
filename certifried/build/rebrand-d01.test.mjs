@@ -1,6 +1,8 @@
-// Rule D01 (Task 2.8) against the real frontend/obs-main.cpp of this tree: a second copy started by a
-// certifried-studio:// link hands the link to the running app through \\.\pipe\certifried-studio-app-link and exits
-// without the "already running" box; a --cf-link command line with anything else on it starts nothing.
+// Rules D01-D03 (Task 2.8) against the real frontend/obs-main.cpp of this tree. certifried-studio:// links:
+//   D02  file-scope helpers: the link check, the argument clean-up, the per-user pipe name, the hand-off;
+//   D03  main(): --cf-link leaves argv before libobs keeps a copy and before OBS reads its switches;
+//   D01  run_program(): with the single-instance mutex held, the link goes to the running app and this copy exits 0
+//        without the "already running" box.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -13,78 +15,97 @@ import { loadRules } from './rebrand-lib.mjs';
 const CLI = fileURLToPath(new URL('./rebrand.mjs', import.meta.url));
 const REPO = fileURLToPath(new URL('../../', import.meta.url));
 const RULES = fileURLToPath(new URL('./rebrand-rules.json', import.meta.url));
+const IDS = ['D01', 'D02', 'D03'];
 
-function d01() {
-  const rule = loadRules(RULES).find((r) => r.id === 'D01');
-  assert.ok(rule, 'rebrand-rules.json has a rule D01');
-  return rule;
+function linkRules() {
+  const all = loadRules(RULES);
+  return IDS.map((id) => {
+    const rule = all.find((r) => r.id === id);
+    assert.ok(rule, `rebrand-rules.json has a rule ${id}`);
+    return rule;
+  });
 }
 
 // The upstream file as tag 33.0.3 has it, even when this checkout has the rules applied (a local build).
-function upstreamObsMain(rule) {
-  const text = readFileSync(join(REPO, 'frontend', 'obs-main.cpp'), 'utf8');
-  return text.split(rule.replace).join(rule.find);
+function upstreamObsMain(rules) {
+  let text = readFileSync(join(REPO, 'frontend', 'obs-main.cpp'), 'utf8');
+  for (const rule of rules) text = text.split(rule.replace).join(rule.find);
+  return text;
 }
 
-function fixture(rule) {
+function fixture(rules) {
   const root = mkdtempSync(join(tmpdir(), 'rebrand-d01-'));
   mkdirSync(join(root, 'frontend'), { recursive: true });
-  writeFileSync(join(root, 'frontend', 'obs-main.cpp'), upstreamObsMain(rule));
-  writeFileSync(join(root, 'rules.json'), JSON.stringify({ rules: [rule] }));
+  writeFileSync(join(root, 'frontend', 'obs-main.cpp'), upstreamObsMain(rules));
+  writeFileSync(join(root, 'rules.json'), JSON.stringify({ rules }));
   return root;
 }
 
 const run = (root, mode) => spawnSync(process.execPath, [CLI, mode, '--root', root, '--rules', join(root, 'rules.json')], { encoding: 'utf8' });
 
-test('D01 patches frontend/obs-main.cpp exactly once: pending, then applied after --apply', () => {
-  const rule = d01();
-  assert.equal(rule.file, 'frontend/obs-main.cpp');
-  assert.equal(rule.count, 1);
-  const root = fixture(rule);
+function applied() {
+  const rules = linkRules();
+  const root = fixture(rules);
+  assert.equal(run(root, '--apply').status, 0);
+  return { rules, text: readFileSync(join(root, 'frontend', 'obs-main.cpp'), 'utf8') };
+}
 
+test('D01-D03 each patch frontend/obs-main.cpp exactly once: pending, then applied after --apply', () => {
+  const rules = linkRules();
+  for (const rule of rules) {
+    assert.equal(rule.file, 'frontend/obs-main.cpp');
+    assert.equal(rule.count, 1);
+    assert.ok(rule.replace.includes(rule.find), `${rule.id} keeps the line it finds`);
+    assert.ok(!rule.replace.includes('\r'), `${rule.id}: no CR (the file is CRLF on Windows, LF elsewhere)`);
+  }
+  const root = fixture(rules);
   const before = run(root, '--check');
   assert.equal(before.status, 0, before.stdout + before.stderr);
-  assert.match(before.stdout, /^D01 frontend\/obs-main\.cpp pending$/m);
+  for (const id of IDS) assert.match(before.stdout, new RegExp(`^${id} frontend/obs-main\\.cpp pending$`, 'm'));
 
-  const applied = run(root, '--apply');
-  assert.equal(applied.status, 0, applied.stdout + applied.stderr);
+  const apply = run(root, '--apply');
+  assert.equal(apply.status, 0, apply.stdout + apply.stderr);
   const after = run(root, '--check');
   assert.equal(after.status, 0, after.stdout + after.stderr);
-  assert.match(after.stdout, /^D01 frontend\/obs-main\.cpp applied$/m);
+  for (const id of IDS) assert.match(after.stdout, new RegExp(`^${id} frontend/obs-main\\.cpp applied$`, 'm'));
 
   const text = readFileSync(join(root, 'frontend', 'obs-main.cpp'), 'utf8');
   const count = (needle) => text.split(needle).length - 1;
-  assert.equal(count(rule.replace), 1, 'the D01 block is in the file exactly once');
-  assert.equal(count('L"\\\\\\\\.\\\\pipe\\\\certifried-studio-app-link"'), 1, 'one pipe name in the code');
+  for (const rule of rules) assert.equal(count(rule.replace), 1, `${rule.id}'s block is in the file exactly once`);
+  assert.equal(count('L"\\\\\\\\.\\\\pipe\\\\certifried-studio-app-link-"'), 1, 'one pipe name in the code');
 });
 
-test('D01 sits right after the single-instance check and before the "already running" box', () => {
-  const rule = d01();
-  const root = fixture(rule);
-  assert.equal(run(root, '--apply').status, 0);
-  const text = readFileSync(join(root, 'frontend', 'obs-main.cpp'), 'utf8');
-  const check = text.indexOf('CheckIfAlreadyRunning(already_running);');
-  const block = text.indexOf('--cf-link');
-  const box = text.indexOf('QTStr("AlreadyRunning.Text")');
-  assert.ok(check > 0 && block > check && box > block, 'check < D01 block < box');
-  // Windows only, and every name it adds is its own (no clash with the rest of run_program).
-  assert.match(rule.replace, /#ifdef _WIN32[\s\S]*#endif/);
+test('D02 is at file scope before run_program; D03 runs in main before obs_set_cmdline_args and the switch loop; D01 right after the single-instance check, before the box', () => {
+  const { text } = applied();
+  const at = (s) => { const i = text.indexOf(s); assert.ok(i >= 0, s); return i; };
+  assert.ok(at('static bool cf_take_link_arguments(') < at('static int run_program('));
+  assert.ok(at('static bool cf_forward_link(') < at('static int run_program('));
+  const check = at('CheckIfAlreadyRunning(already_running);');
+  assert.ok(check < at('cf_forward_link(cf_link_url)') && at('cf_forward_link(cf_link_url)') < at('QTStr("AlreadyRunning.Text")'));
+  const main = at('int main(int argc, char *argv[])');
+  const take = at('if (!cf_take_link_arguments(argc, argv))');
+  assert.ok(main < take && take < at('obs_set_cmdline_args(argc, argv);') && take < at('arg_is(argv[i], "--multi", "-m")'));
 });
 
-test('D01 block: the pipe name, the exact command line shape, the link checks and the silent exits', () => {
-  const r = d01().replace;
-  assert.ok(r.startsWith('CheckIfAlreadyRunning(already_running);\n'), 'inserted after the find, which stays');
-  assert.ok(r.includes('L"\\\\\\\\.\\\\pipe\\\\certifried-studio-app-link"'), 'pipe \\\\.\\pipe\\certifried-studio-app-link');
-  assert.match(r, /CommandLineToArgvW\(GetCommandLineW\(\)/);
-  assert.match(r, /cfArgc == 3/);
-  assert.match(r, /L"--cf-link"/);
-  assert.match(r, /_wcsnicmp\(cfUrl\.c_str\(\), L"certifried-studio:\/\/", 20\) == 0/);
-  assert.match(r, /2048/);
-  assert.match(r, /SECURITY_SQOS_PRESENT \| SECURITY_IDENTIFICATION/);
-  assert.match(r, /GetNamedPipeServerProcessId/);
-  assert.match(r, /QueryFullProcessImageNameW/);
-  // A bad --cf-link command line and a delivered link both leave run_program with 0 (no box, nothing started).
-  assert.ok((r.match(/return 0;/g) ?? []).length >= 2);
-  // No CR in the inserted text: obs-main.cpp is checked out with CRLF on Windows and LF elsewhere.
-  assert.ok(!r.includes('\r'));
+test('D02: printable ASCII links only, the exact sole pair, argc 1, a harmless-only allow-list, a per-user per-session pipe', () => {
+  const d02 = linkRules()[1].replace;
+  assert.match(d02, /c < 0x21 \|\| c > 0x7e \|\| c == L'"'/);
+  assert.match(d02, /_wcsnicmp\(url\.c_str\(\), L"certifried-studio:\/\/", 20\) != 0/);
+  assert.match(d02, /url\.size\(\) > 2048/);
+  // The wide command line and the narrow argv must both be exactly <exe> --cf-link <url>, and say the same.
+  assert.match(d02, /wargc == 3 && wcscmp\(wargv\[1\], L"--cf-link"\) == 0/);
+  assert.match(d02, /argc != 3 \|\| strcmp\(argv\[1\], "--cf-link"\) != 0/);
+  assert.match(d02, /ascii != argv\[2\]/);
+  assert.match(d02, /argc = 1;/);
+  // Mixed command lines keep only harmless switches.
+  const list = d02.slice(d02.indexOf('harmless[] = {'), d02.indexOf('};', d02.indexOf('harmless[] = {')));
+  for (const keep of ['--safe-mode', '--minimize-to-tray']) assert.ok(list.includes(`"${keep}"`), keep);
+  for (const drop of ['--startstreaming', '--startrecording', '--startreplaybuffer', '--startvirtualcam', '--collection', '--profile', '--scene', '--portable', '--cf-link']) {
+    assert.ok(!list.includes(`"${drop}"`), drop);
+  }
+  assert.match(d02, /certifried-studio-app-link-" \+ sid \+ L"-" \+ std::to_wstring\(session\)/);
+  assert.match(d02, /SECURITY_SQOS_PRESENT \| SECURITY_IDENTIFICATION/);
+  assert.match(d02, /GetNamedPipeServerSessionId\(pipe, &serverSession\) && serverSession == session/);
+  assert.match(d02, /QueryFullProcessImageNameW/);
+  assert.match(d02, /GetLongPathNameW/);
 });

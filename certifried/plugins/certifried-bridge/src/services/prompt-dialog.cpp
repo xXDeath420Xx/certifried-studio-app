@@ -195,8 +195,9 @@ public:
 		} else if (q.kind == "choice") {
 			auto *choices = new QWidget(this);
 			auto *flow = new FlowLayout(choices, 6);
-			for (const std::string &c : q.choices) {
-				QPushButton *b = button(QString::fromStdString(c), c, false);
+			// Shown with spaces for tabs and newlines; answered with the choice as Studio sent it.
+			for (std::size_t i = 0; i < q.choices.size() && i < q.choiceLabels.size(); ++i) {
+				QPushButton *b = button(QString::fromStdString(q.choiceLabels[i]), q.choices[i], false);
 				b->setMaximumWidth(420);
 				flow->addWidget(b);
 				if (!firstFocus) {

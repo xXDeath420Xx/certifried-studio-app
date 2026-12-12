@@ -13,14 +13,16 @@
 //   %LOCALAPPDATA%\Programs\CertiFried Studio\CertiFried Studio.exe exists, or when the current link command is its
 //   exe ("CertiFried Studio.exe") and that file exists.
 //
-// The pipe (LinkPipe): \\.\pipe\certifried-studio-app-link, served while the app runs. Build rule D01 makes a second
-// copy started by a link ("<exe>" --cf-link <url>) write the link there and exit. The pipe:
+// The pipe (LinkPipe): \\.\pipe\certifried-studio-app-link-<user SID>-<session id> (linkPipeName), served while the
+// app runs. Build rules D01-D03 make a second copy started by a link ("<exe>" --cf-link <url>) write the link there
+// and exit; that copy writes only to a server that is the same exe in the same logon session. The pipe:
 //   - is for this user only: its DACL allows only this user's SID, a Medium mandatory label keeps Low-integrity
 //     (sandboxed) programs out, and PIPE_REJECT_REMOTE_CLIENTS refuses other machines;
 //   - is made with FILE_FLAG_FIRST_PIPE_INSTANCE, and kept (one instance, reconnected) so nothing can take the name
 //     in between; if another program already holds the name, links are off for this run (logged);
 //   - reads one message per connection, at most 2048 bytes, within 2 s; a longer or slower one is dropped;
-//   - passes on only certifried-studio:// links (isStudioLink), at most one each 200 ms.
+//   - passes on only certifried-studio:// links (isStudioLink), at most one each 200 ms; anything else is dropped and
+//     logged at most once each 200 ms (with how many were dropped without a line).
 // The link goes to the `onLink` callback (on the pipe's thread); the plugin sends studio-engine the event link {url},
 // which the engine's shim turns into Electron's second-instance. Windows only.
 
@@ -44,6 +46,9 @@ bool electronStudioInstalled(const std::wstring &currentCommand);
 void registerLinksAtStart(const std::wstring &exe, bool portable);
 // app.registerLinks on `methods`.
 void addLinkMethods(HostMethods &methods, std::wstring exe);
+
+// This process's pipe name (this user's SID, this logon session), or "" when Windows cannot say.
+std::wstring currentLinkPipeName();
 
 class LinkPipe {
 public:

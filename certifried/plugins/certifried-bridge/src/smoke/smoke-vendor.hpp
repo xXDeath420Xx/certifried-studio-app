@@ -16,7 +16,7 @@
 //                 shown, so their pages load: the scan for the key on disk afterwards, and the "denied" page
 //   read-shortcut {path} -> {started}   shell.readShortcut through the bridge's own handler (Task 2.8) on a .lnk the
 //                 smoke test made; read-shortcut-result -> {done, reply} (reply: {id, result} or {id, error})
-//   links         -> {delivered}   certifried-studio links handed to Studio this run (the D01 second-copy check)
+//   links         -> {delivered}   certifried-studio links handed to Studio this run (the D01-D03 second-copy check)
 //   secrets       -> {hashes:[{sha256}]}   SHA-256 (hex, of the UTF-8 text) of every studio-engine token and dock key
 //                 the bridge saw this run, for the scan of the config folder after exit
 //

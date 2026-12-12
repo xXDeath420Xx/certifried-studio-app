@@ -190,6 +190,29 @@ void registerLinksAtStart(const std::wstring &exe, bool portable)
 	     failed.empty() ? "now open in this app" : failed.c_str());
 }
 
+std::wstring currentLinkPipeName()
+{
+	DWORD session = 0;
+	if (!ProcessIdToSessionId(GetCurrentProcessId(), &session)) {
+		return std::wstring();
+	}
+	std::string sid;
+	HANDLE token = nullptr;
+	if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+		alignas(TOKEN_USER) BYTE buf[512];
+		DWORD len = 0;
+		LPWSTR text = nullptr;
+		if (GetTokenInformation(token, TokenUser, buf, sizeof(buf), &len) &&
+		    ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER *>(buf)->User.Sid, &text)) {
+			sid = toUtf8(text);
+			LocalFree(text);
+		}
+		CloseHandle(token);
+	}
+	std::wstring name;
+	return toWide(linkPipeName(sid, session), name) ? name : std::wstring();
+}
+
 void addLinkMethods(HostMethods &methods, std::wstring exe)
 {
 	methods.add("app.registerLinks", [exe](const nlohmann::json &, Reply reply) {
@@ -240,9 +263,33 @@ struct LinkPipe::State {
 
 	bool stopped() const { return WaitForSingleObject(stopEvent, 0) == WAIT_OBJECT_0; }
 
+	// Something that was not a link: one log line each kLinkGapMs at most, naming how many went without one.
+	void dropped(ULONGLONG &lastLog, unsigned &unlogged)
+	{
+		const ULONGLONG now = GetTickCount64();
+		if (lastLog != 0 && now - lastLog < kLinkGapMs) {
+			++unlogged;
+			return;
+		}
+		if (unlogged) {
+			blog(LOG_INFO,
+			     "[certifried-bridge] a message on the link pipe was not a certifried-studio link; dropped "
+			     "(%u more dropped since the last line)",
+			     unlogged);
+		} else {
+			blog(LOG_INFO,
+			     "[certifried-bridge] a message on the link pipe was not a certifried-studio link; "
+			     "dropped");
+		}
+		lastLog = now;
+		unlogged = 0;
+	}
+
 	void serve()
 	{
 		std::vector<char> buf(kMaxLinkBytes + 1);
+		ULONGLONG lastDropLog = 0;
+		unsigned unlogged = 0;
 		while (!stopped()) {
 			OVERLAPPED ov{};
 			ov.hEvent = ioEvent;
@@ -287,9 +334,7 @@ struct LinkPipe::State {
 				break;
 			}
 			if (url.empty() || !isStudioLink(url)) {
-				blog(LOG_INFO,
-				     "[certifried-bridge] a message on the link pipe was not a certifried-studio "
-				     "link; dropped");
+				dropped(lastDropLog, unlogged);
 				continue;
 			}
 			try {

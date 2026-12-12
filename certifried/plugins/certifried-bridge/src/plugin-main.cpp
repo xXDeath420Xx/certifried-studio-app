@@ -44,6 +44,7 @@
 #include <functional>
 #include <memory>
 #include <set>
+#include <shellapi.h>
 #include <shlobj.h>
 #include <string>
 #include <vector>
@@ -468,7 +469,7 @@ void stopEngine(std::chrono::milliseconds grace)
 }
 
 // FINISHED_LOADING, when studio-engine runs: the link registration (link-pipe.hpp), and a link the app was started with
-// ("<exe>" --cf-link <url>; D01 lets only exactly that start), for the first engine.ready.
+// ("<exe>" --cf-link <url>; rule D03 lets only exactly that shape keep its link), for the first engine.ready.
 void linksAtStart()
 {
 	try {
@@ -476,9 +477,15 @@ void linksAtStart()
 	} catch (...) {
 		blog(LOG_WARNING, "[certifried-bridge] certifried-studio links: the registration check failed");
 	}
+	// From the process's own command line: rule D03 took the link out of argv, so Qt's arguments() (and OBS's restart
+	// list) never hold it.
 	std::vector<std::string> args;
-	for (const QString &a : QCoreApplication::arguments()) {
-		args.push_back(a.toStdString());
+	int wargc = 0;
+	if (LPWSTR *wargv = CommandLineToArgvW(GetCommandLineW(), &wargc)) {
+		for (int i = 0; i < wargc; ++i) {
+			args.push_back(cf::toUtf8(wargv[i]));
+		}
+		LocalFree(wargv);
 	}
 	const std::string link = cf::argvLink(args);
 	if (!link.empty()) {
@@ -588,12 +595,12 @@ bool obs_module_load(void)
 	}
 	obs_frontend_add_event_callback(onFrontendEvent, nullptr);
 
-	// certifried-studio:// links from a second copy (rule D01), as early as possible: that copy waits at most 5 s.
+	// certifried-studio:// links from a second copy (rules D01-D03), as early as possible: that copy waits at most 5 s.
 	if (!g_configRoot.empty() && cf::Supervisor::filesPresent(engineConfig())) {
 		g_linkPipe = std::make_unique<cf::LinkPipe>(
 			[](const std::string &url) { onUi([url]() { deliverLink(url); }); });
-		std::wstring pipeName;
-		if (!cf::toWide(cf::kLinkPipeName, pipeName) || !g_linkPipe->start(pipeName)) {
+		const std::wstring pipeName = cf::currentLinkPipeName();
+		if (pipeName.empty() || !g_linkPipe->start(pipeName)) {
 			g_linkPipe.reset();
 		}
 	}

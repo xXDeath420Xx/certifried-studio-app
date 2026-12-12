@@ -133,6 +133,17 @@ int main()
 		CHECK(p.kind == "choice" && p.choices.size() == 3 && p.choices[2] == "Green" &&
 		      p.title == "CertiFried Studio");
 
+		// A choice with a tab or newline (prompts.js keeps them): shown with spaces, answered with Studio's own text
+		// (main.js checks the answer against its choices).
+		p = {};
+		CHECK(parsePromptShow(json{{"promptId", "c"},
+					   {"kind", "choice"},
+					   {"message", "m"},
+					   {"choices", {"a\tb", "c\nd"}}},
+				      p) == "");
+		CHECK(p.choices.size() == 2 && p.choices[0] == "a\tb" && p.choices[1] == "c\nd");
+		CHECK(p.choiceLabels.size() == 2 && p.choiceLabels[0] == "a b" && p.choiceLabels[1] == "c d");
+
 		// Defaults: unknown kind -> yesno, unknown theme -> dark, missing timeout -> 30 s; clamps.
 		p = {};
 		CHECK(parsePromptShow(json{{"promptId", "a"}, {"kind", "weird"}, {"message", "m"}, {"theme", "neon"}},
@@ -275,7 +286,12 @@ int main()
 
 	// ── certifried-studio:// links ──
 	{
-		CHECK(std::string(kLinkPipeName) == "\\\\.\\pipe\\certifried-studio-app-link");
+		// Per user and logon session (the scope of OBS's single-instance mutex); D02's cf_link_pipe_name builds the same.
+		CHECK(linkPipeName("S-1-5-21-1-2-3-1001", 2) ==
+		      "\\\\.\\pipe\\certifried-studio-app-link-S-1-5-21-1-2-3-1001-2");
+		CHECK(linkPipeName("S-1-5-21-9", 0) == "\\\\.\\pipe\\certifried-studio-app-link-S-1-5-21-9-0");
+		CHECK(linkPipeName("", 1).empty());
+		CHECK(linkPipeName("S-1-5-21-9\\..\\x", 1).empty()); // only a SID's characters
 		CHECK(isStudioLink("certifried-studio://pair?code=ABCD-1234"));
 		CHECK(isStudioLink("CERTIFRIED-STUDIO://pair?code=x"));
 		CHECK(isStudioLink("certifried-studio://" + std::string(kMaxLinkBytes - 20, 'a')));
@@ -284,7 +300,12 @@ int main()
 		     {"", "certifried-studio:", "certifried-studio://", "certifried-studio:pair?code=1",
 		      "https://certifriedmultitool.com", "certifried-studiox://a", " certifried-studio://a",
 		      "certifried-studio://a b", "certifried-studio://a\"b", "certifried-studio://a\tb",
-		      "certifried-studio://a\x7f", "certifried-studio://a\nb"}) {
+		      "certifried-studio://a\x7f", "certifried-studio://a\nb",
+		      // Printable ASCII only: the narrow (best-fit ANSI) argv must read exactly the same text.
+		      "certifried-studio://x\xE2\x80\x82--verbose", // U+2002 EN SPACE
+		      "certifried-studio://x\xE3\x80\x80y",         // U+3000 IDEOGRAPHIC SPACE
+		      "certifried-studio://\xC3\xA9",               // é
+		      "certifried-studio://x\xEF\xBC\x82y"}) {      // U+FF02 FULLWIDTH QUOTATION MARK
 			CHECK(!isStudioLink(bad));
 		}
 		CHECK(!isStudioLink(std::string("certifried-studio://a\0b", 23)));

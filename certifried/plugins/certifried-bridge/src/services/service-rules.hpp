@@ -44,9 +44,10 @@ struct PromptRequest {
 	std::string kind;                 // "yesno" | "text" | "choice" (anything else: "yesno", as prompts.js)
 	std::string title;                // ≤ 80 code points, control characters as spaces; "" -> "CertiFried Studio"
 	std::string message;              // ≤ 500 code points, control characters other than \n as spaces
-	std::vector<std::string> choices; // choice only: 2-6, each 1-60 code points
-	int timeoutMs = 30000;            // clamped to [kPromptMinMs, kPromptMaxMs]; missing/not a number: 30000
-	std::string theme;                // "dark" | "light" | "sand" (anything else: "dark", as prompt.js)
+	std::vector<std::string> choices; // choice only: 2-6, each 1-60 code points, as Studio sent them (the answer)
+	std::vector<std::string> choiceLabels; // the same, control characters (tab, newline) as spaces (what is shown)
+	int timeoutMs = 30000;                 // clamped to [kPromptMinMs, kPromptMaxMs]; missing/not a number: 30000
+	std::string theme;                     // "dark" | "light" | "sand" (anything else: "dark", as prompt.js)
 };
 std::string parsePromptShow(const nlohmann::json &params, PromptRequest &out);
 std::string parsePromptClose(const nlohmann::json &params, std::string &promptId);
@@ -78,10 +79,15 @@ inline constexpr char kLoginItemName[] = "CertiFriedStudioApp";
 std::string loginCommand(const std::string &exe);
 
 // ── certifried-studio:// links ──
-inline constexpr char kLinkPipeName[] = "\\\\.\\pipe\\certifried-studio-app-link";
 inline constexpr std::size_t kMaxLinkBytes = 2048;
 
-// certifried-studio://... (scheme in any case), at most kMaxLinkBytes, no control characters, spaces or quotes.
+// \\.\pipe\certifried-studio-app-link-<user SID>-<session id>: one per user and logon session (the scope of OBS's
+// single-instance mutex), so another Windows user's app never shares it. Build rule D02's cf_link_pipe_name builds the
+// same name. "" when `sid` is not S-<digits and dashes>.
+std::string linkPipeName(const std::string &sid, unsigned long session);
+
+// certifried-studio://... (scheme in any case), at most kMaxLinkBytes, printable ASCII only (0x21-0x7E, no quote):
+// nothing the narrow (best-fit ANSI) argv could read differently from the wide command line (D02's cf_link_ok).
 bool isStudioLink(const std::string &url);
 
 // HKCU\Software\Classes\certifried-studio\shell\open\command: "<exe>" --cf-link "%1"
@@ -99,7 +105,8 @@ bool isElectronStudioExe(const std::string &path);
 bool shouldRegisterLinksAtStart(const std::string &currentCommand, const std::string &ourCommand,
 				bool electronStudioInstalled, bool portable);
 
-// The link on the app's own command line: exactly [exe, "--cf-link", <link>] (D01 starts nothing else), else "".
+// The link on the app's own command line (CommandLineToArgvW): exactly [exe, "--cf-link", <link>], else "" (rule D03
+// lets a --cf-link command line start only in that shape; on any other it drops the link).
 std::string argvLink(const std::vector<std::string> &args);
 
 } // namespace cf

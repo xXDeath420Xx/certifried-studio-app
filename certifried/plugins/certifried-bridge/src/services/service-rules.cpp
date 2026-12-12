@@ -275,10 +275,12 @@ std::string parsePromptShow(const json &params, PromptRequest &out)
 				return "prompt.show: choices must be text";
 			}
 			const std::string s = c.get<std::string>();
-			if (blank(s) || codePoints(s) > 60 || hasControl(s)) {
+			const std::string label = spaced(s, false);
+			if (blank(label) || codePoints(s) > 60) {
 				return "prompt.show: each choice is 1 to 60 characters";
 			}
 			out.choices.push_back(s);
+			out.choiceLabels.push_back(label);
 		}
 	}
 
@@ -421,11 +423,24 @@ bool isStudioLink(const std::string &url)
 		return false;
 	}
 	for (unsigned char c : url) {
-		if (c <= 0x20 || c == 0x7f || c == '"') {
+		if (c < 0x21 || c > 0x7e || c == '"') {
 			return false;
 		}
 	}
 	return true;
+}
+
+std::string linkPipeName(const std::string &sid, unsigned long session)
+{
+	if (sid.size() < 3 || sid.size() > 200 || sid.compare(0, 2, "S-") != 0) {
+		return std::string();
+	}
+	for (std::size_t i = 2; i < sid.size(); ++i) {
+		if (!((sid[i] >= '0' && sid[i] <= '9') || sid[i] == '-')) {
+			return std::string();
+		}
+	}
+	return "\\\\.\\pipe\\certifried-studio-app-link-" + sid + "-" + std::to_string(session);
 }
 
 std::string linkCommand(const std::string &exe)
