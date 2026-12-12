@@ -103,6 +103,43 @@ void onDocksSetLocal(obs_data_t *request, obs_data_t *response, void *priv)
 	respond(response, nlohmann::json{{"started", ok}, {"key", smokeLocalDockKey()}});
 }
 
+void onReadShortcut(obs_data_t *request, obs_data_t *response, void *priv)
+{
+	auto *v = static_cast<Vendor *>(priv);
+	const char *path = request ? obs_data_get_string(request, "path") : nullptr;
+	const bool ok = path && *path && v->actions.readShortcut;
+	if (ok) {
+		{
+			std::lock_guard<std::mutex> lock(v->state->mutex);
+			v->state->shortcut = nullptr;
+		}
+		v->actions.readShortcut(path);
+	}
+	respond(response, nlohmann::json{{"started", ok}});
+}
+
+void onReadShortcutResult(obs_data_t *, obs_data_t *response, void *priv)
+{
+	auto *v = static_cast<Vendor *>(priv);
+	nlohmann::json j;
+	{
+		std::lock_guard<std::mutex> lock(v->state->mutex);
+		j = {{"done", !v->state->shortcut.is_null()}, {"reply", v->state->shortcut}};
+	}
+	respond(response, j);
+}
+
+void onLinks(obs_data_t *, obs_data_t *response, void *priv)
+{
+	auto *v = static_cast<Vendor *>(priv);
+	int delivered = 0;
+	{
+		std::lock_guard<std::mutex> lock(v->state->mutex);
+		delivered = v->state->linksDelivered;
+	}
+	respond(response, nlohmann::json{{"delivered", delivered}});
+}
+
 void onSecrets(obs_data_t *, obs_data_t *response, void *priv)
 {
 	auto *v = static_cast<Vendor *>(priv);
@@ -184,12 +221,16 @@ void registerSmokeVendor(std::shared_ptr<DockSmokeState> state, SmokeActions act
 		return;
 	}
 	g_vendor = new Vendor{std::move(state), std::move(actions)};
-	const bool ok = obs_websocket_vendor_register_request(vendor, "dock", onDock, g_vendor) &&
-			obs_websocket_vendor_register_request(vendor, "probe", onProbe, g_vendor) &&
-			obs_websocket_vendor_register_request(vendor, "probe-result", onProbeResult, g_vendor) &&
-			obs_websocket_vendor_register_request(vendor, "docks-set", onDocksSet, g_vendor) &&
-			obs_websocket_vendor_register_request(vendor, "docks-set-local", onDocksSetLocal, g_vendor) &&
-			obs_websocket_vendor_register_request(vendor, "secrets", onSecrets, g_vendor);
+	const bool ok =
+		obs_websocket_vendor_register_request(vendor, "dock", onDock, g_vendor) &&
+		obs_websocket_vendor_register_request(vendor, "probe", onProbe, g_vendor) &&
+		obs_websocket_vendor_register_request(vendor, "probe-result", onProbeResult, g_vendor) &&
+		obs_websocket_vendor_register_request(vendor, "docks-set", onDocksSet, g_vendor) &&
+		obs_websocket_vendor_register_request(vendor, "docks-set-local", onDocksSetLocal, g_vendor) &&
+		obs_websocket_vendor_register_request(vendor, "read-shortcut", onReadShortcut, g_vendor) &&
+		obs_websocket_vendor_register_request(vendor, "read-shortcut-result", onReadShortcutResult, g_vendor) &&
+		obs_websocket_vendor_register_request(vendor, "links", onLinks, g_vendor) &&
+		obs_websocket_vendor_register_request(vendor, "secrets", onSecrets, g_vendor);
 	blog(ok ? LOG_INFO : LOG_WARNING, "[certifried-bridge] smoke: vendor certifried-smoke %s (CF_SMOKE=1)",
 	     ok ? "registered" : "could not register its requests");
 }

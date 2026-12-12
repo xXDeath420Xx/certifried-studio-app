@@ -86,6 +86,8 @@ struct DockSmokeState {
 	std::vector<std::string> trayLabels; // the "CertiFried Studio" submenu's items (written by plugin-main)
 	std::string trayPlace;               // "tray", "tools" or "" (no submenu yet)
 	std::set<std::string> secretHashes;  // SHA-256 (hex) of every token and dock key seen this run
+	int linksDelivered = 0;              // certifried-studio links handed to Studio (Task 2.8, plugin-main)
+	nlohmann::json shortcut;             // the last read-shortcut reply ({id, result} or {id, error}), or null
 };
 
 // One dock's widget: a status text (and at times an action button) until its page has loaded, then the page.

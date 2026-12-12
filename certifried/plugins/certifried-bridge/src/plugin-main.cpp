@@ -1,6 +1,8 @@
 // certifried-bridge: CertiFried Studio's own plugin: the GitHub Releases updater (stage 1), studio-engine, Studio's
-// engine, supervised in a job object and linked over stdio (Task 2.6, engine/supervisor.hpp), and Studio's dock, the
-// CertiFried server docks and Studio's tray items (Task 2.7, docks/studio-docks.hpp, tray/tray-items.hpp).
+// engine, supervised in a job object and linked over stdio (Task 2.6, engine/supervisor.hpp), Studio's dock, the
+// CertiFried server docks and Studio's tray items (Task 2.7, docks/studio-docks.hpp, tray/tray-items.hpp), and the
+// native services Studio's Electron features need (Task 2.8, services/): file dialogs, automation questions, the
+// clipboard, shortcut files, global hotkeys, start with Windows, and certifried-studio:// links.
 
 #include "docks/dock-rules.hpp"
 #include "docks/studio-docks.hpp"
@@ -8,6 +10,15 @@
 #include "engine/host-methods.hpp"
 #include "engine/host-shell.hpp"
 #include "engine/supervisor.hpp"
+#include "services/clipboard.hpp"
+#include "services/dialogs.hpp"
+#include "services/hotkeys.hpp"
+#include "services/link-pipe.hpp"
+#include "services/login-item.hpp"
+#include "services/prompt-dialog.hpp"
+#include "services/service-rules.hpp"
+#include "services/shortcut.hpp"
+#include "services/win-text.hpp"
 #include "smoke/smoke-vendor.hpp"
 #include "tray/tray-items.hpp"
 #include "tray/tray-rules.hpp"
@@ -20,6 +31,7 @@
 #include <util/config-file.h>
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QMainWindow>
 #include <QMessageBox>
 #include <QMetaObject>
@@ -32,6 +44,7 @@
 #include <functional>
 #include <memory>
 #include <set>
+#include <shlobj.h>
 #include <string>
 #include <vector>
 
@@ -73,6 +86,15 @@ std::shared_ptr<cf::DockSmokeState> g_smoke; // CF_SMOKE=1 only
 // The CertiFried dock pages found in this app's own user.ini ExtraBrowserDocks at start (their addresses hold a dock
 // key; memory only). Studio asks for them (docks.imported) and names the ones it took (docks.importDone).
 std::vector<cf::ServerDock> g_importedDocks;
+
+// Task 2.8. Made in startEngine (prompts, hotkeys) and obs_module_load (the link pipe). Qt thread only, except that
+// the hotkeys and the pipe call back from their own threads (through onUi).
+std::unique_ptr<cf::Prompts> g_prompts;
+std::unique_ptr<cf::GlobalHotkeys> g_hotkeys;
+std::unique_ptr<cf::LinkPipe> g_linkPipe;
+// A certifried-studio:// link that arrived while studio-engine was not ready (or the one the app was started with):
+// handed over at the next engine.ready. Only the latest is kept.
+std::string g_pendingLink;
 
 std::set<std::string> g_unhandledLogged;
 // False from OBS_FRONTEND_EVENT_EXIT on: work posted by the engine's threads is then dropped.
@@ -152,6 +174,46 @@ cf::EngineConfig engineConfig()
 void openExternal(const std::string &url)
 {
 	g_hostMethods.dispatch("shell.open", nlohmann::json{{"target", url}}, cf::Reply());
+}
+
+// The app's exe, as Windows names it (for the login item and the link registration).
+std::wstring appExe()
+{
+	return QDir::toNativeSeparators(QCoreApplication::applicationFilePath()).toStdWString();
+}
+
+// Portable when the config root is not %APPDATA%\certifried-studio-app (OBS's portable mode keeps it next to the app).
+bool portableMode()
+{
+	PWSTR roaming = nullptr;
+	bool portable = true;
+	if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, nullptr, &roaming))) {
+		std::error_code ec;
+		const fs::path installed = fs::weakly_canonical(fs::path(roaming) / L"certifried-studio-app", ec);
+		portable = ec || _wcsicmp(installed.c_str(), g_configRoot.c_str()) != 0;
+	}
+	CoTaskMemFree(roaming);
+	return portable;
+}
+
+// Hands a certifried-studio:// link to Studio (event link {url}: Electron's second-instance), or keeps it for the
+// next engine.ready. The link itself is never logged (a pairing link holds a code).
+void deliverLink(const std::string &url)
+{
+	if (g_engine && g_engineStatus.state == cf::EngineState::Ready && g_engine->sendEvent("link", {{"url", url}})) {
+		blog(LOG_INFO, "[certifried-bridge] a certifried-studio link was handed to Studio");
+		g_pendingLink.clear();
+		if (g_smoke) {
+			std::lock_guard<std::mutex> lock(g_smoke->mutex);
+			g_smoke->linksDelivered++;
+		}
+		return;
+	}
+	g_pendingLink = url;
+	blog(LOG_INFO, "[certifried-bridge] a certifried-studio link waits for Studio to start");
+	if (g_docks) {
+		g_docks->showStudio(); // the dock shows "Studio is starting…" meanwhile
+	}
 }
 
 // The CertiFried docks among this app's own custom browser docks (user.ini [BasicWindow] ExtraBrowserDocks, e.g.
@@ -305,7 +367,18 @@ void startEngine()
 			if (!status.text.empty() && status.text != g_engineStatus.text) {
 				blog(LOG_INFO, "[certifried-bridge] %s", status.text.c_str());
 			}
+			const bool wasReady = g_engineStatus.state == cf::EngineState::Ready;
 			g_engineStatus = status;
+			// The engine that registered the hotkeys and asked the questions is gone: its hotkeys and questions
+			// go with it (a restarted engine registers its own again).
+			if (wasReady && status.state != cf::EngineState::Ready) {
+				if (g_hotkeys) {
+					g_hotkeys->unregisterAll();
+				}
+				if (g_prompts) {
+					g_prompts->closeAll();
+				}
+			}
 			if (g_docks) {
 				g_docks->engineStatus(status);
 			}
@@ -318,6 +391,10 @@ void startEngine()
 		onUi([port, token]() {
 			if (g_docks) {
 				g_docks->engineReady(port, token);
+			}
+			// After the status callback (the supervisor sets Ready first), so the link goes out now.
+			if (!g_pendingLink.empty()) {
+				deliverLink(std::string(g_pendingLink));
 			}
 		});
 	};
@@ -345,6 +422,22 @@ void startEngine()
 
 	g_shell = cf::addShellMethods(g_hostMethods);
 	addDockMethods();
+	// Task 2.8: the native services.
+	g_prompts = std::make_unique<cf::Prompts>();
+	g_hotkeys = std::make_unique<cf::GlobalHotkeys>([](const std::string &id) {
+		onUi([id]() {
+			if (g_engine) {
+				g_engine->sendEvent("hotkey.pressed", nlohmann::json{{"id", id}});
+			}
+		});
+	});
+	cf::addDialogMethods(g_hostMethods);
+	cf::addPromptMethods(g_hostMethods, *g_prompts);
+	cf::addClipboardMethods(g_hostMethods);
+	cf::addShortcutMethods(g_hostMethods, g_shell);
+	cf::addHotkeyMethods(g_hostMethods, *g_hotkeys);
+	cf::addLoginItemMethods(g_hostMethods, appExe());
+	cf::addLinkMethods(g_hostMethods, appExe());
 	// The engine asking the app to quit as a whole. Studio's tray "Quit" is not shown in the app (ruling R9: the app's
 	// own Exit quits), so the app says no. An engine that exits 0 on its own is still restarted.
 	g_hostMethods.add("app.quit", [](const nlohmann::json &, cf::Reply reply) {
@@ -360,12 +453,37 @@ void startEngine()
 void stopEngine(std::chrono::milliseconds grace)
 {
 	g_uiAlive->store(false);
+	if (g_linkPipe) {
+		g_linkPipe->stop();
+	}
 	if (g_engine) {
 		g_engine->stop(grace);
 		g_engine.reset();
 	}
 	cf::stopShellWorker(g_shell);
 	g_shell.reset();
+	if (g_hotkeys) {
+		g_hotkeys->stop();
+	}
+}
+
+// FINISHED_LOADING, when studio-engine runs: the link registration (link-pipe.hpp), and a link the app was started with
+// ("<exe>" --cf-link <url>; D01 lets only exactly that start), for the first engine.ready.
+void linksAtStart()
+{
+	try {
+		cf::registerLinksAtStart(appExe(), portableMode());
+	} catch (...) {
+		blog(LOG_WARNING, "[certifried-bridge] certifried-studio links: the registration check failed");
+	}
+	std::vector<std::string> args;
+	for (const QString &a : QCoreApplication::arguments()) {
+		args.push_back(a.toStdString());
+	}
+	const std::string link = cf::argvLink(args);
+	if (!link.empty()) {
+		deliverLink(link);
+	}
 }
 
 void onFrontendEvent(enum obs_frontend_event event, void *)
@@ -380,6 +498,9 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 			g_docks->finishedLoading();
 		}
 		startEngine();
+		if (g_engine) {
+			linksAtStart();
+		}
 		break;
 	case OBS_FRONTEND_EVENT_EXIT:
 		// After OBS saved its custom browser docks (saveAll): the CertiFried ones Studio took are taken out.
@@ -393,8 +514,13 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 			g_docks->close();
 			g_docks.reset();
 		}
+		// Questions still open answer null; their windows go while Qt still runs.
+		if (g_prompts) {
+			g_prompts->closeAll();
+		}
 		// Before the updater: an update started at exit replaces studio-engine's files.
 		stopEngine(cf::Supervisor::kQuitGrace);
+		g_prompts.reset();
 		if (g_dialog) {
 			delete g_dialog.data();
 		}
@@ -462,6 +588,16 @@ bool obs_module_load(void)
 	}
 	obs_frontend_add_event_callback(onFrontendEvent, nullptr);
 
+	// certifried-studio:// links from a second copy (rule D01), as early as possible: that copy waits at most 5 s.
+	if (!g_configRoot.empty() && cf::Supervisor::filesPresent(engineConfig())) {
+		g_linkPipe = std::make_unique<cf::LinkPipe>(
+			[](const std::string &url) { onUi([url]() { deliverLink(url); }); });
+		std::wstring pipeName;
+		if (!cf::toWide(cf::kLinkPipeName, pipeName) || !g_linkPipe->start(pipeName)) {
+			g_linkPipe.reset();
+		}
+	}
+
 	const auto current = cf::parseVersion(CF_BRIDGE_VERSION);
 	if (!current) {
 		blog(LOG_WARNING, "[certifried-bridge] version '%s' is not <x.y.z>-cf.<n>; updater off",
@@ -522,6 +658,18 @@ void obs_module_post_load(void)
 				}
 			});
 		};
+		// Task 2.8: shell.readShortcut through the same handler the engine's request reaches; the reply message is
+		// kept for read-shortcut-result.
+		actions.readShortcut = [](const std::string &path) {
+			auto smoke = g_smoke;
+			onUi([path, smoke]() {
+				cf::Reply reply(nlohmann::json("smoke"), [smoke](const nlohmann::json &message) {
+					std::lock_guard<std::mutex> lock(smoke->mutex);
+					smoke->shortcut = message;
+				});
+				g_hostMethods.dispatch("shell.readShortcut", nlohmann::json{{"path", path}}, reply);
+			});
+		};
 		cf::registerSmokeVendor(g_smoke, std::move(actions));
 	}
 }
@@ -532,6 +680,7 @@ void obs_module_unload(void)
 	// Normally gone at OBS_FRONTEND_EVENT_EXIT. If that never came, Qt may already be gone: never delete them now.
 	(void)g_docks.release();
 	(void)g_tray.release();
+	(void)g_prompts.release();
 	// Normally already stopped at OBS_FRONTEND_EVENT_EXIT. If that never came, close the job now.
 	stopEngine(std::chrono::milliseconds(0));
 	// The Updater is deleted on OBS_FRONTEND_EVENT_EXIT while Qt is still running. If that event

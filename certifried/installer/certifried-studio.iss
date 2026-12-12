@@ -990,10 +990,31 @@ begin
     Log('Could not fully remove ' + Dir);
 end;
 
+{ Task 2.8: the app's own "Start with Windows" entry and the certifried-studio link registration, each only while it
+  starts this installed app (a portable copy's entry, and Electron Studio's own registration, are never touched;
+  Electron Studio registers its links again at its next start). }
+procedure RemoveOurLoginItemAndLinks;
+var
+  Exe, Command: String;
+begin
+  Exe := Lowercase(ExpandConstant('{app}\bin\64bit\certifried-studio.exe'));
+  if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'CertiFriedStudioApp', Command) and
+     (Pos(Exe, Lowercase(Command)) > 0) then begin
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'CertiFriedStudioApp');
+    Log('Removed the Start with Windows entry CertiFriedStudioApp');
+  end;
+  if RegQueryStringValue(HKCU, 'Software\Classes\certifried-studio\shell\open\command', '', Command) and
+     (Pos(Exe, Lowercase(Command)) > 0) then begin
+    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\certifried-studio');
+    Log('Removed the certifried-studio link registration (it opened this app)');
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then begin
     UnregisterVirtualCamIfOurs;
+    RemoveOurLoginItemAndLinks;
     RemoveSettingsOnUninstall := False;
     { A silent uninstall keeps the settings and never waits on a question. }
     if not UninstallSilent then

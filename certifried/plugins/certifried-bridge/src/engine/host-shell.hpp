@@ -17,6 +17,7 @@
 
 #include "engine/host-methods.hpp"
 
+#include <functional>
 #include <memory>
 
 namespace cf {
@@ -25,6 +26,10 @@ class ShellWorker;
 
 // Registers shell.open and shell.launch on `methods`. The returned worker must outlive their use; stop it at exit.
 std::shared_ptr<ShellWorker> addShellMethods(HostMethods &methods);
+
+// Runs `job` on the worker's thread (COM apartment-threaded), after the calls already queued. False when the worker is
+// gone or stopping (the job is dropped). Task 2.8's shell.readShortcut runs here too.
+bool postToShellWorker(const std::weak_ptr<ShellWorker> &worker, std::function<void()> job);
 
 // Ends the worker: waits up to 1 s for a call in progress, then leaves it (a call stuck in Windows cannot be stopped;
 // the thread owns everything it uses).

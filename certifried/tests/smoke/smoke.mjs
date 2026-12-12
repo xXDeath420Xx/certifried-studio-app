@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from '../../tools/measure/lib/obs-client.mjs';
-import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck } from './lib/checks.mjs';
+import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck } from './lib/checks.mjs';
 import { prepareFixture, makePassword } from './lib/fixture.mjs';
 import { parseArgs, formatReport, attachCommand, smokeFileText } from './lib/report.mjs';
 
@@ -298,6 +298,50 @@ function removeScratch(root) {
   }
 }
 
+// Task 2.8: shell.readShortcut, through the bridge's own handler (smoke vendor read-shortcut), on a .lnk written here
+// with Windows' own WScript.Shell.
+async function readShortcutSmoke(client, dir) {
+  const windows = process.env.SystemRoot || 'C:\\Windows';
+  const want = {
+    target: join(windows, 'System32', 'notepad.exe'), args: '--smoke "two words"', cwd: windows,
+    description: 'CertiFried smoke shortcut', icon: join(windows, 'System32', 'shell32.dll'), iconIndex: 4,
+  };
+  const lnk = join(dir, 'smoke shortcut.lnk');
+  const q = (v) => `'${String(v).replaceAll("'", "''")}'`;
+  await ps(`$s=(New-Object -ComObject WScript.Shell).CreateShortcut(${q(lnk)}); $s.TargetPath=${q(want.target)}; $s.Arguments=${q(want.args)}; $s.WorkingDirectory=${q(want.cwd)}; $s.Description=${q(want.description)}; $s.IconLocation=${q(`${want.icon},${want.iconIndex}`)}; $s.Save()`);
+  if (!existsSync(lnk)) return { pass: false, detail: 'the test .lnk could not be written' };
+  const started = await smokeVendor(client, 'read-shortcut', { path: lnk });
+  if (!started.started) return { pass: false, detail: 'the vendor did not start read-shortcut' };
+  let reply = null;
+  for (let i = 0; i < 40 && !reply; i++) {
+    const r = await smokeVendor(client, 'read-shortcut-result');
+    if (r.done) reply = r.reply;
+    else await sleep(250);
+  }
+  return shortcutCheck(reply, want);
+}
+
+// Task 2.8, rule D01: while the app runs, a second copy started as the link handler hands the link over and exits 0
+// without the "already running" box. The link (certifried-studio://smoke-test) is not a pairing link: Studio only
+// brings its window up.
+async function linkSecondCopy(client, exe, binDir) {
+  const before = Number((await smokeVendor(client, 'links')).delivered) || 0;
+  const t0 = Date.now();
+  const copy = spawn(exe, ['--cf-link', 'certifried-studio://smoke-test'], { cwd: binDir, stdio: 'ignore', windowsHide: false });
+  const exitCode = await Promise.race([
+    new Promise((r) => { copy.once('exit', (code) => r(code)); copy.once('error', () => r(-1)); }),
+    sleep(15000).then(() => null),
+  ]);
+  const ms = Date.now() - t0;
+  if (exitCode === null && copy.pid) { await screenshotForCi('link-second-copy.png'); await killTree(copy.pid); }
+  let after = before;
+  for (let i = 0; i < 20 && after === before; i++) {
+    after = Number((await smokeVendor(client, 'links')).delivered) || 0;
+    if (after === before) await sleep(250);
+  }
+  return linkCopyCheck({ exitCode, before, after, ms });
+}
+
 async function run(args) {
   const checks = [];
   const add = (name, pass, detail) => checks.push({ name, pass: !!pass, detail });
@@ -406,6 +450,17 @@ async function run(args) {
           add('server-docks-local', r.pass, r.detail);
           console.log(`smoke: server-docks-local: ${r.detail}`);
         } catch (e) { add('server-docks-local', false, e.message); }
+        // 17 read-shortcut, 18 link-second-copy (Task 2.8)
+        try {
+          const r = await readShortcutSmoke(client, scratchRoot);
+          add('read-shortcut', r.pass, r.detail);
+          console.log(`smoke: read-shortcut: ${r.detail}`);
+        } catch (e) { add('read-shortcut', false, e.message); }
+        try {
+          const r = await linkSecondCopy(client, exe, binDir);
+          add('link-second-copy', r.pass, r.detail);
+          console.log(`smoke: link-second-copy: ${r.detail}`);
+        } catch (e) { add('link-second-copy', false, e.message); }
         // this run's tokens and dock keys, as hashes, for no-secrets-on-disk
         try { secretHashes = new Set(vendorList((await smokeVendor(client, 'secrets')).hashes, 'sha256')); } catch { /* reported below */ }
         // Give the UI a moment to see the stop signal before the window is closed.
@@ -417,6 +472,7 @@ async function run(args) {
         add('engine-crash-while-output-active', false, 'no websocket');
         add('studio-dock-after-restart', false, 'no websocket');
         add('server-docks-local', false, 'no websocket');
+        add('read-shortcut', false, 'no websocket'); add('link-second-copy', false, 'no websocket');
       }
 
       // 9 clean-exit

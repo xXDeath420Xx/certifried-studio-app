@@ -14,6 +14,9 @@
 //   docks-set-local {port} -> {started, key}   docks.set with the test's own local dock pages
 //                 (http://127.0.0.1:<port>/stream/bot/dock/{activity,chat}?key=smokeLocalDockKey()), and those docks
 //                 shown, so their pages load: the scan for the key on disk afterwards, and the "denied" page
+//   read-shortcut {path} -> {started}   shell.readShortcut through the bridge's own handler (Task 2.8) on a .lnk the
+//                 smoke test made; read-shortcut-result -> {done, reply} (reply: {id, result} or {id, error})
+//   links         -> {delivered}   certifried-studio links handed to Studio this run (the D01 second-copy check)
 //   secrets       -> {hashes:[{sha256}]}   SHA-256 (hex, of the UTF-8 text) of every studio-engine token and dock key
 //                 the bridge saw this run, for the scan of the config folder after exit
 //
@@ -36,6 +39,7 @@ struct SmokeActions {
 	std::function<void()> runProbe;
 	std::function<void(const nlohmann::json &docksSetParams)> docksSet;
 	std::function<void(int port)> docksSetLocal;
+	std::function<void(const std::string &path)> readShortcut;
 };
 
 // Made-up dock keys, random for each run (sbk_ + 22 base64url characters, as real ones): the local one is only ever

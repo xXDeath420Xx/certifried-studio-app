@@ -279,6 +279,12 @@ std::shared_ptr<ShellWorker> addShellMethods(HostMethods &methods)
 	return worker;
 }
 
+bool postToShellWorker(const std::weak_ptr<ShellWorker> &worker, std::function<void()> job)
+{
+	auto w = worker.lock();
+	return w && w->post(std::move(job));
+}
+
 void stopShellWorker(const std::shared_ptr<ShellWorker> &worker)
 {
 	if (worker) {

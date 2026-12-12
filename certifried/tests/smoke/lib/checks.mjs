@@ -213,3 +213,28 @@ export function localDocksCheck({ started, docks, requests, key, cleared }) {
   if ((cleared ?? []).length) return fail(`still there after []: ${cleared.join(', ')}`);
   return { pass: true, detail: 'chat loaded, activity showed "Reconnect docks" for its denied key, then removed' };
 }
+
+// Task 2.8: the bridge's shell.readShortcut (smoke vendor read-shortcut) on a .lnk the smoke test wrote. `reply` is the
+// whole reply message ({id, result} or {id, error}); `want` is what was written. Windows may report the target in
+// another case (C:\WINDOWS\system32), so paths compare without case.
+export function shortcutCheck(reply, want) {
+  const fail = (detail) => ({ pass: false, detail });
+  if (!reply || typeof reply !== 'object') return fail('no answer from shell.readShortcut');
+  if (reply.error) return fail(`shell.readShortcut failed: ${reply.error.code} ${reply.error.message ?? ''}`.trim());
+  const r = reply.result ?? {};
+  const same = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
+  if (!same(r.target, want.target)) return fail(`target "${r.target}" (wrote "${want.target}")`);
+  if (r.args !== want.args) return fail(`args "${r.args}" (wrote "${want.args}")`);
+  if (!same(r.cwd, want.cwd)) return fail(`cwd "${r.cwd}" (wrote "${want.cwd}")`);
+  if (r.description !== want.description) return fail(`description "${r.description}" (wrote "${want.description}")`);
+  if (!same(r.icon, want.icon) || r.iconIndex !== want.iconIndex) return fail(`icon "${r.icon}",${r.iconIndex} (wrote "${want.icon}",${want.iconIndex})`);
+  return { pass: true, detail: `target ${r.target}, args, cwd, description and icon as written` };
+}
+
+// Task 2.8, rule D01: a second copy started as the link handler ("<exe>" --cf-link <url>) while the app runs exits 0
+// at once (no "already running" box), and the bridge hands Studio exactly one more link (smoke vendor links).
+export function linkCopyCheck({ exitCode, before, after, ms }) {
+  if (exitCode !== 0) return { pass: false, detail: `the second copy ${exitCode === null ? 'was still running' : `exited ${exitCode}`} after ${ms} ms` };
+  if (after !== before + 1) return { pass: false, detail: `links handed to Studio went ${before} -> ${after} (want +1)` };
+  return { pass: true, detail: `the second copy exited 0 after ${ms} ms; the link reached Studio` };
+}

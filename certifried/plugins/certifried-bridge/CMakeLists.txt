@@ -5,7 +5,8 @@ find_package(nlohmann_json 3.11 REQUIRED)
 
 # Pure logic with no libobs, so the unit tests link without OBS: the updater (versions, GitHub release JSON,
 # pending/installed bookkeeping, SHA-256), the studio-engine link (frames, restart backoff, host methods and
-# message routing, handshake and engine-log lines), and the docks' and tray items' rules.
+# message routing, handshake and engine-log lines), the docks' and tray items' rules, and the native services' request
+# shapes, Electron accelerators and link rules (Task 2.8).
 add_library(certifried-bridge-core STATIC)
 target_sources(
   certifried-bridge-core
@@ -26,6 +27,10 @@ target_sources(
     src/engine/host-methods.hpp
     src/engine/shell-rules.cpp
     src/engine/shell-rules.hpp
+    src/services/accelerator.cpp
+    src/services/accelerator.hpp
+    src/services/service-rules.cpp
+    src/services/service-rules.hpp
     src/tray/tray-rules.cpp
     src/tray/tray-rules.hpp
     src/updater/releases.cpp
@@ -60,6 +65,21 @@ target_sources(
     src/engine/supervisor.cpp
     src/engine/supervisor.hpp
     src/plugin-main.cpp
+    src/services/clipboard.cpp
+    src/services/clipboard.hpp
+    src/services/dialogs.cpp
+    src/services/dialogs.hpp
+    src/services/hotkeys.cpp
+    src/services/hotkeys.hpp
+    src/services/link-pipe.cpp
+    src/services/link-pipe.hpp
+    src/services/login-item.cpp
+    src/services/login-item.hpp
+    src/services/prompt-dialog.cpp
+    src/services/prompt-dialog.hpp
+    src/services/shortcut.cpp
+    src/services/shortcut.hpp
+    src/services/win-text.hpp
     src/smoke/smoke-vendor.cpp
     src/smoke/smoke-vendor.hpp
     src/tray/tray-items.cpp
@@ -89,6 +109,10 @@ target_link_libraries(
     Qt::Widgets
     Qt::Network
     bcrypt
+    advapi32
+    ole32
+    shell32
+    user32
 )
 
 configure_file(cmake/windows/obs-module.rc.in certifried-bridge.rc)

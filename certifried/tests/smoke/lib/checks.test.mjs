@@ -4,6 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import {
   isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo,
   htmlTitle, dockCheck, secretHits, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck,
+  shortcutCheck, linkCopyCheck,
 } from './checks.mjs';
 
 test('isHybridMp4Header: ftyp at bytes 4-7', () => {
@@ -225,4 +226,24 @@ test('localDocksCheck: the test\'s own dock pages loaded (chat) and denied (acti
   assert.match(localDocksCheck({ started: true, docks: [docks[0], { ...docks[1], denied: false }], requests, key, cleared: [] }).detail, /activity was not seen as denied/);
   assert.match(localDocksCheck({ started: true, docks, requests: [], key, cleared: [] }).detail, /never asked/);
   assert.match(localDocksCheck({ started: true, docks, requests, key, cleared: ['certifried-chat'] }).detail, /still there/);
+});
+
+test('shortcutCheck: shell.readShortcut gave back what the smoke test wrote into its .lnk', () => {
+  const want = { target: 'C:\\Windows\\System32\\notepad.exe', args: '--smoke "two words"', cwd: 'C:\\Windows', description: 'CertiFried smoke', icon: 'C:\\Windows\\System32\\shell32.dll', iconIndex: 4 };
+  const reply = { id: 'smoke', result: { ...want, target: 'C:\\WINDOWS\\system32\\notepad.exe' } };
+  assert.deepEqual(shortcutCheck(reply, want), { pass: true, detail: 'target C:\\WINDOWS\\system32\\notepad.exe, args, cwd, description and icon as written' });
+  assert.equal(shortcutCheck({ id: 'smoke', error: { code: 'failed', message: 'x' } }, want).pass, false);
+  assert.match(shortcutCheck({ id: 'smoke', error: { code: 'failed', message: 'x' } }, want).detail, /failed/);
+  assert.equal(shortcutCheck(null, want).pass, false);
+  assert.equal(shortcutCheck({ result: { ...want, args: '' } }, want).pass, false);
+  assert.equal(shortcutCheck({ result: { ...want, iconIndex: 0 } }, want).pass, false);
+  assert.equal(shortcutCheck({ result: { ...want, target: 'C:\\other.exe' } }, want).pass, false);
+});
+
+test('linkCopyCheck: a second copy started with --cf-link exits 0 and Studio gets exactly one more link', () => {
+  assert.deepEqual(linkCopyCheck({ exitCode: 0, before: 0, after: 1, ms: 900 }), { pass: true, detail: 'the second copy exited 0 after 900 ms; the link reached Studio' });
+  assert.equal(linkCopyCheck({ exitCode: 0, before: 0, after: 0, ms: 900 }).pass, false);
+  assert.equal(linkCopyCheck({ exitCode: 1, before: 0, after: 1, ms: 900 }).pass, false);
+  assert.equal(linkCopyCheck({ exitCode: null, before: 0, after: 1, ms: 20000 }).pass, false);
+  assert.equal(linkCopyCheck({ exitCode: 0, before: 1, after: 3, ms: 900 }).pass, false);
 });
