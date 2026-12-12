@@ -1,5 +1,5 @@
 // Helpers for certifried/build/engine.mjs (studio-engine packaging). No network access here.
-import { gunzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, dirname, relative, resolve, isAbsolute } from 'node:path';
@@ -36,16 +36,21 @@ export function parseNodePin(o) {
   return { version: o.version, sha256: o.sha256 };
 }
 
-// certifried/engine/whisper-pin.json: the published Electron Studio build whose whisper.cpp files the engine ships
-// (the public mirror carries no binaries; see the Task 2.5 report).
+// certifried/engine/whisper-pin.json (ruling R17): the whisper.cpp files Studio ships (the public mirror carries no
+// binaries; see the Task 2.5 report), as a flat .tar.gz on an engine-deps-* GitHub release of the app repo, fetched by
+// digest. Never the Studio download site, so the build does not depend on it or on that Electron build staying published.
+// origin: where the mirrored files were taken from (certifried/build/whisper-mirror.mjs).
+const ENGINE_DEPS_URL = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/releases\/download\/engine-deps-[A-Za-z0-9_-][A-Za-z0-9._-]*\/[A-Za-z0-9_-][A-Za-z0-9._-]*\.tar\.gz$/;
 export function parseWhisperPin(o) {
-  plainObject(o, 'whisper pin', ['studioVersion', 'url', 'sha256', 'from', 'to']);
+  plainObject(o, 'whisper pin', ['studioVersion', 'url', 'sha256', 'to', 'origin']);
   if (!/^\d+\.\d+\.\d+$/.test(o.studioVersion ?? '')) throw new Error(`whisper pin: bad studioVersion ${o.studioVersion}`);
-  if (typeof o.url !== 'string' || !/^https:\/\/[^\s]+$/.test(o.url)) throw new Error(`whisper pin: url must be https, got ${o.url}`);
+  if (typeof o.url !== 'string' || !ENGINE_DEPS_URL.test(o.url)) {
+    throw new Error(`whisper pin: url must be an engine-deps-* .tar.gz release asset on github.com, got ${o.url}`);
+  }
   if (!HEX64.test(o.sha256 ?? '')) throw new Error('whisper pin: sha256 must be 64 lowercase hex characters');
-  if (!safeRel(o.from)) throw new Error(`whisper pin: bad from ${o.from}`);
   if (!safeRel(o.to)) throw new Error(`whisper pin: bad to ${o.to}`);
-  return { studioVersion: o.studioVersion, url: o.url, sha256: o.sha256, from: o.from, to: o.to };
+  if (typeof o.origin !== 'string' || o.origin.length > 500) throw new Error('whisper pin: origin must be a short text');
+  return { studioVersion: o.studioVersion, url: o.url, sha256: o.sha256, to: o.to, origin: o.origin };
 }
 
 // Windows device names, reserved with or without an extension (CON, NUL.txt, com1.js, CONIN$, COM¹ ...).
@@ -146,6 +151,137 @@ export function extractStudio(tgz, pinPath, outDir) {
     else throw new Error(`tar: unsupported entry type '${e.type}': ${e.name}`);
   }
   return { files, commit: globals.comment ?? null };
+}
+
+// A file name at the root of a flat archive: printable ASCII, at most 100 bytes (one ustar name field), no folder, and
+// nothing Windows would change or refuse (unsafeSegment).
+function flatName(name) {
+  if (typeof name !== 'string' || !/^[\x20-\x7e]{1,100}$/.test(name) || /[/\\]/.test(name) || unsafeSegment(name)) {
+    throw new Error(`flat archive: bad file name ${JSON.stringify(name)}`);
+  }
+  return name;
+}
+
+// A gzipped POSIX tar of `files` ([{name, data}]) at its root: ustar headers, mode 0644, owner 0, time 0, in name order, so
+// the same files always give the same bytes (with this Node's zlib). certifried/build/whisper-mirror.mjs makes the R17
+// mirror with it.
+export function flatTarGz(files) {
+  const seen = new Set();
+  const list = files.map((f) => ({ name: flatName(f.name), data: Buffer.from(f.data) }));
+  for (const f of list) {
+    if (seen.has(f.name.toLowerCase())) throw new Error(`flat archive: ${f.name} twice`);
+    seen.add(f.name.toLowerCase());
+  }
+  list.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const parts = [];
+  for (const f of list) {
+    const h = Buffer.alloc(512);
+    h.write(f.name, 0, 100, 'latin1');
+    h.write('0000644\0', 100); h.write('0000000\0', 108); h.write('0000000\0', 116);
+    h.write(`${f.data.length.toString(8).padStart(11, '0')}\0`, 124);
+    h.write('00000000000\0', 136);
+    h.write('        ', 148);
+    h.write('0', 156);
+    h.write('ustar\0', 257); h.write('00', 263);
+    let sum = 0;
+    for (const b of h) sum += b;
+    h.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148);
+    parts.push(h, f.data, Buffer.alloc((512 - (f.data.length % 512)) % 512));
+  }
+  parts.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(parts), { level: 9 });
+}
+
+// The files of a flat .tar.gz ([{name, data}]): plain files at the root only (no folder, link or anything else), each
+// name once (case-insensitive), at most maxFiles files and maxBytes bytes in all.
+export function readFlatTarGz(tgz, { maxFiles = 100, maxBytes = 256 * 1024 * 1024 } = {}) {
+  const tar = gunzipSync(tgz, { maxOutputLength: maxBytes + (maxFiles + 2) * 1024 });
+  const out = [];
+  const seen = new Set();
+  let bytes = 0;
+  for (const e of tarEntries(tar, {})) {
+    if (e.type !== '0' && e.type !== '7') throw new Error(`flat archive: only plain files, not type '${e.type}' (${e.name})`);
+    const name = flatName(e.name);
+    if (seen.has(name.toLowerCase())) throw new Error(`flat archive: ${name} twice`);
+    seen.add(name.toLowerCase());
+    if (out.length >= maxFiles) throw new Error(`flat archive: more than ${maxFiles} files`);
+    bytes += e.data.length;
+    if (bytes > maxBytes) throw new Error(`flat archive: more than ${maxBytes} bytes`);
+    out.push({ name, data: Buffer.from(e.data) });
+  }
+  return out;
+}
+
+// The entry names of a zip, from its central directory (no zip64). Throws "not a zip" on anything malformed.
+export function zipNames(buf) {
+  const bad = () => new Error('not a zip (no readable central directory)');
+  if (!Buffer.isBuffer(buf) || buf.length < 22) throw bad();
+  let end = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 0xffff); i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50 && i + 22 + buf.readUInt16LE(i + 20) === buf.length) { end = i; break; }
+  }
+  if (end < 0) throw bad();
+  const count = buf.readUInt16LE(end + 10);
+  const size = buf.readUInt32LE(end + 12);
+  const offset = buf.readUInt32LE(end + 16);
+  if (count === 0xffff || offset + size > end) throw bad();
+  const names = [];
+  let p = offset;
+  for (let n = 0; n < count; n++) {
+    if (p + 46 > offset + size || buf.readUInt32LE(p) !== 0x02014b50) throw bad();
+    const nameLen = buf.readUInt16LE(p + 28);
+    const next = p + 46 + nameLen + buf.readUInt16LE(p + 30) + buf.readUInt16LE(p + 32);
+    if (next > offset + size) throw bad();
+    names.push(buf.subarray(p + 46, p + 46 + nameLen).toString('utf8'));
+    p = next;
+  }
+  return names;
+}
+
+// Ruling R18: the Stream Deck and Loupedeck plugin files Studio ships as extraResources (its package.json build.extraResources;
+// main.js looks for them under process.resourcesPath, which is <app>\studio-engine in the app), built from the plugin
+// folders next to the pinned Studio folder the way their own package.json "pack" scripts do. `steps` run in the plugin
+// folder after `npm ci`: {bin: [package, bin name], args} or {node: script}. `output` is what the last step writes,
+// `ship` where it goes under studio-engine\, `mustContain` entries the zip must have.
+export function pluginSources(studioPath) {
+  const parent = studioPath.split('/').slice(0, -1);
+  const at = (name) => [...parent, name].join('/');
+  return [
+    {
+      name: 'Stream Deck plugin', path: at('streamdeck-plugin'),
+      steps: [
+        { bin: ['rollup', 'rollup'], args: ['-c'] },
+        { bin: ['@elgato/cli', 'streamdeck'], args: ['pack', 'com.certifried.studio.sdPlugin', '--output', 'dist', '--force', '--no-update-check'] },
+      ],
+      output: 'dist/com.certifried.studio.streamDeckPlugin',
+      ship: 'streamdeck/com.certifried.studio.streamDeckPlugin',
+      mustContain: ['com.certifried.studio.sdPlugin/manifest.json', 'com.certifried.studio.sdPlugin/bin/plugin.js'],
+    },
+    {
+      name: 'Loupedeck plugin', path: at('loupedeck-plugin'),
+      steps: [
+        { node: 'build.mjs' },
+        { bin: ['@logitech/plugin-toolkit', 'logitoolkit'], args: ['pack'] },
+      ],
+      output: 'CertiFried.lplug4',
+      ship: 'loupedeck/CertiFried.lplug4',
+      mustContain: ['index.mjs', 'metadata/LoupedeckPackage.yaml'],
+    },
+  ];
+}
+
+// The file a package's `bin` entry `name` names, in dir/node_modules/<pkg> (a string bin counts as the package's own name).
+// Throws when the package is not installed, has no such bin, or the bin points outside the package.
+export function packageBin(dir, pkg, name) {
+  if (!/^(@[a-z0-9._-]+\/)?[a-z0-9._-]+$/.test(pkg) || pkg.split('/').some((s) => s === '.' || s === '..')) throw new Error(`bad package name ${pkg}`);
+  const root = join(dir, 'node_modules', ...pkg.split('/'));
+  let meta;
+  try { meta = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')); } catch { throw new Error(`${pkg} is not installed in ${dir}`); }
+  const bins = typeof meta.bin === 'string' ? { [pkg.split('/').pop()]: meta.bin } : (meta.bin ?? {});
+  if (typeof bins[name] !== 'string') throw new Error(`${pkg} has no bin "${name}"`);
+  const file = resolve(root, bins[name]);
+  if (!isInside(root, file) || file === resolve(root)) throw new Error(`${pkg} bin "${name}" points outside the package`);
+  return file;
 }
 
 // Resolves with the digest when the file's sha256 equals `expected`, rejects with both digests otherwise.

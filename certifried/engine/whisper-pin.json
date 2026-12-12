@@ -1,7 +1,7 @@
 {
   "studioVersion": "0.2.32",
-  "url": "https://certifriedmultitool.com/downloads/studio/CertiFried-Studio-Portable-0.2.32.exe",
-  "sha256": "14d27e141a66325a4b6ab0077569eb8b4791955b549e001d19462759b4a76899",
-  "from": "resources/app.asar.unpacked/src/voice/whisper",
-  "to": "src/voice/whisper"
+  "url": "https://github.com/xXDeath420Xx/certifried-studio-app/releases/download/engine-deps-whisper-15a894bfc065/whisper-cpp-studio-0.2.32.tar.gz",
+  "sha256": "15a894bfc065d1499785eea45d70ad2b4055e2c7cc1fd38c3fcd96b360fc4d18",
+  "to": "src/voice/whisper",
+  "origin": "CertiFried-Studio-Portable-0.2.32.exe (sha256 14d27e141a66325a4b6ab0077569eb8b4791955b549e001d19462759b4a76899), resources/app.asar.unpacked/src/voice/whisper"
 }

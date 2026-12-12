@@ -157,12 +157,16 @@ test('package.mjs --engine installs the engine folder as studio-engine/** (ours)
     }
     touch(eng, 'node.exe', 'node');
     touch(eng, 'app/src/engine/engine-main.js', 'main');
+    touch(eng, 'streamdeck/com.certifried.studio.streamDeckPlugin', 'sd');
+    touch(eng, 'loupedeck/CertiFried.lplug4', 'ld');
     const r = spawnSync(process.execPath, [script, '--official-dir', off, '--build', b, '--engine', eng, '--out', out], { encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(readFileSync(join(out, 'studio-engine/node.exe'), 'utf8'), 'node');
     assert.equal(readFileSync(join(out, 'studio-engine/app/src/engine/engine-main.js'), 'utf8'), 'main');
     const m = JSON.parse(readFileSync(join(out, 'certifried-manifest.json'), 'utf8'));
     assert.equal(m.files['studio-engine/node.exe'], 'ours');
+    assert.equal(m.files['studio-engine/streamdeck/com.certifried.studio.streamDeckPlugin'], 'ours');
+    assert.equal(m.files['studio-engine/loupedeck/CertiFried.lplug4'], 'ours');
 
     // Without --engine the studio-engine patterns match nothing: the plan fails and nothing is written.
     const out2 = join(d, 'out2');

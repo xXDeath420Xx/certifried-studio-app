@@ -7,7 +7,7 @@ import { gzipSync } from 'node:zlib';
 import {
   parseStudioPin, parseNodePin, parseWhisperPin, studioMember, extractStudio, verifySha256, shasumFor,
   checkNativeModules, NATIVE_MODULES, unneededPackages, studioExcludes, isExcluded, testArgs, skipArgs, CI_SKIPS,
-  lockProblems, forbiddenPaths, requireGraph, testRuns, isInside,
+  lockProblems, forbiddenPaths, requireGraph, testRuns, isInside, flatTarGz, readFlatTarGz, zipNames, pluginSources, packageBin,
 } from './engine-lib.mjs';
 
 const readPin = (name) => JSON.parse(readFileSync(new URL(`../engine/${name}`, import.meta.url), 'utf8'));
@@ -38,6 +38,98 @@ test('pins: bad values are refused', () => {
   assert.throws(() => parseNodePin({ version: '20.1.0', sha256: 'a'.repeat(64) }), /version/);
   assert.throws(() => parseNodePin({ version: '22.1.0', sha256: 'A'.repeat(64) }), /sha256/);
   assert.throws(() => parseWhisperPin({ ...readPin('whisper-pin.json'), url: 'http://x/y.exe' }), /url/);
+});
+
+test('whisper pin (R17): an engine-deps asset on a GitHub release of this repo family, never the Studio download site', () => {
+  const w = parseWhisperPin(readPin('whisper-pin.json'));
+  assert.match(w.url, /^https:\/\/github\.com\/xXDeath420Xx\/certifried-studio-app\/releases\/download\/engine-deps-whisper-[0-9a-f]{12}\/whisper-cpp-studio-\d+\.\d+\.\d+\.tar\.gz$/);
+  assert.equal(w.to, 'src/voice/whisper');
+  assert.equal(JSON.stringify(readPin('whisper-pin.json')).includes('certifriedmultitool'), false, 'no dependency on the Studio download site');
+  const good = readPin('whisper-pin.json');
+  for (const url of [
+    'https://certifriedmultitool.com/downloads/studio/CertiFried-Studio-Portable-0.2.32.exe',
+    'https://github.com.evil.example/a/b/releases/download/engine-deps-x/w.tar.gz',
+    'https://github.com/a/b/releases/download/v33.0.3-cf.5/w.tar.gz',
+    'https://github.com/a/b/releases/download/engine-deps-x/w.exe',
+    'https://github.com/a/b/releases/download/engine-deps-x/../w.tar.gz',
+    'https://github.com/a/b/archive/engine-deps-x/w.tar.gz',
+  ]) assert.throws(() => parseWhisperPin({ ...good, url }), /url/, url);
+  assert.throws(() => parseWhisperPin({ ...good, from: 'resources/app.asar.unpacked/src/voice/whisper' }), /unknown key/);
+  assert.throws(() => parseWhisperPin({ ...good, origin: 3 }), /origin/);
+});
+
+// ── flat .tar.gz (the whisper mirror, R17) ──────────────────────────────────────────────────
+
+test('flatTarGz / readFlatTarGz: files at the root round-trip byte for byte, in name order, the same bytes every time', () => {
+  const files = [
+    { name: 'whisper-server.exe', data: Buffer.from([0, 1, 2, 255]) },
+    { name: 'LICENSE.whisper.cpp.txt', data: Buffer.from('MIT') },
+    { name: 'big.dll', data: Buffer.alloc(70000, 7) },
+    { name: 'empty.txt', data: Buffer.alloc(0) },
+  ];
+  const tgz = flatTarGz(files);
+  assert.deepEqual(flatTarGz([...files].reverse()), tgz, 'deterministic: input order and time do not matter');
+  const back = readFlatTarGz(tgz);
+  assert.deepEqual(back.map((f) => f.name), ['LICENSE.whisper.cpp.txt', 'big.dll', 'empty.txt', 'whisper-server.exe']);
+  for (const f of files) assert.deepEqual(back.find((b) => b.name === f.name).data, f.data);
+});
+
+test('flatTarGz refuses folders, unsafe names and duplicates', () => {
+  for (const name of ['a/b.dll', '..', 'a\\b', 'CON', 'nul.txt', 'x:y', 'trail.', 'trail ', '', 'x'.repeat(101)]) {
+    assert.throws(() => flatTarGz([{ name, data: Buffer.from('x') }]), /name/, name);
+  }
+  assert.throws(() => flatTarGz([{ name: 'a', data: Buffer.from('1') }, { name: 'A', data: Buffer.from('2') }]), /twice/);
+});
+
+test('readFlatTarGz refuses anything but plain files at the root, and caps count and size', () => {
+  const t = (entries) => gzipSync(makeTar(entries));
+  assert.throws(() => readFlatTarGz(t([{ name: 'dir/a.dll', data: 'A' }])), /name/);
+  assert.throws(() => readFlatTarGz(t([{ name: '../a.dll', data: 'A' }])), /name/);
+  assert.throws(() => readFlatTarGz(t([{ name: 'COM1', data: 'A' }])), /name/);
+  assert.throws(() => readFlatTarGz(t([{ name: 'l', type: '2' }])), /only plain files/);
+  assert.throws(() => readFlatTarGz(t([{ name: 'd', type: '5' }])), /only plain files/);
+  assert.throws(() => readFlatTarGz(t([{ name: 'a', data: '1' }, { name: 'a', data: '2' }])), /twice/);
+  assert.throws(() => readFlatTarGz(t([{ name: 'a', data: '1' }, { name: 'b', data: '2' }]), { maxFiles: 1 }), /more than 1 files/);
+  assert.throws(() => readFlatTarGz(t([{ name: 'a', data: '123' }]), { maxBytes: 2 }), /more than 2 bytes/);
+  assert.throws(() => readFlatTarGz(Buffer.from('not gzip')), /./);
+});
+
+// ── zip listing (the Stream Deck / Loupedeck plugin files, R18) ─────────────────────────────
+
+// A minimal zip (stored, no compression) with the given names, built the way zip tools write the central directory.
+function makeZip(names) {
+  const locals = [];
+  const central = [];
+  let off = 0;
+  for (const n of names) {
+    const name = Buffer.from(n);
+    const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(name.length, 26);
+    locals.push(lh, name);
+    const ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(name.length, 28); ch.writeUInt32LE(off, 42);
+    central.push(ch, name);
+    off += 30 + name.length;
+  }
+  const cd = Buffer.concat(central);
+  const end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(names.length, 8); end.writeUInt16LE(names.length, 10);
+  end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(off, 16);
+  return Buffer.concat([...locals, cd, end]);
+}
+
+test('zipNames lists a zip\'s entries from its central directory and refuses what is not a zip', () => {
+  assert.deepEqual(zipNames(makeZip(['com.certifried.studio.sdPlugin/manifest.json', 'com.certifried.studio.sdPlugin/bin/plugin.js'])),
+    ['com.certifried.studio.sdPlugin/manifest.json', 'com.certifried.studio.sdPlugin/bin/plugin.js']);
+  assert.deepEqual(zipNames(makeZip([])), []);
+  assert.throws(() => zipNames(Buffer.from('not a zip at all, just text')), /not a zip/);
+  const cut = makeZip(['a.txt']);
+  assert.throws(() => zipNames(cut.subarray(0, cut.length - 30)), /not a zip/);
+});
+
+test('pluginSources: the Stream Deck and Loupedeck plugin folders next to the pinned Studio folder', () => {
+  const p = pluginSources('desktop/studio');
+  assert.deepEqual(p.map((x) => x.path), ['desktop/streamdeck-plugin', 'desktop/loupedeck-plugin']);
+  assert.deepEqual(p.map((x) => x.ship), ['streamdeck/com.certifried.studio.streamDeckPlugin', 'loupedeck/CertiFried.lplug4']);
+  for (const x of p) assert.ok(x.mustContain.length > 0);
+  assert.deepEqual(pluginSources('studio').map((x) => x.path), ['streamdeck-plugin', 'loupedeck-plugin']);
 });
 
 // ── tarball path filter ──────────────────────────────────────────────────────────────────────
@@ -396,4 +488,22 @@ test('testRuns: a glob that matches nothing, or no file left for the main run, n
   const only = testRuns(['--test', 'test/*.test.js'], ['test/voice.test.js'], [{ file: 'test/voice.test.js', name: 'n', reason: 'r' }]);
   assert.deepEqual(only, [['--test', '--test-skip-pattern=^n$', 'test/voice.test.js']]);
   assert.throws(() => testRuns(['--test'], ['test/a.test.js'], []), /no test file pattern/);
+});
+
+test('packageBin: a package\'s bin script inside its own node_modules folder, by name or the only one', () => {
+  const d = tmp('cf-eng-bin-');
+  try {
+    const pkg = (name, bin) => { mkdirSync(join(d, 'node_modules', name), { recursive: true }); writeFileSync(join(d, 'node_modules', name, 'package.json'), JSON.stringify({ name, bin })); };
+    pkg('rollup', { rollup: 'dist/bin/rollup' });
+    pkg('@elgato/cli', { sd: 'bin/streamdeck.mjs', streamdeck: 'bin/streamdeck.mjs' });
+    pkg('single', 'cli.js');
+    pkg('evil', { evil: '../../../outside.js' });
+    assert.equal(packageBin(d, 'rollup', 'rollup'), join(d, 'node_modules', 'rollup', 'dist', 'bin', 'rollup'));
+    assert.equal(packageBin(d, '@elgato/cli', 'streamdeck'), join(d, 'node_modules', '@elgato', 'cli', 'bin', 'streamdeck.mjs'));
+    assert.equal(packageBin(d, 'single', 'single'), join(d, 'node_modules', 'single', 'cli.js'));
+    assert.throws(() => packageBin(d, 'rollup', 'other'), /no bin "other"/);
+    assert.throws(() => packageBin(d, 'evil', 'evil'), /outside/);
+    assert.throws(() => packageBin(d, 'missing', 'x'), /not installed/);
+    assert.throws(() => packageBin(d, '../x', 'x'), /bad package name/);
+  } finally { rmSync(d, { recursive: true, force: true }); }
 });

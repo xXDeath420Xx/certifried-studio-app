@@ -2,14 +2,16 @@
 // Builds studio-engine: CertiFried Studio's code (pinned public commit) on a verified portable Node 22 (plan Task 2.5).
 //
 //   node certifried/build/engine.mjs --out out/engine [--cache <dir>]
-//     out/engine/studio-engine/  node.exe + app/ (package.json, src/, assets/, production node_modules); package.mjs
-//                                --engine installs it as <app>\studio-engine\
+//     out/engine/studio-engine/  node.exe + app/ (package.json, src/, assets/, production node_modules) + the Stream Deck
+//                                and Loupedeck plugin files (streamdeck/, loupedeck/); package.mjs --engine installs it
+//                                as <app>\studio-engine\
 //     out/engine/source/         the pinned desktop/studio tree with the same helper programs; Studio's tests run here
 //   node certifried/build/engine.mjs --test --engine <studio-engine dir> --source out/engine/source
 //     first checks the shipped tree with <engine>\node.exe (cwd <engine>\app): every production dependency loads, every
 //     static require reachable from engine-main.js and main.js resolves, the native modules load, whisper-server starts,
-//     no Electron package or electron.exe; then installs Studio's dev dependencies in the source copy only and runs
-//     Studio's own `npm test` command with <engine>\node.exe (CI_SKIPS: one runner-dependent test, by file and name).
+//     no Electron package or electron.exe, the two plugin files are there; then installs Studio's dev dependencies in
+//     the source copy only and runs Studio's own `npm test` command with <engine>\node.exe (CI_SKIPS: one
+//     runner-dependent test, by file and name).
 //
 // Where each part comes from (certifried/engine/*.json; the report of Task 2.5 explains the choices):
 //   Studio code     codeload.github.com tarball of studio-pin.json's commit; only <path>/** is extracted, and the
@@ -19,8 +21,14 @@
 //   C# helpers      govee-ble-helper.exe, heart-ble-helper.exe, input-helper.exe: compiled from the pinned sources by
 //                   Studio's own scripts/build-ble-helper.ps1 and scripts/build-input-helper.ps1 (csc, as Studio does).
 //   whisper.cpp     src/voice/whisper (whisper-server.exe and its DLLs): Studio keeps these binaries in its private
-//                   repository, not in the public mirror. They are taken from the published Electron Studio build named in
-//                   whisper-pin.json (digest checked), the same files that build ships. silero_vad.onnx is in the mirror.
+//                   repository, not in the public mirror. Ruling R17: they come from the app repo's own engine-deps-*
+//                   release asset named in whisper-pin.json (a flat .tar.gz, digest checked), which whisper-mirror.mjs made
+//                   from the files a published Electron Studio build ships. The build needs neither the Studio download
+//                   site nor that build. silero_vad.onnx is in the mirror.
+//   plugins         Ruling R18: streamdeck/com.certifried.studio.streamDeckPlugin and loupedeck/CertiFried.lplug4 (Studio's
+//                   extraResources; main.js finds them under process.resourcesPath = <app>\studio-engine): built from
+//                   desktop/streamdeck-plugin and desktop/loupedeck-plugin of the same pinned commit as their own "pack"
+//                   scripts do (engine-lib.mjs pluginSources), after the lockfile check and `npm ci --ignore-scripts`.
 //   node_modules    `npm ci --omit=dev --ignore-scripts` after every lockfile entry is checked to have an integrity
 //                   and a registry.npmjs.org source; the native modules must then load with the bundled node (a module
 //                   that does not is rebuilt alone with `npm rebuild <pkg>`, logged; none needs it at Studio 0.2.32).
@@ -41,6 +49,7 @@ import { checkOutDir, OUT_MARKER, sha256File } from './package-lib.mjs';
 import {
   parseStudioPin, parseNodePin, parseWhisperPin, extractStudio, verifySha256, shasumFor, checkNativeModules,
   unneededPackages, studioExcludes, isExcluded, testArgs, CI_SKIPS, NATIVE_MODULES, lockProblems, forbiddenPaths, testRuns, cleanEnv,
+  readFlatTarGz, zipNames, pluginSources, packageBin,
 } from './engine-lib.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -127,40 +136,57 @@ function listFiles(root) {
   return out;
 }
 
-const sameBytes = (a, b) => readFileSync(a).equals(readFileSync(b));
-
-function sevenZip() {
-  const c = [process.env.SEVEN_ZIP, join(process.env.ProgramFiles ?? 'C:\\Program Files', '7-Zip', '7z.exe')].filter(Boolean);
-  const found = c.find((p) => existsSync(p));
-  if (!found) throw new Error('7-Zip (7z.exe) not found; set SEVEN_ZIP');
-  return found;
-}
-
-// whisper.cpp files from the published Electron Studio build (an electron-builder NSIS exe holding app-64.7z).
-async function addWhisper(pin, source, work, dl) {
-  const exe = await fetchVerified(pin.url, pin.sha256, dl);
-  const z = sevenZip();
-  const x1 = join(work, 'whisper-x1');
-  const x2 = join(work, 'whisper-x2');
-  run(z, ['e', '-y', '-bso0', `-o${x1}`, exe, '$PLUGINSDIR\\app-64.7z']);
-  run(z, ['x', '-y', '-bso0', `-o${x2}`, join(x1, 'app-64.7z'), pin.from.replace(/\//g, '\\')]);
-  const from = join(x2, ...pin.from.split('/'));
+// whisper.cpp files from the app repo's engine-deps release (R17): a flat .tar.gz, digest checked, into source\<pin.to>.
+async function addWhisper(pin, source, dl) {
+  const files = readFlatTarGz(readFileSync(await fetchVerified(pin.url, pin.sha256, dl)));
+  if (!files.some((f) => f.name === 'whisper-server.exe')) throw new Error(`whisper-server.exe is not in ${pin.url}`);
   const to = join(source, ...pin.to.split('/'));
-  const files = existsSync(from) ? listFiles(from) : [];
-  if (!files.includes('whisper-server.exe')) throw new Error(`whisper-server.exe not found under ${pin.from} in ${pin.url}`);
   for (const f of files) {
-    const dest = join(to, ...f.split('/'));
+    const dest = join(to, f.name);
     if (existsSync(dest)) {
-      // A file the public tree already has (the licence) must be the same file: proves the build matches the pin.
-      if (!sameBytes(join(from, f), dest)) throw new Error(`${pin.to}/${f} in ${pin.url} differs from the pinned source`);
+      // A file the public tree already has (the licence) must be the same file: proves the files match the pin.
+      if (!readFileSync(dest).equals(f.data)) throw new Error(`${pin.to}/${f.name} in ${pin.url} differs from the pinned source`);
       continue;
     }
-    mkdirSync(dirname(dest), { recursive: true });
-    copyFileSync(join(from, f), dest);
+    mkdirSync(to, { recursive: true });
+    writeFileSync(dest, f.data);
   }
-  rmSync(x1, { recursive: true, force: true });
-  rmSync(x2, { recursive: true, force: true });
-  log(`whisper.cpp: ${files.length} files from Electron Studio ${pin.studioVersion}`);
+  log(`whisper.cpp: ${files.length} files of Electron Studio ${pin.studioVersion} (${pin.url})`);
+}
+
+// The Stream Deck and Loupedeck plugin files (R18), built from the pinned tarball's plugin folders into engine\<ship>.
+function buildPlugins(tgz, studioPath, work, engine) {
+  for (const p of pluginSources(studioPath)) {
+    const dir = join(work, 'plugins', p.path.split('/').pop());
+    const got = extractStudio(tgz, p.path, dir);
+    if (!got.files) throw new Error(`${p.path} is not in the pinned Studio commit`);
+    checkLock(dir);
+    npm(['ci', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: dir });
+    for (const step of p.steps) {
+      const args = step.node ? [join(dir, step.node)] : [packageBin(dir, ...step.bin), ...step.args];
+      run(process.execPath, args, { cwd: dir });
+    }
+    const out = join(dir, ...p.output.split('/'));
+    if (!existsSync(out)) throw new Error(`${p.name}: ${p.output} was not made`);
+    const names = zipNames(readFileSync(out));
+    const missing = p.mustContain.filter((n) => !names.includes(n));
+    if (missing.length) throw new Error(`${p.name}: ${p.output} has no ${missing.join(', ')}`);
+    const dest = join(engine, ...p.ship.split('/'));
+    mkdirSync(dirname(dest), { recursive: true });
+    copyFileSync(out, dest);
+    log(`${p.name}: ${p.ship} (${statSync(dest).size} bytes, ${names.length} entries) from ${p.path}`);
+  }
+}
+
+// Both plugin files are in the engine tree and are zips with the entries their apps need (R18).
+function checkPlugins(engine, studioPath) {
+  for (const p of pluginSources(studioPath)) {
+    const file = join(engine, ...p.ship.split('/'));
+    if (!existsSync(file)) throw new Error(`the engine tree is missing ${p.ship}`);
+    const names = zipNames(readFileSync(file));
+    const missing = p.mustContain.filter((n) => !names.includes(n));
+    if (missing.length) throw new Error(`${p.ship} has no ${missing.join(', ')}`);
+  }
 }
 
 // The C# helpers, compiled by Studio's own build scripts (they write into the tree they live in).
@@ -284,7 +310,8 @@ async function build(opts) {
     log(`download ${url}`);
     const res = await fetch(url);
     if (!res.ok) throw new Error(`Studio tarball: HTTP ${res.status}`);
-    const got = extractStudio(Buffer.from(await res.arrayBuffer()), studio.path, source);
+    const tgz = Buffer.from(await res.arrayBuffer());
+    const got = extractStudio(tgz, studio.path, source);
     if (got.commit !== studio.commit) throw new Error(`the tarball is commit ${got.commit}, the pin is ${studio.commit}`);
     const version = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8')).version;
     if (version !== whisper.studioVersion) throw new Error(`pinned Studio is ${version} but whisper-pin.json is for ${whisper.studioVersion}`);
@@ -292,12 +319,15 @@ async function build(opts) {
 
     // 2. Helper programs, into the source tree (so the tests see exactly what ships).
     buildHelpers(source);
-    await addWhisper(whisper, source, tmp, dl);
+    await addWhisper(whisper, source, dl);
 
     // 3. Node and the production app.
     mkdirSync(engine, { recursive: true });
     await nodeExe(node, join(engine, 'node.exe'), dl);
     assembleApp(source, engine);
+    buildPlugins(tgz, studio.path, tmp, engine);
+    checkPlugins(engine, studio.path);
+    rmSync(join(tmp, 'plugins'), { recursive: true, force: true });
 
     writeFileSync(join(tmp, OUT_MARKER), 'created by certifried/build/engine.mjs\n');
     if (!opts.cache) rmSync(dl, { recursive: true, force: true });
@@ -356,6 +386,9 @@ function test(opts) {
   const ws = spawnSync(join(engine, 'app', 'src', 'voice', 'whisper', 'whisper-server.exe'), ['--help'], { encoding: 'utf8', timeout: 30000, windowsHide: true });
   if (ws.status !== 0 || !/usage:/.test(`${ws.stdout}${ws.stderr}`)) throw new Error(`whisper-server.exe --help failed: ${ws.error?.message ?? `exit ${ws.status}`}`);
   log('whisper-server.exe starts and loads its DLLs');
+  const studioPath = parseStudioPin(pinJson('studio-pin.json')).path;
+  checkPlugins(engine, studioPath);
+  log(`plugin files: ${pluginSources(studioPath).map((p) => p.ship).join(', ')}`);
 
   // 2. Dev dependencies (the test copy only; electron's own binary is needed by the engine-shim resolver test).
   checkLock(source);
