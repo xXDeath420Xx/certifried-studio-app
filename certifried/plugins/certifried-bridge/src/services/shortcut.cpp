@@ -83,7 +83,7 @@ void addShortcutMethods(HostMethods &methods, std::weak_ptr<ShellWorker> worker)
 			reply.fail("bad_params", why.empty() ? "shell.readShortcut: the path is not valid text" : why);
 			return;
 		}
-		const bool queued = postToShellWorker(worker, [wide, reply] {
+		const ShellPost queued = postToShellWorker(worker, [wide, reply] {
 			json result;
 			if (readShortcut(wide, result)) {
 				reply.ok(result);
@@ -91,9 +91,7 @@ void addShortcutMethods(HostMethods &methods, std::weak_ptr<ShellWorker> worker)
 				reply.fail("failed", "Windows could not read the shortcut");
 			}
 		});
-		if (!queued) {
-			reply.fail("host_stopping", "the app is closing");
-		}
+		refuseShellPost(queued, reply);
 	});
 }
 

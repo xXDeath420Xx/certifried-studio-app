@@ -62,8 +62,9 @@ int main()
 		CHECK(!cf::tappable(c[4]));
 		CHECK(!cf::tappable(c[6]));
 		const json list = cf::micSourceList(c);
-		CHECK(list == json::parse(R"([{"id":"Mic/Aux","label":"Mic/Aux"},{"id":"Webcam","label":"Webcam"},)"
-					  R"({"id":"Desktop Audio","label":"Desktop Audio"}])"));
+		CHECK(list == json::parse(R"([{"id":"Mic/Aux","label":"Mic/Aux","group":"mic"},)"
+					  R"({"id":"Webcam","label":"Webcam","group":"other"},)"
+					  R"({"id":"Desktop Audio","label":"Desktop Audio","group":"desktop"}])"));
 		const json ordered = cf::micSourceList({
 			{"Desktop Audio", "wasapi_output_capture", true, false, 1},
 			{"Desktop Audio 2", "wasapi_output_capture", true, false, 2},
@@ -79,6 +80,15 @@ int main()
 		}
 		CHECK((ids == std::vector<std::string>{"Mic/Aux", "Mic/Aux 2", "Headset", "Music", "Desktop Audio",
 						       "Desktop Audio 2", "Game"}));
+		// Task 2.10b fix round 1: each entry says its group (the same classification as the order), so Studio can
+		// pick only a microphone: mic (Mic/Aux channel, wasapi_input_capture), other, desktop (channels 1-2,
+		// desktop and application audio).
+		std::vector<std::string> groups;
+		for (const json &e : ordered) {
+			groups.push_back(e["group"].get<std::string>());
+		}
+		CHECK((groups ==
+		       std::vector<std::string>{"mic", "mic", "mic", "other", "desktop", "desktop", "desktop"}));
 		CHECK(cf::micSourceList({}) == json::array());
 	}
 

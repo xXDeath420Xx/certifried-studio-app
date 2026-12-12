@@ -37,9 +37,16 @@ class ShellWorker;
 // Registers shell.open, shell.launch and shell.runScript on `methods`. The returned worker must outlive their use; stop it at exit.
 std::shared_ptr<ShellWorker> addShellMethods(HostMethods &methods);
 
-// Runs `job` on the worker's thread (COM apartment-threaded), after the calls already queued. False when the worker is
-// gone or stopping, or 64 calls already wait (the job is dropped). Task 2.8's shell.readShortcut runs here too.
-bool postToShellWorker(const std::weak_ptr<ShellWorker> &worker, std::function<void()> job);
+// What became of a job handed to the worker.
+enum class ShellPost { Queued, Stopping, Full };
+
+// Runs `job` on the worker's thread (COM apartment-threaded), after the calls already queued. Stopping when the worker
+// is gone or stopping, Full when 64 calls already wait; the job is then dropped. Task 2.8's shell.readShortcut runs
+// here too.
+ShellPost postToShellWorker(const std::weak_ptr<ShellWorker> &worker, std::function<void()> job);
+
+// Answers a call the worker did not take: Full -> 'busy', Stopping -> 'host_stopping' (Queued: nothing).
+void refuseShellPost(ShellPost why, const Reply &reply);
 
 // Ends the worker: waits up to 1 s for a call in progress, then leaves it (a call stuck in Windows cannot be stopped;
 // the thread owns everything it uses).

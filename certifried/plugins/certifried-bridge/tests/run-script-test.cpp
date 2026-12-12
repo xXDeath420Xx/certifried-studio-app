@@ -80,12 +80,13 @@ int main()
 		out << "@echo off\r\n"
 		       "echo all=[%*]> \"%~dp0args.txt\"\r\n"
 		       "echo 1=[%1]>> \"%~dp0args.txt\"\r\n"
+		       "echo 2=[%2]>> \"%~dp0args.txt\"\r\n"
 		       "echo 3=[%3]>> \"%~dp0args.txt\"\r\n"
 		       "echo 9=[%9]>> \"%~dp0args.txt\"\r\n"
 		       "echo \"cd=[%cd%]\">> \"%~dp0args.txt\"\r\n"; // quoted: the folder holds & ( )
 	}
-	const std::vector<std::wstring> args{L"plain",
-					     L"two words",
+	const std::vector<std::wstring> args{L"live",
+					     L"a b",
 					     L"a&echo pwned>pwned1.txt",
 					     L"x|echo pwned>pwned2.txt",
 					     L"(z)",
@@ -100,10 +101,11 @@ int main()
 	const std::string got = readAll(dir / L"args.txt");
 	std::printf("%s", got.c_str());
 	const std::string cd = dir.string();
-	CHECK(got.find("all=[\"plain\" \"two words\" \"a&echo pwned>pwned1.txt\" \"x|echo pwned>pwned2.txt\" \"(z)\" "
-		       "\"^w^\" \"!PATH!\" \"C:\\dir\\\\\" \"<in>&echo pwned>pwned3.txt\" \"\"]\r\n") !=
-	      std::string::npos);
-	CHECK(got.find("1=[\"plain\"]\r\n") != std::string::npos);
+	// Fix round 1: an argument is quoted only when it must be, so %1 is "live" as typed (as Electron Studio passed it)
+	CHECK(got.find("all=[live \"a b\" \"a&echo pwned>pwned1.txt\" \"x|echo pwned>pwned2.txt\" \"(z)\" "
+		       "\"^w^\" \"!PATH!\" C:\\dir\\ \"<in>&echo pwned>pwned3.txt\" \"\"]\r\n") != std::string::npos);
+	CHECK(got.find("1=[live]\r\n") != std::string::npos);
+	CHECK(got.find("2=[\"a b\"]\r\n") != std::string::npos);
 	CHECK(got.find("3=[\"a&echo pwned>pwned1.txt\"]\r\n") != std::string::npos);
 	CHECK(got.find("9=[\"<in>&echo pwned>pwned3.txt\"]\r\n") != std::string::npos);
 	CHECK(got.find("\"cd=[" + cd + "]\"\r\n") != std::string::npos); // the given folder

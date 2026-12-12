@@ -27,7 +27,24 @@ int main()
 	CHECK(cf::checkOpenTarget(L"https://certifriedmultitool.com/x?y=1").empty());
 	CHECK(cf::checkOpenTarget(L"HTTP://example.test/").empty());
 	CHECK(!cf::checkOpenTarget(L"").empty());
-	CHECK(!cf::checkOpenTarget(L"\\\\server\\share").empty());
+	// R29: plain network paths, as Electron Studio opened them (a network folder of the H9 folder list)
+	CHECK(cf::checkOpenTarget(L"\\\\server\\share").empty());
+	CHECK(cf::checkOpenTarget(L"\\\\nas\\Stream Clips\\2026").empty());
+	CHECK(!cf::checkOpenTarget(L"\\\\?\\C:\\x").empty()); // device paths
+	CHECK(!cf::checkOpenTarget(L"\\\\.\\pipe\\x").empty());
+	CHECK(!cf::checkOpenTarget(L"\\\\?\\UNC\\server\\share").empty());
+	CHECK(!cf::checkOpenTarget(L"\\\\\\server\\share").empty()); // a third backslash
+	CHECK(!cf::checkOpenTarget(L"\\\\server").empty());          // no share
+	CHECK(!cf::checkOpenTarget(L"\\\\server\\").empty());
+	CHECK(!cf::checkOpenTarget(L"\\\\\\share").empty());                     // no server
+	CHECK(!cf::checkOpenTarget(L"\\\\server\\share\\x.txt:hidden").empty()); // ':' after the share
+	CHECK(!cf::checkOpenTarget(L"\\\\srv:445\\share").empty());
+	CHECK(!cf::checkOpenTarget(L"\\\\server\\share\\\"x").empty());
+	CHECK(!cf::checkOpenTarget(L"\\\\server\\share\\x\ny").empty());
+	CHECK(!cf::checkOpenTarget(L"//server/share").empty());
+	CHECK(cf::isNetworkPath(L"\\\\server\\share\\app.exe", true));
+	CHECK(!cf::isNetworkPath(L"\\\\server\\share", true));
+	CHECK(!cf::isNetworkPath(L"\\\\server\\share\\", true));
 	CHECK(!cf::checkOpenTarget(L"..\\..\\x").empty());
 	CHECK(!cf::checkOpenTarget(L"file:///C:/x").empty());
 	CHECK(!cf::checkOpenTarget(L"javascript:alert(1)").empty());
@@ -50,10 +67,14 @@ int main()
 	CHECK(cf::checkLaunch(L"C:\\Windows\\explorer.exe", {L"shell:AppsFolder\\A!B"}, L"").empty());
 	CHECK(cf::checkLaunch(L"C:\\Program Files\\App\\App.EXE", {}, L"C:\\Program Files\\App").empty());
 	CHECK(!cf::checkLaunch(L"cmd.exe", {}, L"").empty());
-	CHECK(!cf::checkLaunch(L"\\\\server\\x.exe", {}, L"").empty());
+	CHECK(!cf::checkLaunch(L"\\\\server\\x.exe", {}, L"").empty()); // a share named x.exe, no program in it
+	CHECK(cf::checkLaunch(L"\\\\server\\tools\\app.exe", {}, L"\\\\server\\tools").empty()); // R29: on a share
+	CHECK(!cf::checkLaunch(L"\\\\?\\C:\\x\\app.exe", {}, L"").empty());
+	CHECK(!cf::checkLaunch(L"\\\\server\\tools\\cmd.exe", {}, L"").empty()); // still no shells
 	CHECK(!cf::checkLaunch(L"C:\\x\\script.bat", {}, L"").empty());
 	CHECK(!cf::checkLaunch(L"C:\\x\\app.exe", {}, L"relative").empty());
-	CHECK(!cf::checkLaunch(L"C:\\x\\app.exe", {}, L"\\\\server\\dir").empty());
+	CHECK(cf::checkLaunch(L"C:\\x\\app.exe", {}, L"\\\\server\\dir").empty());
+	CHECK(!cf::checkLaunch(L"C:\\x\\app.exe", {}, L"\\\\.\\dir").empty());
 	CHECK(!cf::checkLaunch(L"C:\\x\\app.exe", {std::wstring(L"a\0b", 3)}, L"").empty());
 	CHECK(!cf::checkLaunch(L"C:\\x\\app\".exe", {}, L"").empty());
 	// Programs that re-read their command line as script are never started (cmd.exe /c, PowerShell): an argument would
@@ -105,15 +126,27 @@ int main()
 	CHECK(!cf::checkRunScript(L"C:\\Tools\\scene.bat", {}, L"Tools").empty());
 	CHECK(!cf::checkRunScript(L"C:\\Tools\\scene.bat", {}, L"\\\\server\\x").empty());
 
+	// Which arguments are quoted: empty, or anything outside [A-Za-z0-9._-+:/\\@#$*~].
+	CHECK(!cf::needsCmdQuotes(L"live"));
+	CHECK(!cf::needsCmdQuotes(L"C:\\Clips\\a-1_b.mp4"));
+	CHECK(cf::needsCmdQuotes(L"--scene=x")); // '=' splits cmd's batch arguments
+	CHECK(!cf::needsCmdQuotes(L"https://x.test/a#b"));
+	CHECK(!cf::needsCmdQuotes(L"C:\\dir\\"));
+	for (const wchar_t *q : {L"", L"a b", L"a,b", L"a;b", L"a=b", L"a&b", L"a|b", L"a<b", L"a>b", L"a^b", L"(a)",
+				 L"a!b", L"\u00e9", L"a\tb"}) {
+		CHECK(cf::needsCmdQuotes(q));
+	}
+
 	// The command line for cmd.exe: /d (no AutoRun), /v:off (no !VAR!), /s /c with the whole command in one more pair of
-	// quotes that /s strips; the script and every argument quoted, so & | < > ^ ( ) stay text. Backslashes before the
-	// closing quote are doubled (a program the script hands "%1" to reads them back as typed).
+	// quotes that /s strips; the script quoted, an argument only when needed, so & | < > ^ ( ) stay text. In a quoted
+	// argument, backslashes before the closing quote are doubled (a program the script hands "%1" to reads them back).
 	const std::wstring cmd = L"C:\\Windows\\system32\\cmd.exe";
 	CHECK(cf::scriptCommandLine(cmd, L"C:\\Tools\\scene.bat", {}) ==
 	      L"C:\\Windows\\system32\\cmd.exe /d /v:off /s /c \"\"C:\\Tools\\scene.bat\"\"");
-	CHECK(cf::scriptCommandLine(cmd, L"C:\\a&b\\x.cmd", {L"one", L"two words", L"a&calc", L"", L"C:\\dir\\"}) ==
-	      L"C:\\Windows\\system32\\cmd.exe /d /v:off /s /c \"\"C:\\a&b\\x.cmd\" \"one\" \"two words\" \"a&calc\" \"\" "
-	      L"\"C:\\dir\\\\\"\"");
+	CHECK(cf::scriptCommandLine(cmd, L"C:\\a&b\\x.cmd",
+				    {L"one", L"two words", L"a&calc", L"", L"C:\\dir\\", L"C:\\my dir\\"}) ==
+	      L"C:\\Windows\\system32\\cmd.exe /d /v:off /s /c \"\"C:\\a&b\\x.cmd\" one \"two words\" \"a&calc\" \"\" "
+	      L"C:\\dir\\ \"C:\\my dir\\\\\"\"");
 	CHECK(cf::scriptCommandLine(L"C:\\Win Dows\\cmd.exe", L"C:\\x.bat", {L"^|<>()!"}) ==
 	      L"\"C:\\Win Dows\\cmd.exe\" /d /v:off /s /c \"\"C:\\x.bat\" \"^|<>()!\"\"");
 	// Every quote on the line comes in pairs: after each argument cmd is outside quotes again, so no argument can end

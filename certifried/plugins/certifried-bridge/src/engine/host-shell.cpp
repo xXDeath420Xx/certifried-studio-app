@@ -178,7 +178,7 @@ public:
 		});
 	}
 
-	enum class Posted { Queued, Stopping, Full };
+	using Posted = ShellPost;
 
 	Posted post(std::function<void()> job)
 	{
@@ -233,15 +233,10 @@ std::shared_ptr<ShellWorker> addShellMethods(HostMethods &methods)
 	std::weak_ptr<ShellWorker> weak = worker;
 	auto post = [weak](std::function<void()> job) {
 		auto w = weak.lock();
-		return w ? w->post(std::move(job)) : ShellWorker::Posted::Stopping;
+		return w ? w->post(std::move(job)) : ShellPost::Stopping;
 	};
-	// A call the worker did not take is answered at once: the app is closing, or too many calls are waiting.
-	const auto refuse = [](ShellWorker::Posted why, const Reply &reply) {
-		if (why == ShellWorker::Posted::Full) {
-			reply.fail("busy", "the app is still busy opening other things; try again in a moment");
-		} else {
-			reply.fail("host_stopping", "the app is closing");
-		}
+	const auto refuse = [](ShellPost why, const Reply &reply) {
+		refuseShellPost(why, reply);
 	};
 
 	methods.add("shell.open", [post, refuse](const json &params, Reply reply) {
@@ -258,7 +253,7 @@ std::shared_ptr<ShellWorker> addShellMethods(HostMethods &methods)
 			reply.fail("bad_params", refused);
 			return;
 		}
-		const ShellWorker::Posted queued = post([target, reply] {
+		const ShellPost queued = post([target, reply] {
 			SHELLEXECUTEINFOW sei{};
 			sei.cbSize = sizeof(sei);
 			sei.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
@@ -271,7 +266,7 @@ std::shared_ptr<ShellWorker> addShellMethods(HostMethods &methods)
 				    : shellOpenError(static_cast<long long>(reinterpret_cast<INT_PTR>(sei.hInstApp)),
 						     lastError));
 		});
-		if (queued != ShellWorker::Posted::Queued) {
+		if (queued != ShellPost::Queued) {
 			refuse(queued, reply);
 		}
 	});
@@ -310,10 +305,10 @@ std::shared_ptr<ShellWorker> addShellMethods(HostMethods &methods)
 			return;
 		}
 		// As Node's spawn({detached: true}): its own process group, no console shared with the app.
-		const ShellWorker::Posted queued = post([file, cwd, cmd, hidden, reply] {
+		const ShellPost queued = post([file, cwd, cmd, hidden, reply] {
 			startProcess(file, cmd, cwd, hidden, DETACHED_PROCESS, reply);
 		});
-		if (queued != ShellWorker::Posted::Queued) {
+		if (queued != ShellPost::Queued) {
 			refuse(queued, reply);
 		}
 	});
@@ -349,19 +344,28 @@ std::shared_ptr<ShellWorker> addShellMethods(HostMethods &methods)
 		}
 		// Hidden, as Studio ran scripts (windowsHide): cmd gets a console without a window, which the console programs
 		// the script starts share (DETACHED_PROCESS would give each of them a new, visible console).
-		const ShellWorker::Posted queued = post(
+		const ShellPost queued = post(
 			[cmdExe, cwd, cmd, reply] { startProcess(cmdExe, cmd, cwd, true, CREATE_NO_WINDOW, reply); });
-		if (queued != ShellWorker::Posted::Queued) {
+		if (queued != ShellPost::Queued) {
 			refuse(queued, reply);
 		}
 	});
 	return worker;
 }
 
-bool postToShellWorker(const std::weak_ptr<ShellWorker> &worker, std::function<void()> job)
+ShellPost postToShellWorker(const std::weak_ptr<ShellWorker> &worker, std::function<void()> job)
 {
 	auto w = worker.lock();
-	return w && w->post(std::move(job)) == ShellWorker::Posted::Queued;
+	return w ? w->post(std::move(job)) : ShellPost::Stopping;
+}
+
+void refuseShellPost(ShellPost why, const Reply &reply)
+{
+	if (why == ShellPost::Full) {
+		reply.fail("busy", "the app is still busy opening other things; try again in a moment");
+	} else if (why == ShellPost::Stopping) {
+		reply.fail("host_stopping", "the app is closing");
+	}
 }
 
 void stopShellWorker(const std::shared_ptr<ShellWorker> &worker)

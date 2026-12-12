@@ -9,7 +9,7 @@ namespace cf {
 namespace {
 
 constexpr const char *kOpenRefused =
-	"Studio opens only web links (http, https) and files or folders named by their full drive path";
+	"Studio opens only web links (http, https) and files or folders named by their full drive or network path";
 
 bool hasControl(std::wstring_view s)
 {
@@ -54,6 +54,24 @@ std::wstring normalPath(std::wstring_view p)
 
 } // namespace
 
+bool isNetworkPath(std::wstring_view path, bool needFile)
+{
+	if (path.size() < 5 || path[0] != L'\\' || path[1] != L'\\' || path[2] == L'?' || path[2] == L'.' ||
+	    path[2] == L'\\' || path.find(L':') != std::wstring_view::npos) {
+		return false;
+	}
+	const std::size_t serverEnd = path.find(L'\\', 2);
+	if (serverEnd == std::wstring_view::npos || serverEnd == 2) {
+		return false; // no server name, or no share
+	}
+	const std::size_t shareEnd = path.find(L'\\', serverEnd + 1);
+	const std::size_t shareLen = (shareEnd == std::wstring_view::npos ? path.size() : shareEnd) - serverEnd - 1;
+	if (shareLen == 0) {
+		return false;
+	}
+	return !needFile || (shareEnd != std::wstring_view::npos && shareEnd + 1 < path.size());
+}
+
 bool isFullDrivePath(std::wstring_view path)
 {
 	return path.size() >= 3 && ((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) &&
@@ -73,14 +91,15 @@ std::string checkOpenTarget(std::wstring_view target)
 	if (target.find(L'"') != std::wstring_view::npos) {
 		return kOpenRefused;
 	}
-	return isFullDrivePath(target) ? std::string() : kOpenRefused;
+	return isFullDrivePath(target) || isNetworkPath(target) ? std::string() : kOpenRefused;
 }
 
 std::string checkLaunch(std::wstring_view file, const std::vector<std::wstring> &args, std::wstring_view cwd,
 			std::wstring_view comSpec)
 {
-	if (file.empty() || hasControl(file) || file.find(L'"') != std::wstring_view::npos || !isFullDrivePath(file)) {
-		return "Studio starts only a program named by its full drive path";
+	if (file.empty() || hasControl(file) || file.find(L'"') != std::wstring_view::npos ||
+	    !(isFullDrivePath(file) || isNetworkPath(file, true))) {
+		return "Studio starts only a program named by its full drive or network path";
 	}
 	if (file.size() < 4 || lowered(file.substr(file.size() - 4)) != L".exe") {
 		return "Studio starts only programs (.exe)";
@@ -90,8 +109,8 @@ std::string checkLaunch(std::wstring_view file, const std::vector<std::wstring> 
 	    (!comSpec.empty() && normalPath(comSpec) == normalPath(file))) {
 		return "Studio does not start command shells (cmd, PowerShell) this way";
 	}
-	if (!cwd.empty() && (hasControl(cwd) || !isFullDrivePath(cwd))) {
-		return "The program's folder must be a full drive path";
+	if (!cwd.empty() && (hasControl(cwd) || !(isFullDrivePath(cwd) || isNetworkPath(cwd)))) {
+		return "The program's folder must be a full drive or network path";
 	}
 	for (const auto &a : args) {
 		if (a.find(L'\0') != std::wstring::npos) {
@@ -127,6 +146,18 @@ std::string checkRunScript(std::wstring_view file, const std::vector<std::wstrin
 	return std::string();
 }
 
+bool needsCmdQuotes(std::wstring_view arg)
+{
+	if (arg.empty()) {
+		return true;
+	}
+	return std::any_of(arg.begin(), arg.end(), [](wchar_t c) {
+		const bool safe = (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9') ||
+				  std::wstring_view(L"._-+:/\\@#$*~").find(c) != std::wstring_view::npos;
+		return !safe;
+	});
+}
+
 std::wstring scriptCommandLine(std::wstring_view cmdExe, std::wstring_view file, const std::vector<std::wstring> &args)
 {
 	std::wstring out = quoteArg(cmdExe);
@@ -134,10 +165,15 @@ std::wstring scriptCommandLine(std::wstring_view cmdExe, std::wstring_view file,
 	out += file;
 	out.push_back(L'"');
 	for (const auto &a : args) {
-		out += L" \"";
+		out.push_back(L' ');
+		if (!needsCmdQuotes(a)) {
+			out += a; // %1 is the argument as typed, as Electron Studio passed it
+			continue;
+		}
+		out.push_back(L'"');
 		out += a;
-		// Backslashes before the closing quote, doubled: "C:\dir\\" reads back as C:\dir\ for a program the script
-		// passes "%1" to (CommandLineToArgvW); cmd itself treats backslashes as text.
+		// Quoted only: backslashes before the closing quote, doubled ("C:\my dir\\" reads back as C:\my dir\ for a
+		// program the script passes "%1" to, CommandLineToArgvW; cmd itself treats backslashes as text).
 		std::size_t trailing = 0;
 		while (trailing < a.size() && a[a.size() - 1 - trailing] == L'\\') {
 			++trailing;

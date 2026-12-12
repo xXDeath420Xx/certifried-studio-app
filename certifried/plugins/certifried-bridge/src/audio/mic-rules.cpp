@@ -70,7 +70,12 @@ json micSourceList(const std::vector<MicCandidate> &candidates)
 	std::set<std::string> seen;
 	for (const MicCandidate &c : sorted) {
 		if (tappable(c) && seen.insert(c.name).second) {
-			list.push_back({{"id", c.name}, {"label", c.name}});
+			const int rank = micRank(c);
+			list.push_back({{"id", c.name},
+					{"label", c.name},
+					{"group", rank <= 1   ? "mic"
+						  : rank == 2 ? "other"
+							      : "desktop"}});
 		}
 	}
 	return list;
