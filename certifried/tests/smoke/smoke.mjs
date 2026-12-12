@@ -258,8 +258,10 @@ async function smokeVendor(client, requestType, requestData = {}) {
   return (await client.request('CallVendorRequest', { vendorName: 'certifried-smoke', requestType, requestData }))?.responseData ?? {};
 }
 
-// The bridge's docks.set handler with the vendor's fixed list (the engine sends its own docks.set at start, before this): the
-// server docks appear (hidden, so their pages never open), docks.json lists them without addresses, and [] removes them.
+// The engine's own docks.set at start (Task 2.10b: the pinned engine sends it; unpaired, so Studio's three docks
+// without addresses: chat, activity, controls), then the bridge's docks.set handler with the vendor's fixed list,
+// which replaces them: the server docks appear (hidden, so their pages never open), docks.json lists them without
+// addresses, and [] removes them.
 async function serverDocksSmoke(client, configRoot) {
   const waitDocks = async (want) => {
     let names = [];
@@ -270,13 +272,15 @@ async function serverDocksSmoke(client, configRoot) {
     }
     return names;
   };
+  const fromEngine = await waitDocks((n) => n.length >= 3);
   await smokeVendor(client, 'docks-set');
-  const added = await waitDocks((n) => n.length >= 2);
+  const same = (n, want) => JSON.stringify([...n].sort()) === JSON.stringify([...want].sort());
+  const added = await waitDocks((n) => same(n, ['certifried-activity', 'certifried-chat']));
   let memoryText = null;
   try { memoryText = readFileSync(join(configRoot, 'plugin_config', 'certifried-bridge', 'docks.json'), 'utf8'); } catch { /* reported */ }
   await smokeVendor(client, 'docks-set', { clear: true });
   const cleared = await waitDocks((n) => n.length === 0);
-  return serverDocksCheck({ added, memoryText, cleared });
+  return serverDocksCheck({ fromEngine, added, memoryText, cleared });
 }
 
 // The Studio dock: it exists, its page loaded with Studio's own <title>, and window.studio.call('state:get') run in the

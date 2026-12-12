@@ -155,9 +155,13 @@ export function trayCheck(dock) {
 // Task 2.7: the bridge's docks.set handler, driven by the smoke vendor's fixed list (activity, chat). `added`: the
 // server dock object names after it, `memoryText`: plugin_config/certifried-bridge/docks.json then, `cleared`: the
 // names after docks.set [].
-export function serverDocksCheck({ added, memoryText, cleared }) {
+export function serverDocksCheck({ fromEngine, added, memoryText, cleared }) {
   const want = ['certifried-activity', 'certifried-chat'];
   const fail = (detail) => ({ pass: false, detail });
+  // Task 2.10b: the engine's own docks.set at start (its three docks, no addresses yet: Studio is not paired here)
+  const engineDocks = ['certifried-activity', 'certifried-chat', 'certifried-controls'];
+  const fe = [...(fromEngine ?? [])].sort();
+  if (JSON.stringify(fe) !== JSON.stringify(engineDocks)) return fail(`from the engine: ${fe.join(', ') || 'none'} (expected ${engineDocks.join(', ')})`);
   const got = [...(added ?? [])].sort();
   if (JSON.stringify(got) !== JSON.stringify(want)) return fail(`made: ${got.join(', ') || 'none'} (expected ${want.join(', ')})`);
   if (memoryText == null) return fail('no docks.json');
@@ -166,7 +170,7 @@ export function serverDocksCheck({ added, memoryText, cleared }) {
   try { ids = (JSON.parse(memoryText).serverDocks ?? []).map((d) => d.id).sort(); } catch { /* listed as missing below */ }
   if (JSON.stringify(ids) !== JSON.stringify(['activity', 'chat'])) return fail(`docks.json does not list activity and chat (${JSON.stringify(ids)})`);
   if ((cleared ?? []).length) return fail(`still there after []: ${cleared.join(', ')}`);
-  return { pass: true, detail: `${want.join(', ')} made, remembered without addresses, then removed` };
+  return { pass: true, detail: `the engine's docks.set made ${engineDocks.join(', ')}; the test's ${want.join(', ')} replaced them, remembered without addresses, then removed` };
 }
 
 // Task 2.7 fix round 1: secrets found in one file's bytes. hashes: SHA-256 (hex, of the UTF-8 text) of every

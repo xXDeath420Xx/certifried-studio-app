@@ -188,8 +188,13 @@ test('trayCheck: Studio\'s items in the app\'s menu, without Studio\'s Quit', ()
 
 test('serverDocksCheck: a docks.set makes certifried-<id> docks, remembered by id and title only; [] removes them', () => {
   const memory = JSON.stringify({ version: 1, studioPlaced: true, serverDocks: [{ id: 'activity', title: 'CertiFried Activity' }, { id: 'chat', title: 'CertiFried Chat' }] });
-  const good = { added: ['certifried-activity', 'certifried-chat'], memoryText: memory, cleared: [] };
-  assert.deepEqual(serverDocksCheck(good), { pass: true, detail: 'certifried-activity, certifried-chat made, remembered without addresses, then removed' });
+  const fromEngine = ['certifried-chat', 'certifried-activity', 'certifried-controls'];
+  const good = { fromEngine, added: ['certifried-activity', 'certifried-chat'], memoryText: memory, cleared: [] };
+  assert.deepEqual(serverDocksCheck(good), { pass: true, detail: "the engine's docks.set made certifried-activity, certifried-chat, certifried-controls; the test's certifried-activity, certifried-chat replaced them, remembered without addresses, then removed" });
+  // Task 2.10b: the engine's own docks.set at start must have made its three docks
+  assert.match(serverDocksCheck({ ...good, fromEngine: [] }).detail, /from the engine: none/);
+  assert.match(serverDocksCheck({ ...good, fromEngine: ['certifried-chat', 'certifried-activity'] }).detail, /from the engine/);
+  assert.match(serverDocksCheck({ ...good, added: fromEngine }).detail, /made: certifried-activity, certifried-chat, certifried-controls/);
   assert.match(serverDocksCheck({ ...good, added: ['certifried-chat'] }).detail, /made: certifried-chat/);
   assert.match(serverDocksCheck({ ...good, memoryText: memory.replace('"CertiFried Chat"}', '"CertiFried Chat","url":"https://x.test/stream/bot/dock/chat?key=sbk_x"}') }).detail, /docks\.json holds an address/);
   assert.match(serverDocksCheck({ ...good, memoryText: null }).detail, /no docks\.json/);
