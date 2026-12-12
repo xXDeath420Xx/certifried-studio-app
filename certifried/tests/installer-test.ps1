@@ -306,11 +306,14 @@ foreach ($f in @('streamdeck\com.certifried.studio.streamDeckPlugin', 'loupedeck
     Check (Test-Path -LiteralPath (Join-Path $EngineDir $f) -PathType Leaf) "install 1: studio-engine\$f installed (R18)"
 }
 
-# processes running from the installed studio-engine folder (the engine's node.exe and the helpers it starts)
+# processes running from the installed studio-engine folder (the engine's node.exe and the helpers it starts). Windows
+# reports a process's path as it was started, so the folder's 8.3 short form counts too.
+$EnginePrefixes = @($EngineDir.TrimEnd('\') + '\')
+try { $EnginePrefixes += (New-Object -ComObject Scripting.FileSystemObject).GetFolder($EngineDir).ShortPath.TrimEnd('\') + '\' } catch { }
 function Get-EngineProcesses {
-    $prefix = $EngineDir.TrimEnd('\') + '\'
     return @(Get-CimInstance Win32_Process | Where-Object {
-            $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)
+            $path = $_.ExecutablePath
+            $path -and @($EnginePrefixes | Where-Object { $path.StartsWith($_, [System.StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
         })
 }
 
