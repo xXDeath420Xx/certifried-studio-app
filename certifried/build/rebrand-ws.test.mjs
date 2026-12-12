@@ -146,7 +146,8 @@ test('M01: claims Local\\CertiFriedStudio-App first (shared header), then refuse
 });
 
 test('certifried/shared/app-exclusion.hpp: the names, the SDDL, access denied counts as running, sessions without a process handle', () => {
-  const h = readFileSync(join(REPO, 'certifried', 'shared', 'app-exclusion.hpp'), 'utf8');
+  // CRLF in a Windows checkout (core.autocrlf), LF elsewhere.
+  const h = readFileSync(join(REPO, 'certifried', 'shared', 'app-exclusion.hpp'), 'utf8').replaceAll('\r\n', '\n');
   // Electron Studio 0.2.32 (exclusive.js) uses exactly these names and OpenMutexW(SYNCHRONIZE).
   assert.match(h, /kAppMutex = L"Local\\\\CertiFriedStudio-App";/);
   assert.match(h, /kElectronMutex = L"Local\\\\CertiFriedStudio-Electron";/);
