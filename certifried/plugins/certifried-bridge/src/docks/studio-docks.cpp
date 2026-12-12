@@ -298,6 +298,20 @@ void DockPage::runScript(const std::string &script)
 	}
 }
 
+// Each dock's own gate: one external launch per 2 s; the rest are dropped, never queued.
+void DockPage::requestOpen(const std::string &url)
+{
+	if (!openExternal_) {
+		return;
+	}
+	if (!gate_.allow(std::chrono::steady_clock::now())) {
+		blog(LOG_INFO, "[certifried-bridge] the dock '%s' asked to open another link within 2 s; not opened",
+		     name_.c_str());
+		return;
+	}
+	openExternal_(url);
+}
+
 void DockPage::leave()
 {
 	if (onLeave_) {
@@ -342,9 +356,7 @@ void DockPage::onUrl(const QString &url)
 		}
 		return;
 	case Navigation::External:
-		if (openExternal_) {
-			openExternal_(u);
-		}
+		requestOpen(u);
 		leave();
 		return;
 	case Navigation::Blocked:
@@ -365,8 +377,8 @@ void DockPage::onTitle(const QString &title)
 		// the page's guard asks for a pop-up or middle-clicked link: http(s) only, then the dock's own rule, the 2 s
 		// gate and shell.open (openExternal_)
 		const std::string url = parseOpenRequest(t);
-		if (!url.empty() && openExternal_) {
-			openExternal_(url);
+		if (!url.empty()) {
+			requestOpen(url);
 		}
 		return;
 	}

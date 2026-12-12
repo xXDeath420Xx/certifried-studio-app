@@ -1,6 +1,10 @@
 #include "docks/dock-rules.hpp"
 
+#include "docks/page-guard.hpp" // generated from src/docks/page-guard.js
 #include "engine/engine-config.hpp"
+
+#include <QByteArray>
+#include <QCryptographicHash>
 
 #include <algorithm>
 #include <cctype>
@@ -389,6 +393,39 @@ RemovedDocks removeExactDocks(const std::string &extraBrowserDocks,
 	return out;
 }
 
+std::string dockEntryHash(const std::string &title, const std::string &url)
+{
+	const std::string text = std::to_string(title.size()) + ":" + title + url;
+	return QCryptographicHash::hash(QByteArray::fromStdString(text), QCryptographicHash::Sha256)
+		.toHex()
+		.toStdString();
+}
+
+RemovedDocks removeHashedDocks(const std::string &extraBrowserDocks, const std::vector<std::string> &hashes)
+{
+	RemovedDocks out;
+	out.remaining = extraBrowserDocks;
+	const json list = json::parse(extraBrowserDocks, nullptr, false);
+	if (!list.is_array() || hashes.empty()) {
+		return out;
+	}
+	json kept = json::array();
+	for (const json &entry : list) {
+		const std::string *title = entry.is_object() ? stringField(entry, "title") : nullptr;
+		const std::string *url = entry.is_object() ? stringField(entry, "url") : nullptr;
+		if (title && url &&
+		    std::find(hashes.begin(), hashes.end(), dockEntryHash(*title, *url)) != hashes.end()) {
+			out.removed++;
+		} else {
+			kept.push_back(entry);
+		}
+	}
+	if (out.removed) {
+		out.remaining = kept.dump();
+	}
+	return out;
+}
+
 std::string serverDockObjectName(const std::string &id)
 {
 	return "certifried-" + id;
@@ -403,6 +440,7 @@ std::string dockMemoryText(const DockMemory &memory)
 	return json{{"version", 1},
 		    {"studioPlaced", memory.studioPlaced},
 		    {"ukmCleaned", memory.ukmCleaned},
+		    {"removeFromUserIni", memory.removeFromUserIni},
 		    {"serverDocks", docks}}
 		       .dump(2) +
 	       "\n";
@@ -421,6 +459,17 @@ DockMemory parseDockMemory(const std::string &text)
 	};
 	memory.studioPlaced = flag("studioPlaced");
 	memory.ukmCleaned = flag("ukmCleaned");
+	const auto pending = j.find("removeFromUserIni");
+	if (pending != j.end() && pending->is_array()) {
+		for (const json &h : *pending) {
+			if (h.is_string() && h.get_ref<const std::string &>().size() == 64 &&
+			    h.get_ref<const std::string &>().find_first_not_of("0123456789abcdef") ==
+				    std::string::npos &&
+			    memory.removeFromUserIni.size() < 32) {
+				memory.removeFromUserIni.push_back(h.get<std::string>());
+			}
+		}
+	}
 	const auto docks = j.find("serverDocks");
 	if (docks == j.end() || !docks->is_array()) {
 		return memory;
@@ -468,19 +517,7 @@ int retryDelayMs(int attempt)
 
 std::string pageGuardScript()
 {
-	// Capture phase, before the page's own handlers; idempotent per document. The request title is put back at once.
-	return std::string("(function(){if(window.__cfGuard)return;window.__cfGuard=1;var ask=function(u){var a;"
-			   "try{a=new URL(String(u),location.href).href;}catch(e){return;}var t=document.title;"
-			   "document.title='") +
-	       kOpenRequestPrefix +
-	       "'+a;setTimeout(function(){document.title=t;},0);};"
-	       "window.open=function(u){ask(u);return null;};"
-	       "var link=function(e){return e.target&&e.target.closest?e.target.closest('a[href]'):null;};"
-	       "document.addEventListener('click',function(e){var a=link(e);if(!a)return;"
-	       "if((a.target&&a.target!=='_self')||e.ctrlKey||e.shiftKey||e.metaKey){e.preventDefault();ask(a.href);}},"
-	       "true);"
-	       "document.addEventListener('auxclick',function(e){var a=link(e);if(a&&e.button===1){e.preventDefault();ask(a.href);}},"
-	       "true);})();";
+	return kPageGuardJs; // src/docks/page-guard.js
 }
 
 std::string parseOpenRequest(const std::string &title)
@@ -489,7 +526,7 @@ std::string parseOpenRequest(const std::string &title)
 		return std::string();
 	}
 	const std::string url = title.substr(std::char_traits<char>::length(kOpenRequestPrefix));
-	return urlOrigin(url).empty() ? std::string() : url;
+	return url.size() > kMaxUrl || urlOrigin(url).empty() ? std::string() : url;
 }
 
 std::string deniedProbeScript()

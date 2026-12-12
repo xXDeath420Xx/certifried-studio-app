@@ -106,6 +106,12 @@ struct RemovedDocks {
 RemovedDocks removeExactDocks(const std::string &extraBrowserDocks,
 			      const std::vector<std::pair<std::string, std::string>> &entries);
 
+// SHA-256 (lower-case hex) of an ExtraBrowserDocks entry's title and address, as remembered in docks.json until that
+// entry is gone (the address holds the dock key: never written as such). Length-prefixed, so the join is unambiguous.
+std::string dockEntryHash(const std::string &title, const std::string &url);
+// ExtraBrowserDocks without the entries whose dockEntryHash is listed; as removeExactDocks otherwise.
+RemovedDocks removeHashedDocks(const std::string &extraBrowserDocks, const std::vector<std::string> &hashes);
+
 // "certifried-<id>"
 std::string serverDockObjectName(const std::string &id);
 
@@ -114,7 +120,11 @@ std::string serverDockObjectName(const std::string &id);
 // layout at the next start. URLs are never written.
 struct DockMemory {
 	bool studioPlaced = false;
-	bool ukmCleaned = false; // obs-browser's shared segmentation_platform/ukm_db was deleted once (earlier betas)
+	bool ukmCleaned = false;
+	// dockEntryHash of the user.ini entries Studio took (docks.importDone), until they are removed: at the clean exit,
+	// or at the next start before OBS loads its custom docks (after a crash)
+	std::vector<std::string>
+		removeFromUserIni; // obs-browser's shared segmentation_platform/ukm_db was deleted once (earlier betas)
 	std::vector<ServerDock> serverDocks; // url always empty
 };
 
@@ -159,7 +169,7 @@ int retryDelayMs(int attempt);
 // own rule (Studio: studioMayOpenExternally), the 2 s gate and shell.open.
 inline constexpr const char *kOpenRequestPrefix = "cf-open:";
 std::string pageGuardScript();
-// The address of an open request title when it is an http(s) address (urlOrigin), else "".
+// The address of an open request title when it is an http(s) address (urlOrigin) of at most 2048 characters, else "".
 std::string parseOpenRequest(const std::string &title);
 
 // The server's "denied" dock page (401: "This dock key was replaced or removed"; dashboard stream-bot/dock.ejs) has the

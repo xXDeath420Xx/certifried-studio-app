@@ -12,6 +12,8 @@ target_sources(
   PRIVATE
     src/docks/dock-rules.cpp
     src/docks/dock-rules.hpp
+    src/docks/page-guard.hpp.in
+    src/docks/page-guard.js
     src/engine/backoff.cpp
     src/engine/backoff.hpp
     src/engine/engine-config.cpp
@@ -34,6 +36,15 @@ target_sources(
     src/updater/version.hpp
 )
 target_include_directories(certifried-bridge-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+# The docks' page guard is plain JavaScript (src/docks/page-guard.js, tested in node by tests/page-guard.test.mjs),
+# compiled in as text: generated/docks/page-guard.hpp, made again whenever the .js changes.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/docks/page-guard.js" CF_PAGE_GUARD_JS)
+if(CF_PAGE_GUARD_JS MATCHES "\\)cfjs\"")
+  message(FATAL_ERROR "page-guard.js must not contain the raw string end )cfjs\"")
+endif()
+configure_file(src/docks/page-guard.hpp.in "${CMAKE_CURRENT_BINARY_DIR}/generated/docks/page-guard.hpp" @ONLY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/docks/page-guard.js")
+target_include_directories(certifried-bridge-core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(certifried-bridge-core PUBLIC Qt::Core nlohmann_json::nlohmann_json)
 set_target_properties(certifried-bridge-core PROPERTIES FOLDER certifried)
 

@@ -307,6 +307,36 @@ int main()
 		CHECK(cf::removeExactDocks("not json", {{"a", "b"}}).remaining == "not json");
 	}
 
+	// fix round 3: what is taken out of user.ini is remembered as hashes of (title, address) until it is gone, so a
+	// crash before the clean exit still removes it at the next start; never the addresses themselves
+	{
+		const std::string a =
+			cf::dockEntryHash("CertiFried Chat", "https://x.test/stream/bot/dock/chat?key=sbk_K");
+		CHECK(a.size() == 64 && a.find_first_not_of("0123456789abcdef") == std::string::npos);
+		CHECK(a == cf::dockEntryHash("CertiFried Chat", "https://x.test/stream/bot/dock/chat?key=sbk_K"));
+		CHECK(a != cf::dockEntryHash("Chat", "https://x.test/stream/bot/dock/chat?key=sbk_K"));
+		CHECK(a != cf::dockEntryHash("CertiFried Chat", "https://x.test/stream/bot/dock/chat?key=sbk_L"));
+		CHECK(cf::dockEntryHash("a\nb", "c") != cf::dockEntryHash("a", "b\nc")); // no ambiguity at the join
+
+		const std::string ini =
+			R"([{"title":"Mine","url":"https://my.site/?next=/stream/bot/dock/chat","uuid":"{1}"},)"
+			R"({"title":"CertiFried Chat","url":"https://x.test/stream/bot/dock/chat?key=sbk_K","uuid":"{2}"}])";
+		const cf::RemovedDocks rm = cf::removeHashedDocks(ini, {a});
+		CHECK(rm.removed == 1);
+		CHECK(json::parse(rm.remaining).size() == 1 && json::parse(rm.remaining)[0]["title"] == "Mine");
+		CHECK(cf::removeHashedDocks(ini, {}).remaining == ini);
+		CHECK(cf::removeHashedDocks(ini, {std::string(64, '0')}).removed == 0);
+
+		cf::DockMemory m;
+		m.removeFromUserIni = {a};
+		const std::string text = cf::dockMemoryText(m);
+		CHECK(text.find("sbk_") == std::string::npos && text.find("http") == std::string::npos);
+		const cf::DockMemory b = cf::parseDockMemory(text);
+		CHECK(b.removeFromUserIni.size() == 1 && b.removeFromUserIni[0] == a);
+		CHECK(cf::parseDockMemory(R"({"removeFromUserIni":["nothex",5,")" + a + R"("]})")
+			      .removeFromUserIni.size() == 1);
+	}
+
 	// docks.importDone {docks:[{title, url}]}
 	{
 		std::vector<std::pair<std::string, std::string>> taken;
@@ -372,6 +402,13 @@ int main()
 		CHECK(cf::parseOpenRequest("cf-open:ms-settings:privacy").empty());
 		CHECK(cf::parseOpenRequest("cf-open:https://a b/").empty());
 		CHECK(cf::parseOpenRequest("Chat · CertiFried").empty());
+		// at most 2048 characters (as the guard)
+		const std::string longUrl = "https://a.test/" + std::string(2048 - 15, 'x');
+		CHECK(longUrl.size() == 2048);
+		CHECK(cf::parseOpenRequest("cf-open:" + longUrl) == longUrl);
+		CHECK(cf::parseOpenRequest("cf-open:" + longUrl + "y").empty());
+		// the guard is page-guard.js, compiled in
+		CHECK(g.find("var MAX = 2048;") != std::string::npos);
 	}
 
 	// a server dock page whose key was replaced or removed (the server's 401 "denied" page)

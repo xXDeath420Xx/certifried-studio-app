@@ -146,6 +146,7 @@ private:
 	bool makeBrowser();
 	void checkStarted();
 	void leave();
+	void requestOpen(const std::string &url);
 
 	QLabel *label_ = nullptr;
 	QPushButton *action_ = nullptr;
@@ -161,6 +162,7 @@ private:
 	QCef *cef_ = nullptr;
 	QCefCookieManager *cookies_ = nullptr;
 	OpenExternal openExternal_;
+	RateGate gate_{std::chrono::milliseconds(2000)}; // this dock's external launches: one per 2 s, the rest dropped
 	std::string name_;
 	bool studioPage_ = false;
 	QString waitingText_;
@@ -190,9 +192,8 @@ public:
 		std::filesystem::path memoryFile;    // plugin_config/certifried-bridge/docks.json
 		std::filesystem::path obsBrowserDir; // plugin_config/obs-browser (CEF's root cache folder)
 		bool studio = false;                 // this build has studio-engine
-		DockPage::OpenExternal
-			openExternal;            // a web link a dock page opened in itself (rate-limited by the caller)
-		std::function<void()> reconnect; // the person asked for a new dock key (a button in a server dock)
+		DockPage::OpenExternal openExternal; // a web link a dock page opened (after that dock's own 2 s gate)
+		std::function<void()> reconnect;     // the person asked for a new dock key (a button in a server dock)
 		std::shared_ptr<DockSmokeState> smoke; // CF_SMOKE=1 only, else null
 	};
 
