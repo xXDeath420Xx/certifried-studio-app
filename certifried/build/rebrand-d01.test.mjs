@@ -87,25 +87,23 @@ test('D02 is at file scope before run_program; D03 runs in main before obs_set_c
   assert.ok(main < take && take < at('obs_set_cmdline_args(argc, argv);') && take < at('arg_is(argv[i], "--multi", "-m")'));
 });
 
-test('D02: printable ASCII links only, the exact sole pair, argc 1, a harmless-only allow-list, a per-user per-session pipe', () => {
+test('D02: printable ASCII links only, the exact sole pair or exit, argc 1, a pipe owned by this user in this session', () => {
   const d02 = linkRules()[1].replace;
   assert.match(d02, /c < 0x21 \|\| c > 0x7e \|\| c == L'"'/);
   assert.match(d02, /_wcsnicmp\(url\.c_str\(\), L"certifried-studio:\/\/", 20\) != 0/);
   assert.match(d02, /url\.size\(\) > 2048/);
-  // The wide command line and the narrow argv must both be exactly <exe> --cf-link <url>, and say the same.
-  assert.match(d02, /wargc == 3 && wcscmp\(wargv\[1\], L"--cf-link"\) == 0/);
-  assert.match(d02, /argc != 3 \|\| strcmp\(argv\[1\], "--cf-link"\) != 0/);
-  assert.match(d02, /ascii != argv\[2\]/);
+  // The wide command line and the narrow argv must both be exactly <exe> --cf-link <url>, and say the same; any
+  // other command line with --cf-link exits (no allow-list: restarts never carry --cf-link, only crafted links do).
+  assert.match(d02, /const bool sole = wargv && wargc == 3 && wcscmp\(wargv\[1\], L"--cf-link"\) == 0;/);
+  assert.match(d02, /if \(!sole \|\| !cf_link_ok\(url\) \|\| argc != 3 \|\| strcmp\(argv\[1\], "--cf-link"\) != 0\)\n\t\treturn false;/);
+  assert.match(d02, /if \(ascii != argv\[2\]\)\n\t\treturn false;/);
   assert.match(d02, /argc = 1;/);
-  // Mixed command lines keep only harmless switches.
-  const list = d02.slice(d02.indexOf('harmless[] = {'), d02.indexOf('};', d02.indexOf('harmless[] = {')));
-  for (const keep of ['--safe-mode', '--minimize-to-tray']) assert.ok(list.includes(`"${keep}"`), keep);
-  for (const drop of ['--startstreaming', '--startrecording', '--startreplaybuffer', '--startvirtualcam', '--collection', '--profile', '--scene', '--portable', '--cf-link']) {
-    assert.ok(!list.includes(`"${drop}"`), drop);
-  }
+  assert.ok(!/harmless|argv\[kept\+\+\]/.test(d02), 'no allow-list of switches');
   assert.match(d02, /certifried-studio-app-link-" \+ sid \+ L"-" \+ std::to_wstring\(session\)/);
+  assert.match(d02, /GENERIC_WRITE \| READ_CONTROL/);
   assert.match(d02, /SECURITY_SQOS_PRESENT \| SECURITY_IDENTIFICATION/);
-  assert.match(d02, /GetNamedPipeServerSessionId\(pipe, &serverSession\) && serverSession == session/);
+  assert.match(d02, /GetSecurityInfo\(pipe, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION/);
+  assert.match(d02, /cf_pipe_owned_by\(pipe, sid\) && GetNamedPipeServerSessionId\(pipe, &serverSession\) &&\n\t\t    serverSession == session/);
   assert.match(d02, /QueryFullProcessImageNameW/);
   assert.match(d02, /GetLongPathNameW/);
 });

@@ -95,7 +95,9 @@ struct PipeSecurity {
 		if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER *>(buf.data())->User.Sid, &sid)) {
 			return false;
 		}
-		std::wstring sddl = L"D:P(A;;GA;;;" + std::wstring(sid) + L")";
+		// Owner: this user's SID, set explicitly (an elevated token would otherwise make Administrators the owner).
+		// The second copy (rule D02 cf_forward_link) writes only to a pipe owned by its own user SID.
+		std::wstring sddl = L"O:" + std::wstring(sid) + L"D:P(A;;GA;;;" + std::wstring(sid) + L")";
 		LocalFree(sid);
 		if (withLabel) {
 			sddl += L"S:(ML;;NW;;;ME)";
@@ -232,6 +234,9 @@ struct LinkPipe::State {
 	HANDLE ioEvent = nullptr;
 	std::atomic<bool> done{false};
 	std::thread thread;
+	// The pipe thread's own: dropped messages not yet in the log, and when the last such line was written.
+	unsigned unlogged = 0;
+	ULONGLONG lastDropLog = 0;
 
 	~State()
 	{
@@ -263,11 +268,52 @@ struct LinkPipe::State {
 
 	bool stopped() const { return WaitForSingleObject(stopEvent, 0) == WAIT_OBJECT_0; }
 
-	// Something that was not a link: one log line each kLinkGapMs at most, naming how many went without one.
-	void dropped(ULONGLONG &lastLog, unsigned &unlogged)
+	// Waits for a client; false when stopped. While dropped messages wait to be counted in the log, it wakes when
+	// their 200 ms are up and logs the count, so the end of a burst is never left out.
+	bool waitConnect(OVERLAPPED &ov, DWORD &bytes, DWORD &error)
+	{
+		HANDLE waits[2] = {ioEvent, stopEvent};
+		for (;;) {
+			DWORD timeout = INFINITE;
+			if (unlogged) {
+				const ULONGLONG elapsed = GetTickCount64() - lastDropLog;
+				timeout = elapsed >= kLinkGapMs ? 0 : static_cast<DWORD>(kLinkGapMs - elapsed);
+			}
+			const DWORD w = WaitForMultipleObjects(2, waits, FALSE, timeout);
+			if (w == WAIT_TIMEOUT) {
+				flushDropped();
+				continue;
+			}
+			if (w != WAIT_OBJECT_0) {
+				CancelIoEx(pipe, &ov);
+				GetOverlappedResult(pipe, &ov, &bytes, TRUE);
+				error = ERROR_OPERATION_ABORTED;
+				return false;
+			}
+			error = GetOverlappedResult(pipe, &ov, &bytes, FALSE) ? 0 : GetLastError();
+			return true;
+		}
+	}
+
+	// The messages dropped since the last line, if any.
+	void flushDropped()
+	{
+		if (unlogged) {
+			blog(LOG_INFO,
+			     "[certifried-bridge] %u more messages on the link pipe were not certifried-studio links; "
+			     "dropped",
+			     unlogged);
+			unlogged = 0;
+			lastDropLog = GetTickCount64();
+		}
+	}
+
+	// Something that was not a link: one log line each kLinkGapMs at most, naming how many went without one (the
+	// rest are counted by flushDropped when the burst ends or the pipe stops).
+	void dropped()
 	{
 		const ULONGLONG now = GetTickCount64();
-		if (lastLog != 0 && now - lastLog < kLinkGapMs) {
+		if (lastDropLog != 0 && now - lastDropLog < kLinkGapMs) {
 			++unlogged;
 			return;
 		}
@@ -281,15 +327,13 @@ struct LinkPipe::State {
 			     "[certifried-bridge] a message on the link pipe was not a certifried-studio link; "
 			     "dropped");
 		}
-		lastLog = now;
+		lastDropLog = now;
 		unlogged = 0;
 	}
 
 	void serve()
 	{
 		std::vector<char> buf(kMaxLinkBytes + 1);
-		ULONGLONG lastDropLog = 0;
-		unsigned unlogged = 0;
 		while (!stopped()) {
 			OVERLAPPED ov{};
 			ov.hEvent = ioEvent;
@@ -298,7 +342,7 @@ struct LinkPipe::State {
 			if (!ConnectNamedPipe(pipe, &ov)) {
 				error = GetLastError();
 				if (error == ERROR_IO_PENDING) {
-					if (!wait(ov, INFINITE, bytes, error)) {
+					if (!waitConnect(ov, bytes, error)) {
 						break; // stopped
 					}
 				} else if (error == ERROR_PIPE_CONNECTED) {
@@ -334,7 +378,7 @@ struct LinkPipe::State {
 				break;
 			}
 			if (url.empty() || !isStudioLink(url)) {
-				dropped(lastDropLog, unlogged);
+				dropped();
 				continue;
 			}
 			try {
@@ -346,6 +390,7 @@ struct LinkPipe::State {
 				break;
 			}
 		}
+		flushDropped();
 		done = true;
 	}
 };

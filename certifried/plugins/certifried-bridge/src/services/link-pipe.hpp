@@ -15,14 +15,16 @@
 //
 // The pipe (LinkPipe): \\.\pipe\certifried-studio-app-link-<user SID>-<session id> (linkPipeName), served while the
 // app runs. Build rules D01-D03 make a second copy started by a link ("<exe>" --cf-link <url>) write the link there
-// and exit; that copy writes only to a server that is the same exe in the same logon session. The pipe:
-//   - is for this user only: its DACL allows only this user's SID, a Medium mandatory label keeps Low-integrity
-//     (sandboxed) programs out, and PIPE_REJECT_REMOTE_CLIENTS refuses other machines;
+// and exit; that copy writes only to a pipe owned by its own user SID whose server is the same exe in the same logon
+// session (a process of another account can run in this session, e.g. runas, but cannot own the pipe as this user).
+// The pipe:
+//   - is for this user only: its owner is set to this user's SID, its DACL allows only that SID, a Medium mandatory
+//     label keeps Low-integrity (sandboxed) programs out, and PIPE_REJECT_REMOTE_CLIENTS refuses other machines;
 //   - is made with FILE_FLAG_FIRST_PIPE_INSTANCE, and kept (one instance, reconnected) so nothing can take the name
 //     in between; if another program already holds the name, links are off for this run (logged);
 //   - reads one message per connection, at most 2048 bytes, within 2 s; a longer or slower one is dropped;
 //   - passes on only certifried-studio:// links (isStudioLink), at most one each 200 ms; anything else is dropped and
-//     logged at most once each 200 ms (with how many were dropped without a line).
+//     logged at most once each 200 ms; the count of the rest is logged when the burst ends or the pipe stops.
 // The link goes to the `onLink` callback (on the pipe's thread); the plugin sends studio-engine the event link {url},
 // which the engine's shim turns into Electron's second-instance. Windows only.
 

@@ -385,7 +385,7 @@ The plan is written for the recommended answers below. Any different answer is a
 - `app.setLoginItem {open}` writes or removes `HKCU\...\Run\CertiFriedStudioApp = "<exe>" --minimize-to-tray`.
 - **Deep links:**
   - The bridge registers `HKCU\Software\Classes\certifried-studio` to `"<exe>" --cf-link "%1"` only when Electron Studio is not installed. Otherwise both register at sign-in time, and the latest wins: an `app:registerLinks` call from the app's Studio dock re-registers to the app.
-  - Rule `D01` patches `frontend/obs-main.cpp`: when argv has `--cf-link <url>` and the single-instance mutex is already held, write the URL to `\\.\pipe\certifried-studio-app-link` and exit 0 without the "already running" box.
+  - Rule `D01` patches `frontend/obs-main.cpp`: when argv has `--cf-link <url>` and the single-instance mutex is already held, write the URL to `\\.\pipe\certifried-studio-app-link-<user SID>-<session id>` and exit 0 without the "already running" box. (As built: rules `D01`–`D03`, see `certifried/PATCHES.md`; the name is per user and logon session since Task 2.8 fix round 1.)
   - `link-pipe.cpp` serves that pipe and sends a `link {url}` event, which the shim delivers as `second-instance`.
 
 - [ ] **Step 1: Write the failing tests:** accelerator parsing (`CommandOrControl+Shift+F13`, `Alt+Num5`, `MediaPlayPause`; invalid input → error); `rebrand.mjs --check` reports D01 applied with an exact count of 1.

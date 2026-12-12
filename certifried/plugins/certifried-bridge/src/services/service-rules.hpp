@@ -106,7 +106,7 @@ bool shouldRegisterLinksAtStart(const std::string &currentCommand, const std::st
 				bool electronStudioInstalled, bool portable);
 
 // The link on the app's own command line (CommandLineToArgvW): exactly [exe, "--cf-link", <link>], else "" (rule D03
-// lets a --cf-link command line start only in that shape; on any other it drops the link).
+// lets a --cf-link command line start only in that shape; any other exits before the app starts).
 std::string argvLink(const std::vector<std::string> &args);
 
 } // namespace cf
