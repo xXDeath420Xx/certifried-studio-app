@@ -39,16 +39,30 @@ bool refused(const json &params)
 int main()
 {
 	// --- the Studio page's addresses (never "localhost"; the token only in /auth) ---
-	CHECK(cf::studioAuthUrl(51234, kToken) == "http://127.0.0.1:51234/auth?t=" + kToken);
-	CHECK(cf::studioAuthUrl(1, "Ab_-0123456789xyz") == "http://127.0.0.1:1/auth?t=Ab_-0123456789xyz");
-	CHECK(cf::studioAuthUrl(65535, kToken) == "http://127.0.0.1:65535/auth?t=" + kToken);
-	CHECK(cf::studioAuthUrl(0, kToken).empty());
-	CHECK(cf::studioAuthUrl(65536, kToken).empty());
-	CHECK(cf::studioAuthUrl(-1, kToken).empty());
-	CHECK(cf::studioAuthUrl(51234, "").empty());
-	CHECK(cf::studioAuthUrl(51234, "short").empty());
-	CHECK(cf::studioAuthUrl(51234, std::string(64, 'a') + "&x=1").empty());
-	CHECK(cf::studioAuthUrl(51234, std::string(257, 'a')).empty());
+	// The token never goes into an address the dock navigates to (Chromium keeps visited addresses on disk:
+	// History, Top Sites, ukm_db): the dock opens /auth without it, and a script fetches /auth?t= from that page.
+	CHECK(cf::studioStartUrl(51234) == "http://127.0.0.1:51234/auth");
+	CHECK(cf::studioStartUrl(0).empty());
+	CHECK(cf::studioStartUrl(65536).empty());
+	{
+		const std::string s = cf::studioAuthScript(51234, kToken);
+		CHECK(s.find("var o='http://127.0.0.1:51234'") != std::string::npos);
+		// only in that page: the right origin (not an earlier engine's port) and /auth
+		CHECK(s.find("location.origin!==o") != std::string::npos);
+		CHECK(s.find("location.pathname!=='/auth'") != std::string::npos);
+		CHECK(s.find("fetch(o+'/auth?t=" + kToken + "'") != std::string::npos); // absolute: never another port
+		CHECK(s.find("redirect:'manual'") != std::string::npos);
+		CHECK(s.find("location.replace(o+'/index.html')") != std::string::npos);
+		CHECK(s.find("localhost") == std::string::npos);
+	}
+	CHECK(cf::studioAuthScript(1, "Ab_-0123456789xyz").find("auth?t=Ab_-0123456789xyz") != std::string::npos);
+	CHECK(cf::studioAuthScript(0, kToken).empty());
+	CHECK(cf::studioAuthScript(65536, kToken).empty());
+	CHECK(cf::studioAuthScript(51234, "").empty());
+	CHECK(cf::studioAuthScript(51234, "short").empty());
+	CHECK(cf::studioAuthScript(51234, std::string(64, 'a') + "'+alert(1)+'")
+		      .empty()); // never breaks out of the string
+	CHECK(cf::studioAuthScript(51234, std::string(257, 'a')).empty());
 	CHECK(cf::studioPageUrl(51234) == "http://127.0.0.1:51234/index.html");
 	CHECK(cf::studioPageUrl(0).empty());
 	CHECK(cf::studioOrigin(51234) == "http://127.0.0.1:51234");
@@ -83,7 +97,7 @@ int main()
 
 	// --- where a dock page may go ---
 	const std::string studio = cf::studioOrigin(51234);
-	CHECK(cf::classifyNavigation("http://127.0.0.1:51234/auth?t=" + kToken, studio) == Navigation::Allowed);
+	CHECK(cf::classifyNavigation(cf::studioStartUrl(51234), studio) == Navigation::Allowed);
 	CHECK(cf::classifyNavigation("http://127.0.0.1:51234/index.html", studio) == Navigation::Allowed);
 	CHECK(cf::classifyNavigation("http://127.0.0.1:51235/index.html", studio) == Navigation::External);
 	CHECK(cf::classifyNavigation("http://localhost:51234/index.html", studio) == Navigation::External);

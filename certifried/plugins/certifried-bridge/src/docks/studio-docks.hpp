@@ -85,8 +85,11 @@ public:
 	void showStatus(const QString &text);
 	// Opens `url` (in the same widget, made at the first call). The page shows once it has its own title.
 	// `allowedOrigin` is the only site the page may show; a page that goes elsewhere is sent back to `homeUrl`.
+	// `startScript` (the Studio dock's studioAuthScript; holds the token) is run in the page every 250 ms until the
+	// page has its own title; it acts only in the page it is meant for. Such a page that has no title of its own in
+	// time counts as not loaded.
 	void open(QCef *cef, QCefCookieManager *cookies, const std::string &url, const std::string &allowedOrigin,
-		  const std::string &homeUrl);
+		  const std::string &homeUrl, const std::string &startScript = std::string());
 	void runScript(const std::string &script);
 
 	bool loaded() const { return loaded_; }
@@ -108,6 +111,7 @@ private slots:
 
 private:
 	void reveal();
+	void loadFailed();
 	void retryLater();
 	bool makeBrowser();
 	void checkStarted();
@@ -117,6 +121,9 @@ private:
 	QTimer *retry_ = nullptr;
 	QTimer *fallback_ = nullptr;
 	QTimer *stall_ = nullptr; // the page has not started loading: its browser may need making again
+	QTimer *start_ = nullptr; // runs startScript_
+	std::string startScript_; // may hold the token: never logged
+	int startRuns_ = 0;
 	QCef *cef_ = nullptr;
 	QCefCookieManager *cookies_ = nullptr;
 	int remakes_ = 0;

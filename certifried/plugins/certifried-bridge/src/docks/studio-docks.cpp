@@ -27,6 +27,8 @@ constexpr int kRetryFirstMs = 5000;
 constexpr int kHiddenHeight = 1; // the page's widget while the status text shows
 constexpr int kStallMs = 4000;   // a shown page that has not started loading by then gets its browser made again
 constexpr int kMaxRemakes = 5;
+constexpr int kStartScriptMs = 250;
+constexpr int kStartScriptRuns = 60; // 15 s
 constexpr int kRetryMaxMs = 60000;
 constexpr const char *kStudioCookies = "certifried_studio_dock";
 constexpr const char *kServerCookies = "certifried_server_docks";
@@ -78,6 +80,25 @@ DockPage::DockPage(const std::string &name, const QString &waitingText, OpenExte
 		started_ = false;
 		browser_->setURL(url_);
 		fallback_->start(kFallbackMs);
+		if (!startScript_.empty()) {
+			startRuns_ = 0;
+			start_->start();
+		}
+	});
+
+	start_ = new QTimer(this);
+	start_->setInterval(kStartScriptMs);
+	connect(start_, &QTimer::timeout, this, [this]() {
+		if (!awaiting_ || failed_ || !browser_ || startScript_.empty()) {
+			start_->stop();
+			return;
+		}
+		if (++startRuns_ > kStartScriptRuns) {
+			start_->stop();
+			loadFailed();
+			return;
+		}
+		browser_->executeJavaScript(startScript_);
 	});
 
 	stall_ = new QTimer(this);
@@ -89,7 +110,7 @@ DockPage::DockPage(const std::string &name, const QString &waitingText, OpenExte
 	// A page that started loading its own site but never set a title is shown anyway. One that never started (its
 	// dock is hidden, so obs-browser has not made the browser yet) keeps waiting: its first title shows it.
 	connect(fallback_, &QTimer::timeout, this, [this]() {
-		if (awaiting_ && !failed_ && started_) {
+		if (awaiting_ && !failed_ && started_ && startScript_.empty()) {
 			reveal();
 		}
 	});
@@ -104,6 +125,7 @@ void DockPage::showStatus(const QString &text)
 	retry_->stop();
 	fallback_->stop();
 	stall_->stop();
+	start_->stop();
 	awaiting_ = false;
 	loaded_ = false;
 	statusText_ = text.isEmpty() ? waitingText_ : text;
@@ -118,7 +140,7 @@ void DockPage::showStatus(const QString &text)
 }
 
 void DockPage::open(QCef *cef, QCefCookieManager *cookies, const std::string &url, const std::string &allowedOrigin,
-		    const std::string &homeUrl)
+		    const std::string &homeUrl, const std::string &startScript)
 {
 	if (!cef) {
 		showStatus(kNoBrowser);
@@ -130,6 +152,8 @@ void DockPage::open(QCef *cef, QCefCookieManager *cookies, const std::string &ur
 	url_ = url;
 	allowedOrigin_ = allowedOrigin;
 	homeUrl_ = homeUrl;
+	startScript_ = startScript;
+	startRuns_ = 0;
 	failed_ = false;
 	loaded_ = false;
 	awaiting_ = true;
@@ -147,6 +171,11 @@ void DockPage::open(QCef *cef, QCefCookieManager *cookies, const std::string &ur
 	label_->show();
 	fallback_->start(kFallbackMs);
 	stall_->start(kStallMs);
+	if (startScript_.empty()) {
+		start_->stop();
+	} else {
+		start_->start();
+	}
 	emit changed();
 }
 
@@ -229,20 +258,9 @@ void DockPage::onUrl(const QString &url)
 		return;
 	case Navigation::LoadError:
 		// obs-browser's error page shows (and would let "Copy URL" copy) the address it failed on: replace it.
-		if (!awaiting_ && !loaded_) {
-			return;
+		if (awaiting_ || loaded_) {
+			loadFailed();
 		}
-		failed_ = true;
-		awaiting_ = false;
-		loaded_ = false;
-		fallback_->stop();
-		browser_->setURL("about:blank");
-		browser_->setMaximumHeight(kHiddenHeight);
-		statusText_ = kDidNotLoad;
-		label_->setText(statusText_);
-		label_->show();
-		retryLater();
-		emit changed();
 		return;
 	case Navigation::External:
 		if (openExternal_) {
@@ -285,11 +303,28 @@ void DockPage::reveal()
 	loaded_ = true;
 	retries_ = 0;
 	fallback_->stop();
+	start_->stop();
 	statusText_.clear();
 	label_->hide();
 	if (browser_) {
 		browser_->setMaximumHeight(QWIDGETSIZE_MAX);
 	}
+	emit changed();
+}
+
+void DockPage::loadFailed()
+{
+	failed_ = true;
+	awaiting_ = false;
+	loaded_ = false;
+	fallback_->stop();
+	start_->stop();
+	browser_->setURL("about:blank");
+	browser_->setMaximumHeight(kHiddenHeight);
+	statusText_ = kDidNotLoad;
+	label_->setText(statusText_);
+	label_->show();
+	retryLater();
 	emit changed();
 }
 
@@ -382,8 +417,9 @@ void Docks::finishedLoading()
 	// Start CEF and make the cookie stores now, so that their request contexts are ready before the first page opens.
 	if (studio_ || !server_.empty()) {
 		whenBrowserReady([this]() {
-			if (studio_) {
-				cookies(studioCookies_, kStudioCookies);
+			if (studio_ && cookies(studioCookies_, kStudioCookies)) {
+				// Session cookies of an engine that is gone are worth nothing; none is left from an earlier run.
+				studioCookies_->DeleteCookies(std::string(), std::string());
 			}
 			cookies(serverCookies_, kServerCookies);
 		});
@@ -428,8 +464,9 @@ void Docks::engineReady(int port, const std::string &token)
 	if (!studio_ || closed_) {
 		return;
 	}
-	const std::string url = studioAuthUrl(port, token);
-	if (url.empty()) {
+	const std::string url = studioStartUrl(port);
+	const std::string script = studioAuthScript(port, token); // holds the token: never logged
+	if (url.empty() || script.empty()) {
 		blog(LOG_WARNING, "[certifried-bridge] studio-engine gave no usable page port; the Studio dock waits");
 		return;
 	}
@@ -439,12 +476,12 @@ void Docks::engineReady(int port, const std::string &token)
 	studioPort_ = port;
 	studio_->showStatus(kStudioOpening);
 	QPointer<DockPage> page = studio_;
-	whenBrowserReady([this, page, url, port]() {
+	whenBrowserReady([this, page, url, script, port]() {
 		if (!page || closed_ || port != studioPort_) {
 			return; // a newer engine.ready came first
 		}
 		QCefCookieManager *store = cookies(studioCookies_, kStudioCookies);
-		page->open(cef_, store, url, studioOrigin(port), studioPageUrl(port));
+		page->open(cef_, store, url, studioOrigin(port), studioPageUrl(port), script);
 		blog(LOG_INFO,
 		     "[certifried-bridge] the Studio dock opens Studio's page on port %d (own cookie store: %s)", port,
 		     store ? "yes" : "no");
@@ -571,6 +608,9 @@ void Docks::close()
 		obs_frontend_remove_dock(kStudioDockId);
 	}
 	studio_ = nullptr;
+	if (studioCookies_) {
+		studioCookies_->DeleteCookies(std::string(), std::string()); // Studio's session cookie (cf_t_<port>)
+	}
 	for (QCefCookieManager **store : {&studioCookies_, &serverCookies_}) {
 		if (*store) {
 			(*store)->FlushStore();

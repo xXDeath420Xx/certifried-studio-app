@@ -124,7 +124,8 @@ export function dockCheck({ dock, probe, expectedTitle }) {
 }
 
 // Task 2.7: things that must never be written to disk, found in a file's text (read as latin1): studio-engine's
-// /auth?t=<64 hex> address and the dock's session cookie (cf_t_<port>, a session cookie Chromium never saves).
+// /auth?t=<64 hex> (Chromium keeps visited addresses in History, Top Sites and ukm_db, so the token must never be in
+// one) and the dock's session cookie cf_t_<port> (the bridge deletes it from the dock's own store at exit).
 export function secretHits(text) {
   const s = String(text ?? '');
   const hits = [];

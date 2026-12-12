@@ -6,8 +6,9 @@
 //
 //   Studio dock      id "certifried-studio", title "CertiFried Studio". Shows studio-engine's page, which only ever
 //                    lives at http://127.0.0.1:<port>/ (the port changes with every engine start). Each engine.ready
-//                    opens /auth?t=<token> in the same widget: /auth sets the session cookie and redirects to
-//                    /index.html. The token is in that URL: it is never logged and never remembered.
+//                    opens /auth in the same widget and fetches /auth?t=<token> from it (studioAuthScript): /auth
+//                    sets the session cookie, then the page goes to /index.html. The token is never logged, never
+//                    remembered and never in a visited address.
 //   Server docks     docks.set {docks:[{id, title, url}]}: CertiFried's chat, activity and controls dock pages
 //                    (Studio's obs-docks.js addresses, /stream/bot/dock/...), as docks "certifried-<id>". Their URLs
 //                    hold the dock key: never logged, never remembered (Studio keeps them, encrypted).
@@ -22,9 +23,14 @@ namespace cf {
 inline constexpr const char *kStudioDockId = "certifried-studio";
 inline constexpr const char *kStudioDockTitle = "CertiFried Studio";
 
-// http://127.0.0.1:<port>/auth?t=<token>; "" when the port is not 1-65535 or the token has not the engine's shape.
-// Holds the token: never log it.
-std::string studioAuthUrl(int port, const std::string &token);
+// The token is never in an address the dock navigates to: Chromium keeps visited addresses on disk (History, Top
+// Sites, ukm_db; found by the smoke test). The dock opens studioStartUrl (/auth without a token: a plain 403 page of
+// Studio's own site), then runs studioAuthScript in it: a fetch of /auth?t=<token> (studio-engine sets the session
+// cookie cf_t_<port> on its 302), then location.replace to /index.html.
+std::string studioStartUrl(int port); // http://127.0.0.1:<port>/auth; "" for a bad port
+// "" when the port is not 1-65535 or the token has not the engine's shape. Holds the token: never log it. It acts only
+// in the page http://127.0.0.1:<port>/auth, so it never sends the token to an earlier engine's port.
+std::string studioAuthScript(int port, const std::string &token);
 // http://127.0.0.1:<port>/index.html (for a page that already has its session cookie); "" for a bad port.
 std::string studioPageUrl(int port);
 // http://127.0.0.1:<port>; "" for a bad port.

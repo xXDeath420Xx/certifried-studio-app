@@ -93,12 +93,23 @@ const std::string *stringField(const json &object, const char *key)
 
 } // namespace
 
-std::string studioAuthUrl(int port, const std::string &token)
+std::string studioStartUrl(int port)
 {
+	return validPort(port) ? "http://127.0.0.1:" + std::to_string(port) + "/auth" : std::string();
+}
+
+std::string studioAuthScript(int port, const std::string &token)
+{
+	// tokenShapeOk: [A-Za-z0-9_-] only, so the token can never end the JavaScript string it sits in.
 	if (!validPort(port) || !tokenShapeOk(token)) {
 		return std::string();
 	}
-	return "http://127.0.0.1:" + std::to_string(port) + "/auth?t=" + token;
+	return "(function(){var o='" + studioOrigin(port) +
+	       "';if(location.origin!==o||location.pathname!=='/auth'||window.__cfAuth)return;window.__cfAuth=1;"
+	       "fetch(o+'/auth?t=" +
+	       token +
+	       "',{redirect:'manual',credentials:'include',cache:'no-store'})"
+	       ".then(function(){location.replace(o+'/index.html');},function(){window.__cfAuth=0;});})();";
 }
 
 std::string studioPageUrl(int port)
