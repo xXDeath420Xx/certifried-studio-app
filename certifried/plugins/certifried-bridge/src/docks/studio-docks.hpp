@@ -27,6 +27,12 @@
 //     is restored; until Studio sends their addresses they show a waiting text. A dock with no address yet offers
 //     "Set up CertiFried docks"; a page the server denies (its key was replaced) offers "Reconnect docks". Either is
 //     the person's explicit request for a new dock key (Setup::reconnect).
+//     Their place (Task 2.14, dock-place.hpp), once per dock, after OBS restored the layout: a server dock takes the
+//     saved place of the custom browser dock it replaces (the ones Studio took, docks.importDone, or the custom dock
+//     named like it), so the person's chat, activity and controls docks stay where they were, shown or hidden as they
+//     were. While that custom dock still exists (the first start, before it is taken out) nothing changes. A dock that
+//     is new and has no such place is docked on the right, in one tab group with the other CertiFried docks, and shown
+//     (not in the smoke test: its pages must never open there). A remembered dock with no such place keeps its own.
 //
 // Hidden or tabbed-away docks wait: obs-browser makes a page's browser only once its widget is shown, so nothing is
 // counted or retried until then, and a failed page is tried again as soon as its dock shows.
@@ -217,7 +223,8 @@ public:
 	Docks(const Docks &) = delete;
 	Docks &operator=(const Docks &) = delete;
 
-	// OBS_FRONTEND_EVENT_FINISHED_LOADING: the first time, the Studio dock is shown (floating, over the main window).
+	// OBS_FRONTEND_EVENT_FINISHED_LOADING: the first time, the Studio dock is shown (floating, over the main window);
+	// the remembered server docks take the places of the custom docks they replace (Task 2.14).
 	void finishedLoading();
 	void engineStatus(const EngineStatus &status);
 	// engine.ready: opens Studio's page on the new port in the Studio dock. Never log the token.
@@ -251,6 +258,9 @@ private:
 			  DockPage::OpenExternal openExternal = nullptr);
 	QDockWidget *dockWidget(const std::string &id) const;
 	void openStudio();
+	// Task 2.14: every server dock whose place is not settled yet; `fresh`: ids made by this docks.set that docks.json
+	// did not list (they get the default place when there is no saved one).
+	void placeServerDocks(const std::set<std::string> &fresh);
 	void showNotSetUp(ServerEntry &entry);
 	void showDenied(ServerEntry &entry);
 	void askReconnect();
@@ -273,6 +283,7 @@ private:
 	int studioPort_ = 0;
 	std::string studioToken_; // the running engine's token (memory only; for a new session after the page left)
 	bool closed_ = false;
+	bool loaded_ = false; // OBS_FRONTEND_EVENT_FINISHED_LOADING came: OBS has restored its dock layout
 };
 
 } // namespace cf

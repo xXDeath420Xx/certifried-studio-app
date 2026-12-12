@@ -115,9 +115,20 @@ RemovedDocks removeHashedDocks(const std::string &extraBrowserDocks, const std::
 // "certifried-<id>"
 std::string serverDockObjectName(const std::string &id);
 
+// Task 2.14: the object name OBS gives a custom browser dock, its title + "_extraBrowser" (frontend/widgets/
+// OBSBasic_Browser.cpp AddExtraBrowserDock, OBJ_NAME_SUFFIX in frontend/utility/ExtraBrowsersModel.hpp). OBS saves the
+// dock layout (user.ini DockState, QMainWindow::saveState) by object name. "" for an empty title, one with a control
+// character, or one longer than 200 code points.
+std::string customDockObjectName(const std::string &title);
+
 // What the bridge keeps in plugin_config/certifried-bridge/docks.json: whether the Studio dock was given its first
 // place, and the server docks' ids and titles, so that they exist (with a waiting text) before OBS restores the dock
 // layout at the next start. URLs are never written.
+struct DockInherit {
+	std::string id;         // the server dock that replaces it
+	std::string objectName; // customDockObjectName of the custom dock Studio took (docks.importDone)
+};
+
 struct DockMemory {
 	bool studioPlaced = false;
 	bool ukmCleaned = false;
@@ -126,7 +137,22 @@ struct DockMemory {
 	std::vector<std::string>
 		removeFromUserIni; // obs-browser's shared segmentation_platform/ukm_db was deleted once (earlier betas)
 	std::vector<ServerDock> serverDocks; // url always empty
+	// Task 2.14: the custom docks a server dock replaces (at most 16; titles only, never an address), and the server
+	// docks whose place is settled (they took a replaced dock's place, were placed by default, or had none to take).
+	std::vector<DockInherit> inherit;
+	std::vector<std::string> placed;
 };
+
+// The saved places a server dock may take, in order: the custom docks it replaces (memory.inherit) and the custom dock
+// named like it (`title` + "_extraBrowser": Electron Studio's "Set up OBS" made custom docks with Studio's own titles,
+// and installs that took them before Task 2.14 kept no inherit entry). No duplicates, never the dock's own name.
+std::vector<std::string> inheritCandidates(const DockMemory &memory, const std::string &id, const std::string &title);
+// Remembers that server dock `id` replaces the custom dock `title` (no-op for a bad id or title, a known pair, or a
+// full list).
+void rememberInherit(DockMemory &memory, const std::string &id, const std::string &title);
+// The dock's place is settled: in `placed`, and its inherit entries are dropped.
+void markPlaced(DockMemory &memory, const std::string &id);
+bool isPlaced(const DockMemory &memory, const std::string &id);
 
 std::string dockMemoryText(const DockMemory &memory);
 // Anything unreadable gives an empty memory; never throws.

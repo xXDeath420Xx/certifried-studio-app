@@ -86,6 +86,8 @@ target_sources(
     src/audio/sound-player.hpp
     src/audio/wasapi-out.cpp
     src/audio/wasapi-out.hpp
+    src/docks/dock-place.cpp
+    src/docks/dock-place.hpp
     src/docks/studio-docks.cpp
     src/docks/studio-docks.hpp
     src/engine/host-shell.cpp

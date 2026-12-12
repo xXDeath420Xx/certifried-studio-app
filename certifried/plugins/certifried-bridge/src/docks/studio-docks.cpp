@@ -1,5 +1,7 @@
 #include "docks/studio-docks.hpp"
 
+#include "docks/dock-place.hpp"
+
 #include <browser-panel.hpp>
 #include <obs-frontend-api.h>
 #include <obs-module.h>
@@ -611,6 +613,8 @@ void Docks::finishedLoading()
 			cookies(serverCookies_, kServerCookies);
 		});
 	}
+	loaded_ = true;
+	placeServerDocks({});
 	if (!studio_ || memory_.studioPlaced) {
 		return;
 	}
@@ -693,6 +697,11 @@ void Docks::setServerDocks(const std::vector<ServerDock> &docks, const std::stri
 	}
 	notice_ = notice;
 	reconnecting_ = false;
+	std::set<std::string> remembered;
+	for (const ServerDock &d : memory_.serverDocks) {
+		remembered.insert(d.id);
+	}
+	std::set<std::string> fresh;
 	std::set<std::string> keep;
 	for (const ServerDock &d : docks) {
 		keep.insert(d.id);
@@ -709,6 +718,9 @@ void Docks::setServerDocks(const std::vector<ServerDock> &docks, const std::stri
 				continue;
 			}
 			it = server_.emplace(d.id, ServerEntry{d.title, std::string(), page}).first;
+			if (!remembered.count(d.id)) {
+				fresh.insert(d.id);
+			}
 			blog(LOG_INFO, "[certifried-bridge] added the CertiFried dock '%s'", d.id.c_str());
 		} else if (it->second.title != d.title) {
 			if (QDockWidget *dock = dockWidget(serverDockObjectName(d.id))) {
@@ -755,6 +767,9 @@ void Docks::setServerDocks(const std::vector<ServerDock> &docks, const std::stri
 		}
 		blog(LOG_INFO, "[certifried-bridge] removed the CertiFried dock '%s'", it->first.c_str());
 		obs_frontend_remove_dock(serverDockObjectName(it->first).c_str());
+		// made again later, it is a new dock (its place in the layout went with it)
+		memory_.placed.erase(std::remove(memory_.placed.begin(), memory_.placed.end(), it->first),
+				     memory_.placed.end());
 		it = server_.erase(it);
 	}
 
@@ -765,7 +780,57 @@ void Docks::setServerDocks(const std::vector<ServerDock> &docks, const std::stri
 		}
 	}
 	saveMemory();
+	placeServerDocks(fresh);
 	updateSmoke();
+}
+
+void Docks::placeServerDocks(const std::set<std::string> &fresh)
+{
+	QMainWindow *main = mainWindow();
+	if (!loaded_ || closed_ || !main) {
+		return; // before OBS restored its layout: finishedLoading does it
+	}
+	// a new dock goes into the tab group of a CertiFried dock already docked (the first one, in Studio's order)
+	QDockWidget *tabWith = nullptr;
+	for (const ServerDock &d : memory_.serverDocks) {
+		QDockWidget *dock = isPlaced(memory_, d.id) ? dockWidget(serverDockObjectName(d.id)) : nullptr;
+		if (dock && !dock->isFloating() && main->dockWidgetArea(dock) != Qt::NoDockWidgetArea) {
+			tabWith = dock;
+			break;
+		}
+	}
+	QDockWidget *firstNew = nullptr;
+	bool changed = false;
+	for (const ServerDock &d : memory_.serverDocks) {
+		const auto entry = server_.find(d.id);
+		QDockWidget *dock = dockWidget(serverDockObjectName(d.id));
+		if (isPlaced(memory_, d.id) || entry == server_.end() || !entry->second.page || !dock) {
+			continue;
+		}
+		const InheritResult result = inheritDockPlace(main, dock, inheritCandidates(memory_, d.id, d.title));
+		if (result == InheritResult::CustomStillThere) {
+			continue; // the custom dock it replaces is still there (taken out at exit): asked again next start
+		}
+		if (result == InheritResult::Inherited) {
+			blog(LOG_INFO,
+			     "[certifried-bridge] the CertiFried dock '%s' took the place of the custom dock it replaces",
+			     d.id.c_str());
+		} else if (fresh.count(d.id) && !setup_.smoke) {
+			placeDockDefault(main, dock, tabWith);
+			tabWith = tabWith ? tabWith : dock;
+			firstNew = firstNew ? firstNew : dock;
+			blog(LOG_INFO, "[certifried-bridge] the new CertiFried dock '%s' is docked on the right",
+			     d.id.c_str());
+		}
+		markPlaced(memory_, d.id);
+		changed = true;
+	}
+	if (firstNew) {
+		firstNew->raise(); // the first one's tab in front
+	}
+	if (changed) {
+		saveMemory();
+	}
 }
 
 void Docks::showNotSetUp(ServerEntry &entry)

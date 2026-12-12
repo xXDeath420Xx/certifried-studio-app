@@ -372,6 +372,61 @@ int main()
 		CHECK(!cf::parseDockMemory("{}").ukmCleaned);
 	}
 
+	// Task 2.14: the custom docks a server dock replaces, by OBS's object name for them (<title>_extraBrowser)
+	{
+		CHECK(cf::customDockObjectName("CertiFried Chat") == "CertiFried Chat_extraBrowser");
+		CHECK(cf::customDockObjectName("").empty());
+		CHECK(cf::customDockObjectName("bad\ttitle").empty());
+		CHECK(cf::customDockObjectName(std::string(200, 'x')) == std::string(200, 'x') + "_extraBrowser");
+		CHECK(cf::customDockObjectName(std::string(201, 'x')).empty());
+		CHECK(cf::customDockObjectName("Ch\xc3\xa4t") == "Ch\xc3\xa4t_extraBrowser"); // code points, not bytes
+
+		cf::DockMemory m;
+		// no inherit entry (an install that took its docks before Task 2.14): the custom dock named like it
+		CHECK(cf::inheritCandidates(m, "chat", "CertiFried Chat") ==
+		      std::vector<std::string>{"CertiFried Chat_extraBrowser"});
+		cf::rememberInherit(m, "chat", "My chat");
+		cf::rememberInherit(m, "chat", "My chat"); // once
+		cf::rememberInherit(m, "activity", "Feed");
+		cf::rememberInherit(m, "Bad Id", "x");  // never
+		cf::rememberInherit(m, "controls", ""); // never
+		CHECK(m.inherit.size() == 2);
+		CHECK((cf::inheritCandidates(m, "chat", "CertiFried Chat") ==
+		       std::vector<std::string>{"My chat_extraBrowser", "CertiFried Chat_extraBrowser"}));
+		CHECK(cf::inheritCandidates(m, "chat", "My chat") == std::vector<std::string>{"My chat_extraBrowser"});
+		CHECK(cf::inheritCandidates(m, "activity", "Feed") == std::vector<std::string>{"Feed_extraBrowser"});
+		CHECK(cf::inheritCandidates(m, "x", "").empty());
+
+		// remembered (titles only), read back; anything malformed is dropped
+		const cf::DockMemory b = cf::parseDockMemory(cf::dockMemoryText(m));
+		CHECK(b.inherit.size() == 2 && b.inherit[0].id == "chat" &&
+		      b.inherit[0].objectName == "My chat_extraBrowser");
+		const cf::DockMemory bad = cf::parseDockMemory(
+			R"({"inherit":[{"id":"chat","objectName":"no suffix"},{"id":"Bad","objectName":"A_extraBrowser"},)"
+			R"({"id":"chat","objectName":"_extraBrowser"},{"id":"chat"},5,{"id":"chat","objectName":"Ok_extraBrowser"}],)"
+			R"("placed":["chat","chat","Bad Id",3,"activity"]})");
+		CHECK(bad.inherit.size() == 1 && bad.inherit[0].objectName == "Ok_extraBrowser");
+		CHECK((bad.placed == std::vector<std::string>{"chat", "activity"}));
+
+		// settled once: placed, and its inherit entries dropped
+		CHECK(!cf::isPlaced(m, "chat"));
+		cf::markPlaced(m, "chat");
+		cf::markPlaced(m, "chat");
+		CHECK(cf::isPlaced(m, "chat") && m.placed.size() == 1);
+		CHECK(m.inherit.size() == 1 && m.inherit[0].id == "activity");
+		const cf::DockMemory c = cf::parseDockMemory(cf::dockMemoryText(m));
+		CHECK(cf::isPlaced(c, "chat") && !cf::isPlaced(c, "activity"));
+		// bounded
+		cf::DockMemory full;
+		for (int i = 0; i < 40; i++) {
+			cf::rememberInherit(full, "d" + std::to_string(i), "T" + std::to_string(i));
+			cf::markPlaced(full, "p" + std::to_string(i));
+		}
+		CHECK(full.inherit.size() == 16 && full.placed.size() == 16);
+		// docks.json never holds an address
+		CHECK(cf::dockMemoryText(m).find("http") == std::string::npos);
+	}
+
 	// external browser launches from the docks: at most one per 2 s, the rest dropped
 	{
 		using clock = std::chrono::steady_clock;

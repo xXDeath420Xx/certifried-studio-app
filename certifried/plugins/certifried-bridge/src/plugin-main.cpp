@@ -347,14 +347,19 @@ void addDockMethods()
 		if (g_docks) {
 			auto &pending = g_docks->memory().removeFromUserIni;
 			for (const auto &t : taken) {
-				const bool offered = std::any_of(g_importedDocks.begin(), g_importedDocks.end(),
-								 [&](const cf::ServerDock &d) {
-									 return d.title == t.first && d.url == t.second;
-								 });
+				const auto offered = std::find_if(
+					g_importedDocks.begin(), g_importedDocks.end(), [&](const cf::ServerDock &d) {
+						return d.title == t.first && d.url == t.second;
+					});
+				if (offered == g_importedDocks.end()) {
+					continue;
+				}
 				const std::string hash = cf::dockEntryHash(t.first, t.second);
-				if (offered && std::find(pending.begin(), pending.end(), hash) == pending.end()) {
+				if (std::find(pending.begin(), pending.end(), hash) == pending.end()) {
 					pending.push_back(hash);
 				}
+				// Task 2.14: the built-in dock of that kind takes this custom dock's place once it is gone
+				cf::rememberInherit(g_docks->memory(), offered->id, offered->title);
 			}
 			g_docks->saveMemory(); // kept until removed: a crash before the clean exit removes them at the next start
 		}

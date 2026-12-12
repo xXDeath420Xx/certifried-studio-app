@@ -431,17 +431,102 @@ std::string serverDockObjectName(const std::string &id)
 	return "certifried-" + id;
 }
 
+namespace {
+constexpr std::size_t kMaxInherit = 16;
+constexpr std::size_t kMaxPlaced = 16;
+constexpr std::size_t kMaxCustomTitleChars = 200;
+constexpr const char *kCustomDockSuffix = "_extraBrowser"; // OBS's OBJ_NAME_SUFFIX
+
+// customDockObjectName's shape, for names read back from docks.json.
+bool validCustomObjectName(const std::string &name)
+{
+	const std::string suffix = kCustomDockSuffix;
+	return name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0 &&
+	       customDockObjectName(name.substr(0, name.size() - suffix.size())) == name;
+}
+} // namespace
+
+std::string customDockObjectName(const std::string &title)
+{
+	std::size_t chars = 0;
+	for (unsigned char c : title) {
+		if (isControl(c)) {
+			return std::string();
+		}
+		if ((c & 0xC0) != 0x80) {
+			chars++;
+		}
+	}
+	if (chars < 1 || chars > kMaxCustomTitleChars) {
+		return std::string();
+	}
+	return title + kCustomDockSuffix;
+}
+
+std::vector<std::string> inheritCandidates(const DockMemory &memory, const std::string &id, const std::string &title)
+{
+	std::vector<std::string> out;
+	const auto add = [&](const std::string &name) {
+		if (!name.empty() && name != serverDockObjectName(id) &&
+		    std::find(out.begin(), out.end(), name) == out.end()) {
+			out.push_back(name);
+		}
+	};
+	for (const DockInherit &i : memory.inherit) {
+		if (i.id == id) {
+			add(i.objectName);
+		}
+	}
+	add(customDockObjectName(title));
+	return out;
+}
+
+void rememberInherit(DockMemory &memory, const std::string &id, const std::string &title)
+{
+	const std::string name = customDockObjectName(title);
+	if (!validDockId(id) || name.empty() || memory.inherit.size() >= kMaxInherit) {
+		return;
+	}
+	for (const DockInherit &i : memory.inherit) {
+		if (i.id == id && i.objectName == name) {
+			return;
+		}
+	}
+	memory.inherit.push_back({id, name});
+}
+
+void markPlaced(DockMemory &memory, const std::string &id)
+{
+	memory.inherit.erase(std::remove_if(memory.inherit.begin(), memory.inherit.end(),
+					    [&](const DockInherit &i) { return i.id == id; }),
+			     memory.inherit.end());
+	if (validDockId(id) && !isPlaced(memory, id) && memory.placed.size() < kMaxPlaced) {
+		memory.placed.push_back(id);
+	}
+}
+
+bool isPlaced(const DockMemory &memory, const std::string &id)
+{
+	return std::find(memory.placed.begin(), memory.placed.end(), id) != memory.placed.end();
+}
+
 std::string dockMemoryText(const DockMemory &memory)
 {
 	json docks = json::array();
 	for (const ServerDock &d : memory.serverDocks) {
 		docks.push_back(json{{"id", d.id}, {"title", d.title}}); // never the URL (it holds the dock key)
 	}
+	json inherit = json::array();
+	for (const DockInherit &i : memory.inherit) {
+		inherit.push_back(json{{"id", i.id}, {"objectName", i.objectName}});
+	}
 	return json{{"version", 1},
 		    {"studioPlaced", memory.studioPlaced},
 		    {"ukmCleaned", memory.ukmCleaned},
 		    {"removeFromUserIni", memory.removeFromUserIni},
-		    {"serverDocks", docks}}
+		    {"serverDocks", docks},
+		    {"inherit", inherit},
+		    {"placed", memory.placed}}
 		       .dump(2) +
 	       "\n";
 }
@@ -467,6 +552,26 @@ DockMemory parseDockMemory(const std::string &text)
 				    std::string::npos &&
 			    memory.removeFromUserIni.size() < 32) {
 				memory.removeFromUserIni.push_back(h.get<std::string>());
+			}
+		}
+	}
+	const auto inherit = j.find("inherit");
+	if (inherit != j.end() && inherit->is_array()) {
+		for (const json &entry : *inherit) {
+			const std::string *id = entry.is_object() ? stringField(entry, "id") : nullptr;
+			const std::string *name = entry.is_object() ? stringField(entry, "objectName") : nullptr;
+			if (id && validDockId(*id) && name && validCustomObjectName(*name) &&
+			    memory.inherit.size() < kMaxInherit) {
+				memory.inherit.push_back({*id, *name});
+			}
+		}
+	}
+	const auto placed = j.find("placed");
+	if (placed != j.end() && placed->is_array()) {
+		for (const json &id : *placed) {
+			if (id.is_string() && validDockId(id.get_ref<const std::string &>()) &&
+			    !isPlaced(memory, id.get<std::string>()) && memory.placed.size() < kMaxPlaced) {
+				memory.placed.push_back(id.get<std::string>());
 			}
 		}
 	}

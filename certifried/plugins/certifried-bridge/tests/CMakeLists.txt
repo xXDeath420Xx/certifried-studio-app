@@ -28,6 +28,20 @@ foreach(test_name IN LISTS _cf_tests)
   )
 endforeach()
 
+# The server docks' places in the dock layout (Task 2.14): src/docks/dock-place.cpp against a real QMainWindow on Qt's
+# "minimal" platform (no screen), with layouts saved the way OBS saves DockState.
+add_executable(certifried-test-dock-place dock-place-test.cpp check.hpp ../src/docks/dock-place.cpp)
+target_link_libraries(certifried-test-dock-place PRIVATE certifried-bridge-core Qt::Widgets)
+set_target_properties(certifried-test-dock-place PROPERTIES FOLDER certifried/tests)
+add_dependencies(certifried-bridge-tests certifried-test-dock-place)
+add_test(NAME certifried-dock-place COMMAND certifried-test-dock-place)
+set_tests_properties(
+  certifried-dock-place
+  PROPERTIES
+    ENVIRONMENT_MODIFICATION
+      "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt::Core>;QT_QPA_PLATFORM=set:minimal;QT_QPA_PLATFORM_PLUGIN_PATH=set:$<TARGET_FILE_DIR:Qt6::QMinimalIntegrationPlugin>"
+)
+
 # The sound player and decoder (Task 2.10): their plugin sources with a fake Windows output, real FFmpeg (.deps) and
 # WinHTTP, and a loopback page server in the test itself. No libobs and no audio device.
 add_executable(
