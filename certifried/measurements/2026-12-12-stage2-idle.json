@@ -1,0 +1,59 @@
+{
+  "label": "stage2-idle",
+  "startedAt": "2026-12-12T19:44:52.300Z",
+  "summary": {
+    "durationS": 1199.8,
+    "renderSkippedPct": 0,
+    "outputSkippedPct": 0,
+    "recordSkippedPct": null,
+    "avgFrameRenderMs": 1.249,
+    "p95FrameRenderMs": 1.493,
+    "groups": {
+      "obs": {
+        "avgPrivMB": 2384.7,
+        "maxPrivMB": 2466.5,
+        "avgWsMB": 3152.5,
+        "avgCpuPct": 1.651
+      },
+      "studio": {
+        "avgPrivMB": 0,
+        "maxPrivMB": 0,
+        "avgWsMB": 0,
+        "avgCpuPct": 0
+      },
+      "studioEngine": {
+        "avgPrivMB": 115.1,
+        "maxPrivMB": 120.3,
+        "avgWsMB": 120.5,
+        "avgCpuPct": 0.137
+      },
+      "whisper": {
+        "avgPrivMB": 2024.9,
+        "maxPrivMB": 2025.1,
+        "avgWsMB": 442,
+        "avgCpuPct": 0.007
+      },
+      "studioHelpers": {
+        "avgPrivMB": 51,
+        "maxPrivMB": 52.9,
+        "avgWsMB": 76.2,
+        "avgCpuPct": 0.06
+      },
+      "veyra": {
+        "avgPrivMB": 0,
+        "maxPrivMB": 0,
+        "avgWsMB": 0,
+        "avgCpuPct": 0
+      }
+    },
+    "totalAvgPrivMB": 4575.8
+  },
+  "audio": {
+    "events": 0,
+    "maxTotalMs": 0
+  },
+  "env": {
+    "cores": 32,
+    "os": "win32 10.0.26300"
+  }
+}

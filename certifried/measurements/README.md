@@ -5,6 +5,7 @@ Performance measurement log for CertiFried Studio runs.
 | date | label | durationS | renderSkippedPct | outputSkippedPct | recordSkippedPct | avgFrameRenderMs | totalAvgPrivMB | file |
 |------|-------|-----------|------------------|------------------|------------------|------------------|----------------|------|
 | 2026-12-10 | baseline-stock-obs | 1196.4 | 0 | 0 | 0 | 1.569 | 5734.8 | 2026-12-10-baseline-stock-obs.json |
+| 2026-12-12 | stage2-idle | 1199.8 | 0 | 0 | n/a | 1.249 | 4575.8 | 2026-12-12-stage2-idle.json |
 
 ## Stage 1 owner acceptance (plan Task 11), 2026-12-11
 
@@ -49,3 +50,39 @@ Notes:
 - skipThrough is now cf.41 because of the rollback, so cf.41 (docs only) is not offered again; the next beta will be.
 - The cf.30 → cf.40 step used cf.30's old updater, so that Setup log went to `%TEMP%` (no `/LOG`) and there was no restart, as expected. Both later steps used the new updater.
 - Evidence (screenshots, Setup logs, timelines, scripts) is kept locally, not in the repo, under `.superpowers/sdd/2026-12-10-certifried-studio-app-stage1/task11-r29-rerun-evidence/`.
+
+## Task 2.13 stage 2 acceptance, 2026-12-12
+
+Run on the owner's PC while the owner was away, with beta `v33.0.3-cf.81` (Studio 0.2.32 inside). The owner was not live: there was no OBS or app process, and Electron Studio's log said OBS was unreachable. No stream, recording, replay buffer or virtual camera was started. Electron Studio 0.2.32 was quit from its tray, and afterwards started again through WMI and hidden to the tray (connected, deviceId 2). Nothing was promoted.
+
+| check | result | evidence |
+|-------|--------|----------|
+| update cf.40 → cf.81 with the app's updater | PASS | Pending Setup sha256 `3faf6b92…89e4a` = release digest. Installed on Exit and restarted by itself in about 29 s. Backup `…-before-33.0.3-cf.81` made. |
+| Studio dock appears and loads | PASS | `first start with the Studio dock: shown as a window over the main window`, then the engine is ready and the dock shows its page. |
+| import of Electron Studio's settings | PASS | `studio\.electron-import.json` `state: done`, `attempts: 1`, nothing failed. Settings, 2 secrets, dashboard sounds and voice files came over. 123 voice commands. |
+| pairing: same device, connected | PASS | Device `{id: 2, name: Death-PC}`, the same as Electron Studio's. `CertiFried connection connected deviceId 2`. |
+| secrets decrypt | PASS | `obsPassword`, `deviceToken` and `dockUrls` all decrypt with DPAPI (checked by hash, never printed). |
+| `%APPDATA%\CertiFried Studio` byte-identical | PASS | The manifest of 81 files (path, size, mtime, SHA-256) after the tray quit, after the import and at the end is identical. |
+| `*-before-studio-import` backup | PASS | `backups\2026-12-12_113023-before-studio-import` (860 files, 34.9 MB). |
+| docks use the owner's existing dock key | PASS | The one key in `user.ini` (hash prefix `903AE9FE…`) is the only key in Studio's `dockUrls` secret. `kept the dock key … {"docks":3}`. No new key was made. |
+| every Studio tab opens in the dock (14) | PASS | Screenshot of each tab. |
+| real OBS mic tap delivers frames | PASS | `CF_SMOKE=1` run: bridge mic frames 811 → 981 in 5 s, `mic.state on`. Engine `state.smoke.pcmFrames` 1384, `voice.mic on`. |
+| voice through `CF_STUDIO_VOICE_FILE` (R5), 14 phrases | PASS | "what can I say" and "list the commands": `pc.help`. Small talk: not sure enough, nothing ran. "Switch to the full camera": scene switched, then switched back to IN-GAME. "Switch to CertiFried Studio": `app.focus`. Mic up/down: ran (see Voicemeeter). |
+| Studio sound plays to the chosen device | PASS | Play "Alert sound (Streamlabs)" to Windows default: `sound.started` and `sound.ended`, decoded 1. |
+| sound device-unplug fallback | SKIPPED (owner) | Needs a cable pulled. |
+| Voicemeeter volume command, restored | FAIL (Studio bug), restored | Strip[0] 2 → 5 (+3) → **−1** (−3 read a stale 2). Set back to 2.0 dB through the Remote API and read back 2. |
+| lights `test` | PASS | "Govee H6054 (0941): flashed." |
+| heart rate panel | PASS (panel) | Bluetooth scan works. The owner's watch was not broadcasting (the same in Electron Studio). |
+| hotkeys registered | PASS | Test hotkey F22 = Stop all sounds fired (Activity "Hotkey F22"), fired again after the engine restart, then removed. |
+| "close CertiFried Studio" refused | PASS | "quit CertiFried Studio" + "Confirm" gave `app.close refused: protected`. "close the CertiFried Studio window" + "Confirm" gave `window.close refused: protected`. The app kept running. |
+| engine crash recovery | PASS | Stopped only the app's `studio-engine\node.exe` (parent = certifried-studio). It restarted in 1.3 s and was ready in 1.7 s. The dock reconnected and showed CertiFried and OBS connected. |
+| measurement `stage2-idle` (Studio dock and 3 CertiFried docks open, Electron Studio closed) | PASS | 1199.8 s, 0% skipped frames, 1.249 ms average render (baseline 1.569). Total average private memory **4575.8 MB vs baseline 5734.8 MB** (−1159 MB, −20.2%). `compare --require-ram-below`: PASS. |
+| `%APPDATA%\obs-studio` untouched | PASS | 8507 files, 593,824,702 bytes, scenes hash `5A525633…156E` at the start and at the end. |
+
+Problems found:
+- **Voicemeeter `adjust` reads a stale gain** (Studio `voicemeeter.js` `gain()`): a −3 dB adjust 6.5 s after a +3 dB adjust on the same strip started from the value before the +3, so the mic gain drifts. Needs a Studio fix (poll `IsParametersDirty` until clean before the read, or remember the last value written).
+- **From the second start the CertiFried chat, activity and controls docks are hidden.** The custom docks are taken out of `user.ini` (Task 2.7), but the built-in ones stay unchecked in Docks. When turned on, they open as small floating windows on the primary monitor. Their visibility and place should carry over.
+
+Notes:
+- `measure.mjs` has no `--duration`/`--require-ram-below` on `run`. It was run as `run --label stage2-idle --minutes 20 --password-from-obs-config %APPDATA%\certifried-studio-app`, then `compare <baseline> <result> --require-ram-below`.
+- Evidence (screenshots, manifests, voice WAVs, polls, scripts) is kept locally under `.superpowers/sdd/2026-12-11-certifried-studio-app-stages2-5/task-2.13-evidence/`.
