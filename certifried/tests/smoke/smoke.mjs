@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from '../../tools/measure/lib/obs-client.mjs';
-import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck } from './lib/checks.mjs';
+import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck, micTapCheck } from './lib/checks.mjs';
 import { prepareFixture, makePassword } from './lib/fixture.mjs';
 import { parseArgs, formatReport, attachCommand, smokeFileText } from './lib/report.mjs';
 
@@ -342,6 +342,125 @@ async function linkSecondCopy(client, exe, binDir) {
   return linkCopyCheck({ exitCode, before, after, ms });
 }
 
+// Task 2.9: the mic tap. A media source in the smoke scene plays fixtures/voice-hello.wav (Windows SAPI saying
+// "hello", looped) and is muted in the mix: the tap must still hear it. mic.start goes through the bridge's own
+// handler (smoke vendor mic-start: the pinned engine sends it only while Studio's voice commands are on). Then:
+//   on            mic.state on and >= 10 PCM frames taken by the link for studio-engine
+//   engine        Studio's own state (the dock probe's state:get): voice.mic 'on' and voice.level > 0, which only a
+//                 decoded PCM frame sets (the engine's voice:level), so the frames reached the engine
+//   rename        renaming the source: off/source_missing; renaming it back: on again, frames flow again
+//   remove        removing it: off/source_missing; a new source with that name: on again, frames flow again
+//   device-lost   the media stopped (no audio at all): error/DeviceLost within 3 s + a margin; played again: on
+//   stop          mic.stop: off without a reason, and no more frames
+const MIC_SOURCE = 'CF Smoke Voice';
+async function micTapSmoke(client) {
+  const steps = [];
+  const step = (name, ok, detail) => { steps.push({ name, ok: !!ok, detail }); return !!ok; };
+  const mic = async () => {
+    const r = await smokeVendor(client, 'mic');
+    return { frames: Number(r.frames) || 0, states: Array.isArray(r.states) ? r.states : [] };
+  };
+  // Waits until a state after index `since` matches (state, reason) and frames > minFrames.
+  const waitState = async (since, state, reason, { minFrames = -1, ms = 10000 } = {}) => {
+    const t0 = Date.now();
+    let m = await mic();
+    while (Date.now() - t0 < ms) {
+      const hit = m.states.slice(since).some((s) => s?.state === state && (reason === null || (s?.reason ?? '') === reason));
+      if (hit && m.frames > minFrames) return { ok: true, ms: Date.now() - t0, ...m };
+      await sleep(200);
+      m = await mic();
+    }
+    return { ok: false, ms: Date.now() - t0, ...m };
+  };
+  const last = (m) => JSON.stringify(m.states.slice(-3));
+  const wav = join(HERE, 'fixtures', 'voice-hello.wav');
+  const input = { inputName: MIC_SOURCE, inputKind: 'ffmpeg_source', inputSettings: { is_local_file: true, local_file: wav, looping: true } };
+  // A removed source keeps its name until OBS has destroyed it: CreateInput is tried again for up to 5 s.
+  const addSource = async () => {
+    const scene = await client.request('GetCurrentProgramScene');
+    for (let i = 0; ; i++) {
+      try {
+        await client.request('CreateInput', { sceneName: scene.currentProgramSceneName ?? scene.sceneName, ...input, sceneItemEnabled: true });
+        break;
+      } catch (e) {
+        if (i >= 10) throw e;
+        await sleep(500);
+      }
+    }
+    await client.request('SetInputMute', { inputName: MIC_SOURCE, inputMuted: true });
+  };
+  try {
+    if (!existsSync(wav)) { step('setup', false, `missing ${wav}`); return { steps, frames: 0 }; }
+    await addSource();
+    let m = await mic();
+    if (!(await smokeVendor(client, 'mic-start', { deviceId: MIC_SOURCE })).started) {
+      step('on', false, 'the vendor did not start mic.start');
+      return { steps, frames: m.frames };
+    }
+    let r = await waitState(m.states.length, 'on', '', { minFrames: m.frames + 9, ms: 15000 });
+    if (!step('on', r.ok, r.ok ? `on after ${r.ms} ms, ${r.frames} frames` : `states ${last(r)}, ${r.frames} frames`)) return { steps, frames: r.frames };
+
+    // Studio itself: voice.mic and voice.level from state:get in the dock (the level only comes from decoded frames).
+    let probe = null;
+    for (let t0 = Date.now(); Date.now() - t0 < 15000;) {
+      if ((await smokeVendor(client, 'probe')).started) {
+        for (let t1 = Date.now(); Date.now() - t1 < 5000; await sleep(250)) {
+          const p = await smokeVendor(client, 'probe-result');
+          if (p.done) { probe = p.result?.voice ?? null; break; }
+        }
+      }
+      if (probe?.mic === 'on' && Number(probe.level) > 0) break;
+      await sleep(500);
+    }
+    step('engine', probe?.mic === 'on' && Number(probe.level) > 0, `Studio's voice.mic ${probe?.mic ?? '?'}, level ${probe?.level ?? '?'}`);
+
+    m = await mic();
+    await client.request('SetInputName', { inputName: MIC_SOURCE, newInputName: `${MIC_SOURCE} (renamed)` });
+    r = await waitState(m.states.length, 'off', 'source_missing', { ms: 5000 });
+    if (step('rename', r.ok, r.ok ? 'off/source_missing' : `states ${last(r)}`)) {
+      m = await mic();
+      await client.request('SetInputName', { inputName: `${MIC_SOURCE} (renamed)`, newInputName: MIC_SOURCE });
+      r = await waitState(m.states.length, 'on', '', { minFrames: m.frames + 5, ms: 10000 });
+      step('rename-back', r.ok, r.ok ? `on again after ${r.ms} ms` : `states ${last(r)}, frames ${m.frames} -> ${r.frames}`);
+    }
+
+    m = await mic();
+    await client.request('RemoveInput', { inputName: MIC_SOURCE });
+    r = await waitState(m.states.length, 'off', 'source_missing', { ms: 5000 });
+    if (step('remove', r.ok, r.ok ? 'off/source_missing' : `states ${last(r)}`)) {
+      m = await mic();
+      await addSource();
+      r = await waitState(m.states.length, 'on', '', { minFrames: m.frames + 5, ms: 10000 });
+      step('re-create', r.ok, r.ok ? `on again after ${r.ms} ms` : `states ${last(r)}, frames ${m.frames} -> ${r.frames}`);
+    }
+
+    m = await mic();
+    await client.request('TriggerMediaInputAction', { inputName: MIC_SOURCE, mediaAction: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_STOP' });
+    r = await waitState(m.states.length, 'error', 'DeviceLost', { ms: 8000 });
+    if (step('device-lost', r.ok, r.ok ? `error/DeviceLost after ${r.ms} ms` : `states ${last(r)}`)) {
+      m = await mic();
+      await client.request('TriggerMediaInputAction', { inputName: MIC_SOURCE, mediaAction: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_RESTART' });
+      r = await waitState(m.states.length, 'on', '', { minFrames: m.frames + 5, ms: 10000 });
+      step('device-back', r.ok, r.ok ? `on again after ${r.ms} ms` : `states ${last(r)}, frames ${m.frames} -> ${r.frames}`);
+    }
+
+    m = await mic();
+    await smokeVendor(client, 'mic-stop');
+    r = await waitState(m.states.length, 'off', '', { ms: 5000 });
+    await sleep(600);
+    const after = await mic();
+    await sleep(600);
+    const later = await mic();
+    step('stop', r.ok && later.frames === after.frames, r.ok ? `off; frames ${after.frames} -> ${later.frames} after 600 ms` : `states ${last(r)}`);
+    return { steps, frames: later.frames };
+  } catch (e) {
+    step('error', false, e.message);
+    return { steps, frames: (await mic().catch(() => ({ frames: 0 }))).frames };
+  } finally {
+    try { await client.request('RemoveInput', { inputName: MIC_SOURCE }); } catch { /* already gone */ }
+  }
+}
+
 async function run(args) {
   const checks = [];
   const add = (name, pass, detail) => checks.push({ name, pass: !!pass, detail });
@@ -461,6 +580,12 @@ async function run(args) {
           add('link-second-copy', r.pass, r.detail);
           console.log(`smoke: link-second-copy: ${r.detail}`);
         } catch (e) { add('link-second-copy', false, e.message); }
+        // 19 mic-tap (Task 2.9)
+        try {
+          const r = micTapCheck(await micTapSmoke(client));
+          add('mic-tap', r.pass, r.detail);
+          console.log(`smoke: mic-tap: ${r.detail}`);
+        } catch (e) { add('mic-tap', false, e.message); }
         // this run's tokens and dock keys, as hashes, for no-secrets-on-disk
         try { secretHashes = new Set(vendorList((await smokeVendor(client, 'secrets')).hashes, 'sha256')); } catch { /* reported below */ }
         // Give the UI a moment to see the stop signal before the window is closed.
@@ -473,6 +598,7 @@ async function run(args) {
         add('studio-dock-after-restart', false, 'no websocket');
         add('server-docks-local', false, 'no websocket');
         add('read-shortcut', false, 'no websocket'); add('link-second-copy', false, 'no websocket');
+        add('mic-tap', false, 'no websocket');
       }
 
       // 9 clean-exit

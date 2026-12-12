@@ -545,8 +545,10 @@ std::string smokeProbeScript()
 	       "var err=function(e){return String((e&&e.message)||e).slice(0,200);};"
 	       "try{if(!window.studio||typeof window.studio.call!=='function'){done({ok:false,error:'no window.studio'});"
 	       "return;}"
-	       "window.studio.call('state:get').then(function(x){done({ok:!!(x&&x.ok===true),"
-	       "state:!!(x&&x.state&&typeof x.state==='object')});},function(e){done({ok:false,error:err(e)});});"
+	       "window.studio.call('state:get').then(function(x){var v=x&&x.state&&x.state.voice;"
+	       "done({ok:!!(x&&x.ok===true),state:!!(x&&x.state&&typeof x.state==='object'),"
+	       "voice:v?{mic:String(v.mic),level:Number(v.level)||0}:null});},"
+	       "function(e){done({ok:false,error:err(e)});});"
 	       "}catch(e){done({ok:false,error:err(e)});}})();";
 }
 

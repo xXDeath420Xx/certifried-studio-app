@@ -6,11 +6,15 @@ find_package(nlohmann_json 3.11 REQUIRED)
 # Pure logic with no libobs, so the unit tests link without OBS: the updater (versions, GitHub release JSON,
 # pending/installed bookkeeping, SHA-256), the studio-engine link (frames, restart backoff, host methods and
 # message routing, handshake and engine-log lines), the docks' and tray items' rules, and the native services' request
-# shapes, Electron accelerators and link rules (Task 2.8).
+# shapes, Electron accelerators and link rules (Task 2.8), and the voice mic tap's resampler and rules (Task 2.9).
 add_library(certifried-bridge-core STATIC)
 target_sources(
   certifried-bridge-core
   PRIVATE
+    src/audio/mic-rules.cpp
+    src/audio/mic-rules.hpp
+    src/audio/resampler.cpp
+    src/audio/resampler.hpp
     src/docks/dock-rules.cpp
     src/docks/dock-rules.hpp
     src/docks/page-guard.hpp.in
@@ -58,6 +62,8 @@ add_library(certifried-bridge MODULE)
 target_sources(
   certifried-bridge
   PRIVATE
+    src/audio/mic-tap.cpp
+    src/audio/mic-tap.hpp
     src/docks/studio-docks.cpp
     src/docks/studio-docks.hpp
     src/engine/host-shell.cpp

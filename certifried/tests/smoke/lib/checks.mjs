@@ -238,3 +238,14 @@ export function linkCopyCheck({ exitCode, before, after, ms }) {
   if (after !== before + 1) return { pass: false, detail: `links handed to Studio went ${before} -> ${after} (want +1)` };
   return { pass: true, detail: `the second copy exited 0 after ${ms} ms; the link reached Studio` };
 }
+
+// Task 2.9: the mic tap, step by step (smoke.mjs micTapSmoke): each step is {name, ok, detail}. Passes when every step
+// passed and at least 10 PCM frames reached the link; the detail names the first step that failed.
+export function micTapCheck({ steps, frames }) {
+  const list = Array.isArray(steps) ? steps : [];
+  const bad = list.find((s) => !s?.ok);
+  if (!list.length) return { pass: false, detail: 'no steps ran' };
+  if (bad) return { pass: false, detail: `${bad.name}: ${bad.detail ?? 'failed'}` };
+  if (!(Number(frames) >= 10)) return { pass: false, detail: `only ${Number(frames) || 0} PCM frames reached studio-engine (want >= 10)` };
+  return { pass: true, detail: `${list.map((s) => `${s.name}: ${s.detail ?? 'ok'}`).join('; ')}; ${frames} PCM frames` };
+}

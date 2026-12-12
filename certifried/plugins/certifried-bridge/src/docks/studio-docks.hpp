@@ -51,6 +51,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 class QLabel;
@@ -88,6 +89,8 @@ struct DockSmokeState {
 	std::set<std::string> secretHashes;  // SHA-256 (hex) of every token and dock key seen this run
 	int linksDelivered = 0;              // certifried-studio links handed to Studio (Task 2.8, plugin-main)
 	nlohmann::json shortcut;             // the last read-shortcut reply ({id, result} or {id, error}), or null
+	int micFrames = 0;                   // mic PCM frames the link took for studio-engine (Task 2.9, plugin-main)
+	std::vector<std::pair<std::string, std::string>> micStates; // every mic.state sent: {state, reason}
 };
 
 // One dock's widget: a status text (and at times an action button) until its page has loaded, then the page.

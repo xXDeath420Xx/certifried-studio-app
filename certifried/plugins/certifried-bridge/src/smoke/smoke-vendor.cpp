@@ -140,6 +140,42 @@ void onLinks(obs_data_t *, obs_data_t *response, void *priv)
 	respond(response, nlohmann::json{{"delivered", delivered}});
 }
 
+void onMicStart(obs_data_t *request, obs_data_t *response, void *priv)
+{
+	auto *v = static_cast<Vendor *>(priv);
+	const char *id = request ? obs_data_get_string(request, "deviceId") : nullptr;
+	const bool ok = !!v->actions.micStart;
+	if (ok) {
+		v->actions.micStart(id ? id : "");
+	}
+	respond(response, nlohmann::json{{"started", ok}});
+}
+
+void onMicStop(obs_data_t *, obs_data_t *response, void *priv)
+{
+	auto *v = static_cast<Vendor *>(priv);
+	const bool ok = !!v->actions.micStop;
+	if (ok) {
+		v->actions.micStop();
+	}
+	respond(response, nlohmann::json{{"started", ok}});
+}
+
+void onMic(obs_data_t *, obs_data_t *response, void *priv)
+{
+	auto *v = static_cast<Vendor *>(priv);
+	nlohmann::json states = nlohmann::json::array();
+	int frames = 0;
+	{
+		std::lock_guard<std::mutex> lock(v->state->mutex);
+		frames = v->state->micFrames;
+		for (const auto &s : v->state->micStates) {
+			states.push_back({{"state", s.first}, {"reason", s.second}});
+		}
+	}
+	respond(response, nlohmann::json{{"frames", frames}, {"states", states}});
+}
+
 void onSecrets(obs_data_t *, obs_data_t *response, void *priv)
 {
 	auto *v = static_cast<Vendor *>(priv);
@@ -230,6 +266,9 @@ void registerSmokeVendor(std::shared_ptr<DockSmokeState> state, SmokeActions act
 		obs_websocket_vendor_register_request(vendor, "read-shortcut", onReadShortcut, g_vendor) &&
 		obs_websocket_vendor_register_request(vendor, "read-shortcut-result", onReadShortcutResult, g_vendor) &&
 		obs_websocket_vendor_register_request(vendor, "links", onLinks, g_vendor) &&
+		obs_websocket_vendor_register_request(vendor, "mic-start", onMicStart, g_vendor) &&
+		obs_websocket_vendor_register_request(vendor, "mic-stop", onMicStop, g_vendor) &&
+		obs_websocket_vendor_register_request(vendor, "mic", onMic, g_vendor) &&
 		obs_websocket_vendor_register_request(vendor, "secrets", onSecrets, g_vendor);
 	blog(ok ? LOG_INFO : LOG_WARNING, "[certifried-bridge] smoke: vendor certifried-smoke %s (CF_SMOKE=1)",
 	     ok ? "registered" : "could not register its requests");

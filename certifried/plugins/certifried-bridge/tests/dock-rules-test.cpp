@@ -222,6 +222,7 @@ int main()
 	const std::string probe = cf::smokeProbeScript();
 	CHECK(probe.find("window.studio.call('state:get')") != std::string::npos);
 	CHECK(probe.find(cf::kSmokeProbePrefix) != std::string::npos);
+	CHECK(probe.find("x.state.voice") != std::string::npos); // Task 2.9: the mic state and level come back too
 	CHECK(cf::parseSmokeProbeTitle(std::string(cf::kSmokeProbePrefix) + R"({"ok":true,"state":true})") ==
 	      (json{{"ok", true}, {"state", true}}));
 	CHECK(cf::parseSmokeProbeTitle("CertiFried Studio").is_discarded());

@@ -2,8 +2,10 @@
 // engine, supervised in a job object and linked over stdio (Task 2.6, engine/supervisor.hpp), Studio's dock, the
 // CertiFried server docks and Studio's tray items (Task 2.7, docks/studio-docks.hpp, tray/tray-items.hpp), and the
 // native services Studio's Electron features need (Task 2.8, services/): file dialogs, automation questions, the
-// clipboard, shortcut files, global hotkeys, start with Windows, and certifried-studio:// links.
+// clipboard, shortcut files, global hotkeys, start with Windows, and certifried-studio:// links; and voice commands'
+// microphone, an OBS audio source tapped as 16 kHz mono PCM16 (Task 2.9, audio/mic-tap.hpp).
 
+#include "audio/mic-tap.hpp"
 #include "docks/dock-rules.hpp"
 #include "docks/studio-docks.hpp"
 #include "engine/host-link.hpp"
@@ -96,6 +98,9 @@ std::unique_ptr<cf::LinkPipe> g_linkPipe;
 // A certifried-studio:// link that arrived while studio-engine was not ready (or the one the app was started with):
 // handed over at the next engine.ready. Only the latest is kept.
 std::string g_pendingLink;
+
+// Task 2.9. Made once in startEngine; never deleted (mic-tap.hpp). Its callbacks run on its own worker thread.
+cf::MicTap *g_mic = nullptr;
 
 std::set<std::string> g_unhandledLogged;
 // False from OBS_FRONTEND_EVENT_EXIT on: work posted by the engine's threads is then dropped.
@@ -373,6 +378,10 @@ void startEngine()
 			// The engine that registered the hotkeys and asked the questions is gone: its hotkeys and questions
 			// go with it (a restarted engine registers its own again).
 			if (wasReady && status.state != cf::EngineState::Ready) {
+				// The microphone too: a restarted engine sends mic.start again when it wants it.
+				if (g_mic) {
+					g_mic->detach();
+				}
 				if (g_hotkeys) {
 					g_hotkeys->unregisterAll();
 				}
@@ -447,6 +456,34 @@ void startEngine()
 	});
 
 	g_engine = std::make_unique<cf::Supervisor>(std::move(cfg), std::move(cb));
+
+	// Task 2.9: voice commands' microphone. Its callbacks run on the tap's worker, which stopEngine ends before the
+	// supervisor goes.
+	cf::MicTap::Callbacks mic;
+	cf::Supervisor *engine = g_engine.get();
+	auto smoke = g_smoke;
+	mic.state = [engine, smoke](const std::string &state, const std::string &reason) {
+		nlohmann::json data{{"state", state}};
+		if (!reason.empty()) {
+			data["reason"] = reason;
+		}
+		engine->sendEvent("mic.state", data);
+		if (smoke) {
+			std::lock_guard<std::mutex> lock(smoke->mutex);
+			smoke->micStates.emplace_back(state, reason);
+		}
+	};
+	mic.pcm = [engine, smoke](float level, const std::int16_t *samples) {
+		if (engine->sendPcm(level, samples) && smoke) {
+			std::lock_guard<std::mutex> lock(smoke->mutex);
+			smoke->micFrames++;
+		}
+	};
+	if (!g_mic) {
+		g_mic = cf::MicTap::create(std::move(mic));
+	}
+	cf::addMicMethods(g_hostMethods, *g_mic);
+
 	g_engine->start();
 }
 
@@ -456,6 +493,10 @@ void stopEngine(std::chrono::milliseconds grace)
 	g_uiAlive->store(false);
 	if (g_linkPipe) {
 		g_linkPipe->stop();
+	}
+	// Before the supervisor: the tap's callbacks write to it. Also takes the tap off its OBS source.
+	if (g_mic) {
+		g_mic->shutdown();
 	}
 	if (g_engine) {
 		g_engine->stop(grace);
@@ -676,6 +717,16 @@ void obs_module_post_load(void)
 				});
 				g_hostMethods.dispatch("shell.readShortcut", nlohmann::json{{"path", path}}, reply);
 			});
+		};
+		// Task 2.9: mic.start / mic.stop through the same handlers the engine's requests reach.
+		actions.micStart = [](const std::string &deviceId) {
+			onUi([deviceId]() {
+				g_hostMethods.dispatch("mic.start", nlohmann::json{{"deviceId", deviceId}},
+						       cf::Reply());
+			});
+		};
+		actions.micStop = []() {
+			onUi([]() { g_hostMethods.dispatch("mic.stop", nlohmann::json::object(), cf::Reply()); });
 		};
 		cf::registerSmokeVendor(g_smoke, std::move(actions));
 	}

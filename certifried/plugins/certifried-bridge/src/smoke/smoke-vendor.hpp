@@ -17,6 +17,10 @@
 //   read-shortcut {path} -> {started}   shell.readShortcut through the bridge's own handler (Task 2.8) on a .lnk the
 //                 smoke test made; read-shortcut-result -> {done, reply} (reply: {id, result} or {id, error})
 //   links         -> {delivered}   certifried-studio links handed to Studio this run (the D01-D03 second-copy check)
+//   mic-start {deviceId} -> {started}   mic.start through the bridge's own handler (Task 2.9; the pinned engine sends
+//                 it only while Studio's voice commands are on); mic-stop -> {started}   mic.stop the same way
+//   mic           -> {frames, states:[{state, reason}]}   mic PCM frames the link took for studio-engine this run, and
+//                 every mic.state sent (reason "" for none)
 //   secrets       -> {hashes:[{sha256}]}   SHA-256 (hex, of the UTF-8 text) of every studio-engine token and dock key
 //                 the bridge saw this run, for the scan of the config folder after exit
 //
@@ -40,6 +44,8 @@ struct SmokeActions {
 	std::function<void(const nlohmann::json &docksSetParams)> docksSet;
 	std::function<void(int port)> docksSetLocal;
 	std::function<void(const std::string &path)> readShortcut;
+	std::function<void(const std::string &deviceId)> micStart;
+	std::function<void()> micStop;
 };
 
 // Made-up dock keys, random for each run (sbk_ + 22 base64url characters, as real ones): the local one is only ever

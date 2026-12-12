@@ -180,7 +180,8 @@ inline constexpr const char *kDockStatePrefix = "cf-dock-state:";
 std::string deniedProbeScript();
 
 // Smoke test only (CF_SMOKE=1): a script run in the Studio dock that calls window.studio.call('state:get') and
-// reports {ok, state} through the page title, as "cf-smoke-probe:<json>", then puts the old title back.
+// reports {ok, state, voice:{mic, level}|null} through the page title, as "cf-smoke-probe:<json>", then puts the old
+// title back (voice: Studio's microphone state and last level, for the mic tap's smoke check, Task 2.9).
 inline constexpr const char *kSmokeProbePrefix = "cf-smoke-probe:";
 std::string smokeProbeScript();
 // The JSON after the prefix, or a discarded value when `title` is not a probe answer.

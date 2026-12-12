@@ -4,7 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import {
   isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo,
   htmlTitle, dockCheck, secretHits, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck,
-  shortcutCheck, linkCopyCheck,
+  shortcutCheck, linkCopyCheck, micTapCheck,
 } from './checks.mjs';
 
 test('isHybridMp4Header: ftyp at bytes 4-7', () => {
@@ -246,4 +246,16 @@ test('linkCopyCheck: a second copy started with --cf-link exits 0 and Studio get
   assert.equal(linkCopyCheck({ exitCode: 1, before: 0, after: 1, ms: 900 }).pass, false);
   assert.equal(linkCopyCheck({ exitCode: null, before: 0, after: 1, ms: 20000 }).pass, false);
   assert.equal(linkCopyCheck({ exitCode: 0, before: 1, after: 3, ms: 900 }).pass, false);
+});
+
+test('micTapCheck: every step passed and at least 10 frames reached the engine', () => {
+  const steps = [{ name: 'on', ok: true, detail: 'on after 120 ms' }, { name: 'stop', ok: true, detail: 'off' }];
+  assert.deepEqual(micTapCheck({ steps, frames: 40 }), { pass: true, detail: 'on: on after 120 ms; stop: off; 40 PCM frames' });
+  assert.deepEqual(micTapCheck({ steps: [...steps, { name: 'rename', ok: false, detail: 'no source_missing' }], frames: 40 }),
+    { pass: false, detail: 'rename: no source_missing' });
+  assert.equal(micTapCheck({ steps, frames: 9 }).pass, false);
+  assert.equal(micTapCheck({ steps, frames: undefined }).pass, false);
+  assert.equal(micTapCheck({ steps: [], frames: 40 }).pass, false);
+  assert.equal(micTapCheck({ steps: null, frames: 40 }).pass, false);
+  assert.equal(micTapCheck({ steps: [{ name: 'x' }], frames: 40 }).pass, false); // ok missing is a failure
 });
