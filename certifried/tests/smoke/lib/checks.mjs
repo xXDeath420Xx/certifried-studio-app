@@ -268,3 +268,27 @@ export function soundCheck({ played, missing } = {}) {
   if (m.length !== 1 || m[0] !== 'error:unsupported_or_missing_file') return { pass: false, detail: `missing: ${m.join(', ') || 'no events'}` };
   return { pass: true, detail: `played: ${playedOk}; missing: unsupported_or_missing_file` };
 }
+
+// Several processes from: Get-CimInstance Win32_Process ... | Select-Object ProcessId,ParentProcessId,Name |
+// ConvertTo-Json -Compress (one object or an array). Malformed entries are left out.
+export function parseProcessList(json) {
+  let v;
+  try { v = JSON.parse(String(json ?? '').trim()); } catch { return []; }
+  const list = Array.isArray(v) ? v : v ? [v] : [];
+  return list.filter((p) => p && Number.isInteger(p.ProcessId) && Number.isInteger(p.ParentProcessId) && typeof p.Name === 'string')
+    .map((p) => ({ ProcessId: p.ProcessId, ParentProcessId: p.ParentProcessId, Name: p.Name }));
+}
+
+// Task 2.10b (B.6): the engine's job is BREAKAWAY_OK, not SILENT. A helper the engine starts (its input helper) is in
+// the job and ends when the engine is killed; a program started through the bridge's shell.launch is not in the job and
+// survives the engine's restart. steps: [{name, ok, detail}] in order.
+export function engineJobCheck({ steps } = {}) {
+  const list = Array.isArray(steps) ? steps : [];
+  if (!list.length) return { pass: false, detail: 'no steps ran' };
+  const bad = list.find((s) => !s?.ok);
+  if (bad) return { pass: false, detail: `${bad.name}: ${bad.detail ?? 'failed'}` };
+  const want = ['helper', 'helper-in-job', 'launch', 'launch-not-in-job', 'restart', 'helper-gone', 'launch-alive'];
+  const missing = want.filter((n) => !list.some((s) => s.name === n));
+  if (missing.length) return { pass: false, detail: `steps missing: ${missing.join(', ')}` };
+  return { pass: true, detail: list.map((s) => `${s.name}: ${s.detail ?? 'ok'}`).join('; ') };
+}

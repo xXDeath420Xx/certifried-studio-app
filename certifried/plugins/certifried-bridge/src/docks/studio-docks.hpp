@@ -89,7 +89,9 @@ struct DockSmokeState {
 	std::set<std::string> secretHashes;  // SHA-256 (hex) of every token and dock key seen this run
 	int linksDelivered = 0;              // certifried-studio links handed to Studio (Task 2.8, plugin-main)
 	nlohmann::json shortcut;             // the last read-shortcut reply ({id, result} or {id, error}), or null
-	int micFrames = 0;                   // mic PCM frames the link took for studio-engine (Task 2.9, plugin-main)
+	nlohmann::json launch; // the last launch reply ({id, result} or {id, error}), or null (Task 2.10b)
+	nlohmann::json job;    // the last job answer {pid, inJob: 1 | 0 | -1}, or null (Task 2.10b)
+	int micFrames = 0;     // mic PCM frames the link took for studio-engine (Task 2.9, plugin-main)
 	std::vector<std::pair<std::string, std::string>> micStates; // every mic.state sent: {state, reason}
 	struct SoundEvent {
 		std::string event; // sound.started, sound.ended or sound.error
@@ -224,8 +226,9 @@ public:
 	void setServerDocks(const std::vector<ServerDock> &docks, const std::string &notice);
 	// window.show: the main window (out of the tray, not minimised) and the Studio dock, raised.
 	void showStudio();
-	// Smoke test: runs the state:get probe in the Studio dock (its answer arrives through the page title).
-	void runSmokeProbe();
+	// Smoke test: runs the state:get probe in the Studio dock (its answer arrives through the page title); startHelper:
+	// first turns Studio's controller input on, so the engine starts its input helper (dock-rules.hpp).
+	void runSmokeProbe(bool startHelper = false);
 	// Smoke test: shows the server dock `id` (so its page loads).
 	void showServerDock(const std::string &id);
 	// What docks.json remembers.

@@ -722,14 +722,14 @@ void obs_module_post_load(void)
 	readImportedDocks();
 	if (g_smoke) {
 		cf::SmokeActions actions;
-		actions.runProbe = []() {
-			onUi([]() {
+		actions.runProbe = [](bool startHelper) {
+			onUi([startHelper]() {
 				if (g_docks) {
-					g_docks->runSmokeProbe();
+					g_docks->runSmokeProbe(startHelper);
 				}
 			});
 		};
-		// Through the same handler the engine's docks.set reaches (the pinned engine does not send it yet).
+		// Through the same handler the engine's docks.set reaches (a fixed list; the engine sends its own at start).
 		actions.docksSet = [](const nlohmann::json &params) {
 			onUi([params]() { g_hostMethods.dispatch("docks.set", params, cf::Reply()); });
 		};
@@ -778,6 +778,37 @@ void obs_module_post_load(void)
 		};
 		actions.soundsDecoded = []() {
 			return g_sound ? g_sound->decodedSounds() : 0;
+		};
+		// Task 2.10b (B.6): whether a process is in the engine's job, and a program started through the same
+		// shell.launch handler Studio's own launches reach (Windows' PING.EXE on the loopback, hidden).
+		actions.jobHolds = [](std::uint32_t pid) {
+			auto smoke = g_smoke;
+			onUi([pid, smoke]() {
+				const int in = g_engine ? g_engine->jobHolds(pid) : -1;
+				std::lock_guard<std::mutex> lock(smoke->mutex);
+				smoke->job = nlohmann::json{{"pid", pid}, {"inJob", in}};
+			});
+		};
+		actions.launch = []() {
+			auto smoke = g_smoke;
+			onUi([smoke]() {
+				wchar_t sys[MAX_PATH];
+				const UINT n = GetSystemDirectoryW(sys, MAX_PATH);
+				const std::string ping =
+					n > 0 && n < MAX_PATH
+						? QString::fromWCharArray(sys, (int)n).toStdString() + "\\PING.EXE"
+						: std::string();
+				cf::Reply reply(nlohmann::json("smoke"), [smoke](const nlohmann::json &message) {
+					std::lock_guard<std::mutex> lock(smoke->mutex);
+					smoke->launch = message;
+				});
+				g_hostMethods.dispatch(
+					"shell.launch",
+					nlohmann::json{{"file", ping},
+						       {"args", nlohmann::json::array({"-n", "600", "127.0.0.1"})},
+						       {"hidden", true}},
+					reply);
+			});
 		};
 		cf::registerSmokeVendor(g_smoke, std::move(actions));
 	}

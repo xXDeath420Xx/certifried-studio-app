@@ -27,6 +27,13 @@
 //                 sound.started / sound.ended / sound.error sent (reason "" for none)
 //   secrets       -> {hashes:[{sha256}]}   SHA-256 (hex, of the UTF-8 text) of every studio-engine token and dock key
 //                 the bridge saw this run, for the scan of the config folder after exit
+//   probe {helper: true} (Task 2.10b) first turns Studio's controller input on (gamepad:settings), so the engine starts
+//                 its input helper; probe-result then also has helper: true/false
+//   job {pid}     -> {started}   whether process pid is in studio-engine's job (Task 2.10b, B.6); job-result ->
+//                 {done, pid, inJob: 1 yes | 0 no | -1 unknown}
+//   launch        -> {started}   shell.launch through the bridge's own handler of Windows' own PING.EXE -n 600
+//                 127.0.0.1, hidden (a harmless program that runs for ten minutes and touches nothing but the loopback);
+//                 launch-result -> {done, reply} ({id, result:{pid}} or {id, error})
 //
 // The probe answers through the page title (dock-rules.hpp smokeProbeScript): obs-browser panels have no other way
 // back from a page. Nothing here takes a script or an address from the request (docks-set-local takes only a port
@@ -34,6 +41,7 @@
 
 #include "docks/studio-docks.hpp"
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 
@@ -44,14 +52,16 @@ bool smokeMode();
 
 struct SmokeActions {
 	// Called on obs-websocket's thread: each must hand its work to the Qt thread.
-	std::function<void()> runProbe;
+	std::function<void(bool startHelper)> runProbe;
 	std::function<void(const nlohmann::json &docksSetParams)> docksSet;
 	std::function<void(int port)> docksSetLocal;
 	std::function<void(const std::string &path)> readShortcut;
 	std::function<void(const std::string &deviceId)> micStart;
 	std::function<void()> micStop;
 	std::function<void(const std::string &name, const std::string &id)> soundPlay;
-	std::function<int()> soundsDecoded; // any thread
+	std::function<int()> soundsDecoded;              // any thread
+	std::function<void(std::uint32_t pid)> jobHolds; // Task 2.10b: the answer goes to DockSmokeState::job
+	std::function<void()> launch;                    // Task 2.10b: the reply goes to DockSmokeState::launch
 };
 
 // Made-up dock keys, random for each run (sbk_ + 22 base64url characters, as real ones): the local one is only ever

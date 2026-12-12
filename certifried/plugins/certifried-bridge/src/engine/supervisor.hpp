@@ -9,8 +9,10 @@
 //   - stdout and stderr are read on their own threads, always: Node writes both synchronously on Windows, so an
 //     undrained pipe would stop the engine's event loop. stderr lines go to <logs>\studio-engine-<date>.log; a line
 //     holding the token (or the OBS password) is refused before it is written.
-//   - Programs the engine starts break away from the job (SILENT_BREAKAWAY_OK). When the engine exits, its own helpers
-//     (children with an image inside engineDir or userData, started after it) are ended; nothing else is touched.
+//   - Every process the engine starts stays in the job (BREAKAWAY_OK, not SILENT_BREAKAWAY_OK; Task 2.10b) and ends
+//     with the engine; the user's programs are started by the app itself (shell.open / shell.launch /
+//     shell.runScript), outside the job. When the engine exits, its own helpers left over (children with an image
+//     inside engineDir or userData, started after it) are still ended, as a safety net; nothing else is touched.
 //   - Once stop() has begun, engine requests are answered at once with error 'host_stopping'.
 //   - Any exit the bridge did not ask for (exit code 0 included) restarts the engine after Backoff::next(). After 3
 //     failures in 10 minutes the notice callback fires (at most once per 10 minutes).
@@ -97,6 +99,9 @@ public:
 	EngineStatus status() const;
 	// The running engine's token (the Studio dock gets it through Callbacks::ready); empty while none runs. Never log it.
 	std::string token() const;
+	// Smoke test: whether process `pid` is in the running engine's job: 1 yes, 0 no, -1 unknown (no engine running, the
+	// process cannot be opened).
+	int jobHolds(std::uint32_t pid) const;
 
 private:
 	void run();

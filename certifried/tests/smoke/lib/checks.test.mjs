@@ -4,7 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import {
   isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo,
   htmlTitle, dockCheck, secretHits, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck,
-  shortcutCheck, linkCopyCheck, micTapCheck, soundCheck,
+  shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck,
 } from './checks.mjs';
 
 test('isHybridMp4Header: ftyp at bytes 4-7', () => {
@@ -278,4 +278,20 @@ test('soundCheck: started then ended, or (no audio device) playback_error after 
   assert.equal(soundCheck({ played, missing: { events: [ev('sound.error', 'network_error')] } }).pass, false);
   assert.equal(soundCheck({}).pass, false);
   assert.equal(soundCheck({ played: null, missing: null }).pass, false);
+});
+
+test('parseProcessList: Win32_Process rows as JSON (one object or an array); malformed rows left out', () => {
+  assert.deepEqual(parseProcessList('{"ProcessId":5,"ParentProcessId":4,"Name":"input-helper.exe"}'), [{ ProcessId: 5, ParentProcessId: 4, Name: 'input-helper.exe' }]);
+  assert.deepEqual(parseProcessList('[{"ProcessId":5,"ParentProcessId":4,"Name":"a.exe"},{"ProcessId":"x"},null,{"ProcessId":6,"ParentProcessId":4,"Name":"b.exe"}]').map((p) => p.ProcessId), [5, 6]);
+  assert.deepEqual(parseProcessList(''), []);
+  assert.deepEqual(parseProcessList('not json'), []);
+});
+
+test('engineJobCheck: every step, in order; the first failure is the detail', () => {
+  const ok = (name) => ({ name, ok: true, detail: name });
+  const all = ['helper', 'helper-in-job', 'launch', 'launch-not-in-job', 'restart', 'helper-gone', 'launch-alive'].map(ok);
+  assert.equal(engineJobCheck({ steps: all }).pass, true);
+  assert.deepEqual(engineJobCheck({ steps: [...all.slice(0, 1), { name: 'helper-in-job', ok: false, detail: 'inJob 0' }] }), { pass: false, detail: 'helper-in-job: inJob 0' });
+  assert.equal(engineJobCheck({ steps: all.slice(0, 4) }).pass, false, 'stopped early');
+  assert.equal(engineJobCheck({}).pass, false);
 });

@@ -668,6 +668,22 @@ std::string Supervisor::token() const
 	return current_ ? current_->token : std::string();
 }
 
+int Supervisor::jobHolds(std::uint32_t pid) const
+{
+	std::lock_guard<std::mutex> lock(mutex_); // the job is closed only after current_ is cleared (run())
+	if (!current_ || !current_->job || pid == 0) {
+		return -1;
+	}
+	HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+	if (!proc) {
+		return -1;
+	}
+	BOOL in = FALSE;
+	const BOOL ok = IsProcessInJob(proc, current_->job, &in);
+	CloseHandle(proc);
+	return ok ? (in ? 1 : 0) : -1;
+}
+
 void Supervisor::setStatus(EngineState state, int httpPort, std::string text, std::uint32_t pid)
 {
 	EngineStatus s;
@@ -855,14 +871,14 @@ std::unique_ptr<EngineInstance> Supervisor::launch(bool first)
 
 	inst->job = CreateJobObjectW(nullptr, nullptr);
 	JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-	// KILL_ON_JOB_CLOSE: the engine never outlives the app. SILENT_BREAKAWAY_OK: programs the engine starts for the
-	// user (Studio's "open app" voice commands, Explorer, a browser) are not in the job, so they survive an engine
-	// restart or the app's exit, as they did with Electron Studio. That also lets the engine's own helpers out, so
-	// endEngineHelpers() ends those when the engine exits (R20 phase a). Phase b (Task 2.10): Studio opens and starts
-	// the user's programs through the bridge (shell.open, shell.launch), and this becomes BREAKAWAY_OK, which keeps
-	// every helper in the job. DIE_ON_UNHANDLED_EXCEPTION: no crash dialog.
-	limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
-						  JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK |
+	// KILL_ON_JOB_CLOSE: the engine never outlives the app. BREAKAWAY_OK, not SILENT_BREAKAWAY_OK (R20 phase b, Task
+	// 2.10b): every process the engine starts stays in the job (Node never asks for CREATE_BREAKAWAY_FROM_JOB), so
+	// Studio's own helpers (whisper-server, the input and Bluetooth helpers) end with the engine, also when it dies hard.
+	// The user's programs (Studio's "open app" voice commands, "Run a program", Explorer, a browser) are started by the
+	// app itself through shell.open / shell.launch / shell.runScript (host-shell.cpp), outside the job, so they survive
+	// an engine restart or the app's exit, as with Electron Studio. endEngineHelpers() stays as a safety net.
+	// DIE_ON_UNHANDLED_EXCEPTION: no crash dialog.
+	limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK |
 						  JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
 	if (!inst->job ||
 	    !SetInformationJobObject(inst->job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {

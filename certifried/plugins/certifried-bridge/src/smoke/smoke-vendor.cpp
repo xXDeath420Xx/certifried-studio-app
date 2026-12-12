@@ -54,9 +54,10 @@ void onDock(obs_data_t *, obs_data_t *response, void *priv)
 	respond(response, j);
 }
 
-void onProbe(obs_data_t *, obs_data_t *response, void *priv)
+void onProbe(obs_data_t *request, obs_data_t *response, void *priv)
 {
 	auto *v = static_cast<Vendor *>(priv);
+	const bool startHelper = request && obs_data_get_bool(request, "helper");
 	bool loaded = false;
 	{
 		// Cleared here, before the run is handed over, so that probe-result never shows an earlier run's answer.
@@ -68,7 +69,7 @@ void onProbe(obs_data_t *, obs_data_t *response, void *priv)
 		}
 	}
 	if (loaded && v->actions.runProbe) {
-		v->actions.runProbe();
+		v->actions.runProbe(startHelper);
 	}
 	respond(response, nlohmann::json{{"started", loaded}});
 }
@@ -221,6 +222,58 @@ void onSound(obs_data_t *, obs_data_t *response, void *priv)
 	respond(response, nlohmann::json{{"decoded", decoded}, {"events", events}});
 }
 
+void onJob(obs_data_t *request, obs_data_t *response, void *priv)
+{
+	auto *v = static_cast<Vendor *>(priv);
+	const long long pid = request ? obs_data_get_int(request, "pid") : 0;
+	const bool ok = pid > 0 && pid <= 0xffffffffLL && v->actions.jobHolds;
+	if (ok) {
+		{
+			std::lock_guard<std::mutex> lock(v->state->mutex);
+			v->state->job = nullptr;
+		}
+		v->actions.jobHolds(static_cast<std::uint32_t>(pid));
+	}
+	respond(response, nlohmann::json{{"started", ok}});
+}
+
+void onJobResult(obs_data_t *, obs_data_t *response, void *priv)
+{
+	auto *v = static_cast<Vendor *>(priv);
+	nlohmann::json j;
+	{
+		std::lock_guard<std::mutex> lock(v->state->mutex);
+		j = v->state->job.is_object() ? v->state->job : nlohmann::json::object();
+		j["done"] = v->state->job.is_object();
+	}
+	respond(response, j);
+}
+
+void onLaunch(obs_data_t *, obs_data_t *response, void *priv)
+{
+	auto *v = static_cast<Vendor *>(priv);
+	const bool ok = !!v->actions.launch;
+	if (ok) {
+		{
+			std::lock_guard<std::mutex> lock(v->state->mutex);
+			v->state->launch = nullptr;
+		}
+		v->actions.launch();
+	}
+	respond(response, nlohmann::json{{"started", ok}});
+}
+
+void onLaunchResult(obs_data_t *, obs_data_t *response, void *priv)
+{
+	auto *v = static_cast<Vendor *>(priv);
+	nlohmann::json j;
+	{
+		std::lock_guard<std::mutex> lock(v->state->mutex);
+		j = {{"done", !v->state->launch.is_null()}, {"reply", v->state->launch}};
+	}
+	respond(response, j);
+}
+
 void onSecrets(obs_data_t *, obs_data_t *response, void *priv)
 {
 	auto *v = static_cast<Vendor *>(priv);
@@ -316,7 +369,11 @@ void registerSmokeVendor(std::shared_ptr<DockSmokeState> state, SmokeActions act
 		obs_websocket_vendor_register_request(vendor, "mic", onMic, g_vendor) &&
 		obs_websocket_vendor_register_request(vendor, "sound-play", onSoundPlay, g_vendor) &&
 		obs_websocket_vendor_register_request(vendor, "sound", onSound, g_vendor) &&
-		obs_websocket_vendor_register_request(vendor, "secrets", onSecrets, g_vendor);
+		obs_websocket_vendor_register_request(vendor, "secrets", onSecrets, g_vendor) &&
+		obs_websocket_vendor_register_request(vendor, "job", onJob, g_vendor) &&
+		obs_websocket_vendor_register_request(vendor, "job-result", onJobResult, g_vendor) &&
+		obs_websocket_vendor_register_request(vendor, "launch", onLaunch, g_vendor) &&
+		obs_websocket_vendor_register_request(vendor, "launch-result", onLaunchResult, g_vendor);
 	blog(ok ? LOG_INFO : LOG_WARNING, "[certifried-bridge] smoke: vendor certifried-smoke %s (CF_SMOKE=1)",
 	     ok ? "registered" : "could not register its requests");
 }

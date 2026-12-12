@@ -180,10 +180,14 @@ inline constexpr const char *kDockStatePrefix = "cf-dock-state:";
 std::string deniedProbeScript();
 
 // Smoke test only (CF_SMOKE=1): a script run in the Studio dock that calls window.studio.call('state:get') and
-// reports {ok, state, voice:{mic, level}|null} through the page title, as "cf-smoke-probe:<json>", then puts the old
-// title back (voice: Studio's microphone state and last level, for the mic tap's smoke check, Task 2.9).
+// reports {ok, state, voice:{mic, level}|null, pcmFrames} through the page title, as "cf-smoke-probe:<json>", then
+// puts the old title back (voice: Studio's microphone state and last level, for the mic tap's smoke check, Task 2.9;
+// pcmFrames: the engine's own count of PCM frames it received, state.smoke.pcmFrames, null when the engine has none,
+// Task 2.10b). startHelper (Task 2.10b, B.6): first window.studio.call('gamepad:settings', {enabled: true}), which
+// makes the engine start its input helper (the job check); then helper: true/false says whether that call was ok.
+// Nothing in the script comes from a request.
 inline constexpr const char *kSmokeProbePrefix = "cf-smoke-probe:";
-std::string smokeProbeScript();
+std::string smokeProbeScript(bool startHelper = false);
 // The JSON after the prefix, or a discarded value when `title` is not a probe answer.
 nlohmann::json parseSmokeProbeTitle(const std::string &title);
 

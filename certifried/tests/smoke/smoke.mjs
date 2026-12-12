@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from '../../tools/measure/lib/obs-client.mjs';
-import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck, micTapCheck, soundCheck } from './lib/checks.mjs';
+import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck } from './lib/checks.mjs';
 import { prepareFixture, makePassword } from './lib/fixture.mjs';
 import { parseArgs, formatReport, attachCommand, smokeFileText } from './lib/report.mjs';
 
@@ -174,12 +174,91 @@ async function engineCrashWhileRecording(client, child, logsDir, recDir) {
   return { pass, detail };
 }
 
+// Task 2.10b (B.6): the engine's job is BREAKAWAY_OK, not SILENT. Studio's controller input is turned on in the dock
+// (probe {helper: true}), so the engine starts its input helper: that helper must be in the job. A program started
+// through the bridge's own shell.launch (Windows' PING.EXE on the loopback, as Studio's launches are) must not be. Then
+// the engine is killed (only the app's own node.exe): the helper must be gone with it, the program still running. The
+// program is ended at the end either way.
+async function engineJobSmoke(client, child, logsDir) {
+  const steps = [];
+  const step = (name, ok, detail) => { steps.push({ name, ok: !!ok, detail }); return !!ok; };
+  const readies = () => { const log = newestLog(logsDir); return log ? engineReadies(readFileSync(log, 'utf8')) : []; };
+  const procs = async (filter) => parseProcessList(await ps(`Get-CimInstance Win32_Process -Filter "${filter}" | Select-Object ProcessId,ParentProcessId,Name | ConvertTo-Json -Compress`));
+  const inJob = async (pid) => {
+    if (!(await smokeVendor(client, 'job', { pid })).started) return null;
+    for (let i = 0; i < 40; i++) {
+      const r = await smokeVendor(client, 'job-result');
+      if (r.done) return Number(r.inJob);
+      await sleep(100);
+    }
+    return null;
+  };
+  let pingPid = 0;
+  try {
+    const before = readies();
+    const enginePid = before.length ? before[before.length - 1].pid : 0;
+    if (!step('engine', enginePid > 0, `pid ${enginePid}`)) return { steps };
+    // the helper: Studio's controller input on, then its input-helper.exe as the engine's child
+    let probe = null;
+    if ((await smokeVendor(client, 'probe', { helper: true })).started) {
+      for (let i = 0; i < 60 && !probe; i++) {
+        const p = await smokeVendor(client, 'probe-result');
+        if (p.done) probe = p.result; else await sleep(250);
+      }
+    }
+    let helper = null;
+    for (let t0 = Date.now(); !helper && Date.now() - t0 < 15000;) {
+      helper = (await procs(`Name='input-helper.exe'`)).find((p) => p.ParentProcessId === enginePid) ?? null;
+      if (!helper) await sleep(500);
+    }
+    if (!step('helper', !!helper, helper ? `input-helper.exe pid ${helper.ProcessId} (controller input ${probe?.helper === true ? 'on' : '?'})` : `no input-helper.exe from the engine (probe ${JSON.stringify(probe)})`)) return { steps };
+    const helperIn = await inJob(helper.ProcessId);
+    if (!step('helper-in-job', helperIn === 1, `inJob ${helperIn}`)) return { steps };
+    // the program: through the bridge's shell.launch
+    if ((await smokeVendor(client, 'launch')).started) {
+      for (let i = 0; i < 40 && !pingPid; i++) {
+        const r = await smokeVendor(client, 'launch-result');
+        if (r.done) { pingPid = Number(r.reply?.result?.pid) || 0; if (!pingPid) break; } else await sleep(100);
+      }
+    }
+    if (!step('launch', pingPid > 0, pingPid ? `PING.EXE pid ${pingPid}` : 'shell.launch gave no pid')) return { steps };
+    const pingIn = await inJob(pingPid);
+    if (!step('launch-not-in-job', pingIn === 0, `inJob ${pingIn}`)) return { steps };
+    // kill the engine: only the app's own node.exe
+    const proc = parseProcessInfo(await ps(`Get-CimInstance Win32_Process -Filter "ProcessId=${Number(enginePid)}" | Select-Object Name,ParentProcessId | ConvertTo-Json -Compress`));
+    if (!proc || String(proc.Name).toLowerCase() !== 'node.exe' || proc.ParentProcessId !== child.pid) {
+      step('restart', false, `pid ${enginePid} is not the app's node.exe; nothing killed`);
+      return { steps };
+    }
+    const killedAt = Date.now();
+    try { process.kill(enginePid); } catch (e) { step('restart', false, `kill: ${e.code ?? 'error'}`); return { steps }; }
+    let back = null;
+    while (!back && Date.now() - killedAt <= 10000) {
+      const now = readies();
+      const last = now[now.length - 1];
+      if (now.length > before.length && last.pid !== enginePid) back = { ms: Date.now() - killedAt, pid: last.pid }; else await sleep(200);
+    }
+    if (!step('restart', !!back, back ? `engine back in ${(back.ms / 1000).toFixed(1)} s (pid ${enginePid} -> ${back.pid})` : 'engine not back within 10 s')) return { steps };
+    let helperLeft = true;
+    for (let t0 = Date.now(); helperLeft && Date.now() - t0 < 5000;) {
+      helperLeft = (await procs(`ProcessId=${helper.ProcessId}`)).some((p) => p.ParentProcessId === enginePid);
+      if (helperLeft) await sleep(250);
+    }
+    step('helper-gone', !helperLeft, helperLeft ? `input-helper.exe pid ${helper.ProcessId} still runs` : 'ended with the engine');
+    const ping = (await procs(`ProcessId=${pingPid}`))[0];
+    step('launch-alive', !!ping && ping.Name.toLowerCase() === 'ping.exe', ping ? `${ping.Name} pid ${pingPid} still runs` : 'PING.EXE is gone');
+    return { steps };
+  } finally {
+    if (pingPid) { try { process.kill(pingPid); } catch { /* already gone */ } }
+  }
+}
+
 // Task 2.7: the bridge's smoke vendor (it exists only because the app runs with CF_SMOKE=1).
 async function smokeVendor(client, requestType, requestData = {}) {
   return (await client.request('CallVendorRequest', { vendorName: 'certifried-smoke', requestType, requestData }))?.responseData ?? {};
 }
 
-// The bridge's docks.set handler with the vendor's fixed list (the pinned engine does not send docks.set yet): the
+// The bridge's docks.set handler with the vendor's fixed list (the engine sends its own docks.set at start, before this): the
 // server docks appear (hidden, so their pages never open), docks.json lists them without addresses, and [] removes them.
 async function serverDocksSmoke(client, configRoot) {
   const waitDocks = async (want) => {
@@ -400,19 +479,22 @@ async function micTapSmoke(client) {
     let r = await waitState(m.states.length, 'on', '', { minFrames: m.frames + 9, ms: 15000 });
     if (!step('on', r.ok, r.ok ? `on after ${r.ms} ms, ${r.frames} frames` : `states ${last(r)}, ${r.frames} frames`)) return { steps, frames: r.frames };
 
-    // Studio itself: voice.mic and voice.level from state:get in the dock (the level only comes from decoded frames).
+    // Studio itself: voice.mic and voice.level from state:get in the dock (the level only comes from decoded frames),
+    // and (Task 2.10b, R25) the engine's own count of PCM frames it received (state.smoke.pcmFrames, CF_SMOKE only).
     let probe = null;
+    let pcmFrames = null;
+    const engineOk = () => probe?.mic === 'on' && Number(probe.level) > 0 && Number(pcmFrames) >= 10;
     for (let t0 = Date.now(); Date.now() - t0 < 15000;) {
       if ((await smokeVendor(client, 'probe')).started) {
         for (let t1 = Date.now(); Date.now() - t1 < 5000; await sleep(250)) {
           const p = await smokeVendor(client, 'probe-result');
-          if (p.done) { probe = p.result?.voice ?? null; break; }
+          if (p.done) { probe = p.result?.voice ?? null; pcmFrames = p.result?.pcmFrames ?? null; break; }
         }
       }
-      if (probe?.mic === 'on' && Number(probe.level) > 0) break;
+      if (engineOk()) break;
       await sleep(500);
     }
-    step('engine', probe?.mic === 'on' && Number(probe.level) > 0, `Studio's voice.mic ${probe?.mic ?? '?'}, level ${probe?.level ?? '?'}`);
+    step('engine', engineOk(), `Studio's voice.mic ${probe?.mic ?? '?'}, level ${probe?.level ?? '?'}, engine counted ${pcmFrames ?? '?'} PCM frames (want >= 10)`);
 
     m = await mic();
     await client.request('SetInputName', { inputName: MIC_SOURCE, newInputName: `${MIC_SOURCE} (renamed)` });
@@ -623,6 +705,12 @@ async function run(args) {
           add('sound', r.pass, r.detail);
           console.log(`smoke: sound: ${r.detail}`);
         } catch (e) { add('sound', false, e.message); }
+        // 21 engine-job (Task 2.10b, B.6)
+        try {
+          const r = engineJobCheck(await engineJobSmoke(client, child, join(configRoot, 'logs')));
+          add('engine-job', r.pass, r.detail);
+          console.log(`smoke: engine-job: ${r.detail}`);
+        } catch (e) { add('engine-job', false, e.message); }
         // this run's tokens and dock keys, as hashes, for no-secrets-on-disk
         try { secretHashes = new Set(vendorList((await smokeVendor(client, 'secrets')).hashes, 'sha256')); } catch { /* reported below */ }
         // Give the UI a moment to see the stop signal before the window is closed.
@@ -635,7 +723,7 @@ async function run(args) {
         add('studio-dock-after-restart', false, 'no websocket');
         add('server-docks-local', false, 'no websocket');
         add('read-shortcut', false, 'no websocket'); add('link-second-copy', false, 'no websocket');
-        add('mic-tap', false, 'no websocket'); add('sound', false, 'no websocket');
+        add('mic-tap', false, 'no websocket'); add('sound', false, 'no websocket'); add('engine-job', false, 'no websocket');
       }
 
       // 9 clean-exit

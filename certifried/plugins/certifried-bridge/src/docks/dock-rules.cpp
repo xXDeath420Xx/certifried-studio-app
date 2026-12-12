@@ -536,20 +536,26 @@ std::string deniedProbeScript()
 	       kDockStatePrefix + "denied';})();";
 }
 
-std::string smokeProbeScript()
+std::string smokeProbeScript(bool startHelper)
 {
 	// Plain ES5 so it runs whatever the page is; never throws into the page.
+	const std::string probe = "var probe=function(helper){window.studio.call('state:get').then(function(x){"
+				  "var v=x&&x.state&&x.state.voice;var s=x&&x.state&&x.state.smoke;"
+				  "var r={ok:!!(x&&x.ok===true),state:!!(x&&x.state&&typeof x.state==='object'),"
+				  "voice:v?{mic:String(v.mic),level:Number(v.level)||0}:null,"
+				  "pcmFrames:s&&typeof s==='object'?(Number(s.pcmFrames)||0):null};"
+				  "if(helper!==undefined)r.helper=helper;done(r);},"
+				  "function(e){done({ok:false,error:err(e)});});};";
+	const std::string start = startHelper ? "window.studio.call('gamepad:settings',{enabled:true}).then("
+						"function(x){probe(!!(x&&x.ok===true));},function(){probe(false);});"
+					      : "probe();";
 	return std::string("(function(){var p='") + kSmokeProbePrefix +
 	       "';var old=document.title;"
 	       "var done=function(r){document.title=p+JSON.stringify(r);setTimeout(function(){document.title=old;},50);};"
 	       "var err=function(e){return String((e&&e.message)||e).slice(0,200);};"
 	       "try{if(!window.studio||typeof window.studio.call!=='function'){done({ok:false,error:'no window.studio'});"
-	       "return;}"
-	       "window.studio.call('state:get').then(function(x){var v=x&&x.state&&x.state.voice;"
-	       "done({ok:!!(x&&x.ok===true),state:!!(x&&x.state&&typeof x.state==='object'),"
-	       "voice:v?{mic:String(v.mic),level:Number(v.level)||0}:null});},"
-	       "function(e){done({ok:false,error:err(e)});});"
-	       "}catch(e){done({ok:false,error:err(e)});}})();";
+	       "return;}" +
+	       probe + start + "}catch(e){done({ok:false,error:err(e)});}})();";
 }
 
 json parseSmokeProbeTitle(const std::string &title)

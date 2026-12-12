@@ -22,8 +22,7 @@
 // target never stalls the Qt thread; the reply is sent from there when Windows answers. Windows only.
 //
 // Phase (b), Task 2.10b: Studio's pc-run, programs, openPath, openExternal and showItemInFolder use these methods in the
-// app; once that engine is pinned, the job changes from SILENT_BREAKAWAY_OK to BREAKAWAY_OK, so the engine's own helpers
-// stay in the job.
+// app, and the job is BREAKAWAY_OK (not SILENT), so the engine's own helpers stay in the job and end with it.
 
 #include "engine/host-methods.hpp"
 

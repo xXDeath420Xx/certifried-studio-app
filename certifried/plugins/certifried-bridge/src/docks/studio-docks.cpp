@@ -852,10 +852,10 @@ void Docks::showStudio()
 	}
 }
 
-void Docks::runSmokeProbe()
+void Docks::runSmokeProbe(bool startHelper)
 {
 	if (setup_.smoke && studio_ && studio_->loaded()) {
-		studio_->runScript(smokeProbeScript());
+		studio_->runScript(smokeProbeScript(startHelper));
 	}
 }
 
