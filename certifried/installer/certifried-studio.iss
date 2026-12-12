@@ -545,9 +545,32 @@ begin
   end;
 end;
 
+{ Ruling R12: Studio's files that are never backed up, as robocopy /XD full paths: studio\voice\models and
+  every studio\voice\cuda-* folder (voice models and the CUDA runtime, downloaded again when needed: ~1.4 GB)
+  and studio\logs. Only those exact folders; a folder of the same name anywhere else is still backed up. }
+function StudioExcludeDirs: String;
+var
+  Voice: String;
+  FindRec: TFindRec;
+begin
+  Voice := SettingsDir + '\studio\voice';
+  Result := ' ' + Quoted(Voice + '\models') + ' ' + Quoted(SettingsDir + '\studio\logs');
+  if FindFirst(Voice + '\cuda-*', FindRec) then begin
+    try
+      repeat
+        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+          Result := Result + ' ' + Quoted(Voice + '\' + FindRec.Name);
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
 { Copies the settings folder to backups\<yyyy-mm-dd_hhnnss>-before-<v>\ (-2, -3, ... appended on a
   same-second repeat), without: backups\, updates\ (kept installers, the updater's Setup log), logs\,
-  crashes\, profiler_data\, the updater's pending download, and the obs-browser caches (BrowserExcludeDirs).
+  crashes\, profiler_data\, the updater's pending download, the obs-browser caches (BrowserExcludeDirs) and
+  Studio's downloaded voice files and logs (StudioExcludeDirs, R12).
   Prunes to the newest KeepBackups only when the copy succeeded; an incomplete copy is deleted instead of
   being counted. Returns False if the copy failed. }
 function BackupSettings: Boolean;
@@ -572,7 +595,7 @@ begin
   Excludes := ' /XD ' + Quoted(SettingsDir + '\backups') + ' ' + Quoted(SettingsDir + '\updates') + ' ' +
     Quoted(SettingsDir + '\logs') + ' ' + Quoted(SettingsDir + '\crashes') + ' ' +
     Quoted(SettingsDir + '\profiler_data') + ' ' + Quoted(SettingsDir + '\plugin_config\certifried-bridge\pending') +
-    ' ' + Quoted(Browser);
+    ' ' + Quoted(Browser) + StudioExcludeDirs;
   Log('Backing up ' + SettingsDir + ' to ' + Dst);
   Result := ForceDirectories(BackupsDir) and RoboCopyTree(SettingsDir, Dst, Excludes);
   if Result and DirExists(Browser) then

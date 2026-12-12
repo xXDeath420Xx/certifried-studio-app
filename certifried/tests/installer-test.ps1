@@ -10,19 +10,29 @@
 
   Steps and asserts:
     - creates %APPDATA%\obs-studio\basic\scenes\Fixture.json, a Scripts.json collection that
-      loads scripts\fixture.lua from the obs-studio folder, global.ini, scripts\fixture.lua and an
-      obs-browser profile with a cache, and hashes every file under %APPDATA%\obs-studio (plus
-      sentinels in the Electron Studio folders);
+      loads scripts\fixture.lua from the obs-studio folder, global.ini, user.ini, scripts\fixture.lua and an
+      obs-browser profile with a cache, and hashes every file under %APPDATA%\obs-studio; makes an
+      Electron Studio settings folder (electron-studio-fixture.ps1: settings.json, Local State with a
+      DPAPI-sealed key, secrets.json in Electron's v10 format, a sound) plus sentinels, and hashes it;
     - installs with /VERYSILENT /SUPPRESSMSGBOXES /TASKS=copyobs;
     - asserts the app and the copied settings exist, no .pdb or package bookkeeping was
       installed, updates\installed\<v>.exe exists, and installed.json records its SHA-256 (R23);
       scripts\ is copied and the copied Scripts.json points at it (R29 d), other script paths and
       non-ASCII text unchanged; the obs-browser cache is not copied;
+    - starts the installed app the way a person would (Task 2.12): Studio's first start imports
+      Electron Studio's settings into certifried-studio-app\studio\ (the import marker says done; the
+      settings, both secrets, opened with DPAPI, and the sound are there), a backup
+      <stamp>-before-studio-import exists, the Electron Studio folder is byte-identical; then closes
+      the app's window and asserts it exits and no studio-engine process is left within 10 s;
+    - adds Studio's downloaded voice files (studio\voice\models, studio\voice\cuda-*) and logs
+      (ruling R12) before the next install;
     - edits the copied scene collection to {"name":"UserEdited"}, adds an obs-browser file whose
       path is over 260 characters and cache folders, re-runs the installer the way the updater
       did before R29 (no /TASKS, no /RELAUNCH), and asserts exactly 1 folder under backups\, that
       the backup holds the UserEdited state and the long path but no caches (R29 b), that the
-      update did not re-copy OBS settings over it, and that the app was not started;
+      update did not re-copy OBS settings over it, that it has no studio\voice\models,
+      studio\voice\cuda-* or studio\logs but the rest of studio\ (R12), and that the app was not
+      started;
     - locks a file in the settings folder and runs the installer as the updater does
       (/RELAUNCH=1): asserts Setup stops with a non-zero exit code before installing anything,
       logs the backup failure, leaves no backup, and starts the installed app again (R29 a, b);
@@ -38,7 +48,8 @@
   printing which one. Exits 2 on a usage error or when refusing to run.
 
 .EXAMPLE
-  powershell -NoProfile -File certifried\tests\installer-test.ps1 -Installer out\installer\CertiFried-Studio-33.0.3-cf.14-Setup.exe -Disposable
+  pwsh -NoProfile -File certifried\tests\installer-test.ps1 -Installer out\installer\CertiFried-Studio-33.0.3-cf.14-Setup.exe -Disposable
+  (PowerShell 7: the Electron Studio fixture uses .NET's AesGcm.)
 #>
 param(
     [Parameter(Mandatory = $true)] [string] $Installer,
@@ -49,6 +60,7 @@ param(
 
 Set-StrictMode -Version 3
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'electron-studio-fixture.ps1')
 
 function Fail([string] $Name, [string] $Detail = '') {
     Write-Host "FAIL: $Name"
@@ -185,6 +197,9 @@ New-Item -ItemType Directory -Force -Path (Join-Path $ObsDir 'basic\scenes') | O
 $fixtureJson = '{"name":"Fixture"}'
 [System.IO.File]::WriteAllText((Join-Path $ObsDir 'basic\scenes\Fixture.json'), $fixtureJson)
 [System.IO.File]::WriteAllText((Join-Path $ObsDir 'global.ini'), "[General]`r`nFirstRun=true`r`n")
+# OBS 31 and later keep FirstRun in user.ini: without it the first start of the copy asks about the auto-configuration
+# wizard, and that box would keep the app from closing when its window is closed (step 1b).
+[System.IO.File]::WriteAllText((Join-Path $ObsDir 'user.ini'), "[General]`r`nFirstRun=true`r`n")
 
 # R29 d: a collection that loads a script from stock OBS's scripts folder, the way OBS saves it
 # (forward slashes, UTF-8), plus a script elsewhere and non-ASCII text that must stay as they are.
@@ -205,7 +220,9 @@ Write-Utf8 (Join-Path $ObsDir 'basic\scenes\Scripts.json') $scriptsJson
 Write-Utf8 (Join-Path $ObsDir 'plugin_config\obs-browser\Default\Cache\Cache_Data\data_0') 'cache'
 Write-Utf8 (Join-Path $ObsDir 'plugin_config\obs-browser\Default\Local Storage\leveldb\000003.log') 'local storage'
 
-# Sentinels in the Electron Studio folders, which the installer must never touch.
+# Electron Studio's settings folder, which the app's first start imports from (step 1b), and sentinels in both Electron
+# Studio folders. Neither the installer nor the app may change anything in them.
+$electron = New-ElectronStudioFixture -Dir $ElectronConfigDir
 foreach ($d in @($ElectronConfigDir, $ElectronAppDir)) {
     New-Item -ItemType Directory -Force -Path $d | Out-Null
     [System.IO.File]::WriteAllText((Join-Path $d 'installer-test-sentinel.txt'), 'must survive')
@@ -275,6 +292,74 @@ function Assert-InstalledRecord([string] $Step) {
 }
 Assert-InstalledRecord 'install 1'
 
+# ---------------------------------------------------------------- 1b. first app start: the Studio import (Task 2.12)
+
+# The app must not check GitHub for updates during the test.
+$updaterJson = Join-Path $ConfigDir 'plugin_config\certifried-bridge\updater.json'
+Write-Utf8 $updaterJson ('{"channel":"stable","lastCheck":' + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + '}')
+
+$StudioDir = Join-Path $ConfigDir 'studio'
+$EngineDir = Join-Path $AppDir 'studio-engine'
+Check (-not (Test-Path -LiteralPath $StudioDir)) 'start 1: no studio\ folder before the first start' $StudioDir
+Check (Test-Path -LiteralPath (Join-Path $EngineDir 'node.exe') -PathType Leaf) 'install 1: studio-engine\node.exe installed'
+foreach ($f in @('streamdeck\com.certifried.studio.streamDeckPlugin', 'loupedeck\CertiFried.lplug4')) {
+    Check (Test-Path -LiteralPath (Join-Path $EngineDir $f) -PathType Leaf) "install 1: studio-engine\$f installed (R18)"
+}
+
+# processes running from the installed studio-engine folder (the engine's node.exe and the helpers it starts)
+function Get-EngineProcesses {
+    $prefix = $EngineDir.TrimEnd('\') + '\'
+    return @(Get-CimInstance Win32_Process | Where-Object {
+            $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)
+        })
+}
+
+$app = Start-Process -FilePath $AppExe -WorkingDirectory (Split-Path -Parent $AppExe) -PassThru
+$null = $app.Handle
+$marker = Join-Path $StudioDir '.electron-import.json'
+$state = $null
+$enginesSeen = 0
+$deadline = (Get-Date).AddSeconds(180)
+while ((Get-Date) -lt $deadline -and -not $app.HasExited) {
+    $enginesSeen = [Math]::Max($enginesSeen, @(Get-EngineProcesses).Count)
+    if (Test-Path -LiteralPath $marker -PathType Leaf) {
+        try { $state = (Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json).state } catch { $state = $null }
+        if ($state -eq 'done') { break }
+    }
+    Start-Sleep -Milliseconds 500
+}
+Check (-not $app.HasExited) 'start 1: the app is still running' "exit code $(if ($app.HasExited) { $app.ExitCode })"
+Check ($state -eq 'done') 'start 1: the Studio import ran (studio\.electron-import.json says done)' "state: $state"
+
+$imported = Get-Content -LiteralPath (Join-Path $StudioDir 'settings.json') -Raw | ConvertFrom-Json
+Check ($imported.sound.masterVolume -eq $electron.MasterVolume) 'start 1: Electron Studio settings imported (sound.masterVolume)' "$($imported.sound.masterVolume)"
+Check ($imported.app.theme -ceq $electron.Theme) 'start 1: Electron Studio settings imported (app.theme)' "$($imported.app.theme)"
+$appSecrets = Get-Content -LiteralPath (Join-Path $StudioDir 'secrets.json') -Raw | ConvertFrom-Json -AsHashtable
+foreach ($name in $electron.Secrets.Keys) {
+    $entry = $appSecrets[$name]
+    Check (($null -ne $entry) -and ($entry.scheme -ceq 'dpapi')) "start 1: secret $name imported as DPAPI"
+    Check ((Open-DpapiText $entry.data) -ceq $electron.Secrets[$name]) "start 1: secret $name opens to Electron Studio's value"
+}
+$soundCopy = Join-Path $StudioDir $electron.Sound
+Check ((Test-Path -LiteralPath $soundCopy -PathType Leaf) -and ((Get-FileHash -LiteralPath $soundCopy).Hash -eq (Get-FileHash -LiteralPath (Join-Path $ElectronConfigDir $electron.Sound)).Hash)) 'start 1: Electron Studio sound copied' $soundCopy
+$importBackups = @(Get-ChildItem -LiteralPath $BackupsDir -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d{4}-\d{2}-\d{2}_\d{6}-before-studio-import(-\d+)?$' })
+Check ($importBackups.Count -eq 1) 'start 1: a backup <yyyy-mm-dd_hhnnss>-before-studio-import exists' "$($importBackups.Count) found"
+Check (Test-Path -LiteralPath (Join-Path $importBackups[0].FullName 'basic\scenes\Fixture.json') -PathType Leaf) 'start 1: the import backup holds the settings from before the import'
+Check (((Get-TreeHashes $ElectronConfigDir) -join "`n") -ceq $electronConfigBefore) 'start 1: %APPDATA%\CertiFried Studio is byte-identical after the import'
+Check ($enginesSeen -ge 1) 'start 1: studio-engine ran from the installed folder' "$enginesSeen processes"
+
+# Close the window as a person would; the app exits, and the engine's job takes every studio-engine process with it.
+$app.Refresh()
+for ($i = 0; ($i -lt 120) -and ($app.MainWindowHandle -eq [IntPtr]::Zero) -and -not $app.HasExited; $i++) { Start-Sleep -Milliseconds 500; $app.Refresh() }
+$null = $app.CloseMainWindow()
+$exited = $app.WaitForExit(60000)
+if (-not $exited) { Stop-App }
+Check $exited 'start 1: the app exits when its window is closed'
+$left = @(Get-EngineProcesses)
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+while ($left.Count -gt 0 -and $sw.ElapsedMilliseconds -lt 10000) { Start-Sleep -Milliseconds 250; $left = @(Get-EngineProcesses) }
+Check ($left.Count -eq 0) 'start 1: no studio-engine process left within 10 s of the exit' (($left | ForEach-Object { "$($_.Name) pid $($_.ProcessId)" }) -join ', ')
+
 # ---------------------------------------------------------------- 2. re-install, as the updater runs it
 
 # Edit the copied scene collection so a silent update re-copying OBS settings would show up.
@@ -296,6 +381,12 @@ Write-Utf8 (Join-Path $browserDir 'Network\Cookies') 'cookies'
 $cacheRels = @('Cache\Cache_Data\data_1', 'Code Cache\js\index', 'GPUCache\data_0', 'Service Worker\CacheStorage\abc\index')
 foreach ($r in $cacheRels) { Write-Utf8 (Join-Path $browserDir $r) 'cache' }
 
+# R12: Studio's downloaded voice models and CUDA runtime and its logs are not backed up; the rest of studio\ is, also a
+# file named cuda-* and folders named models or logs elsewhere.
+$studioSkipped = @('voice\models\ggml-base.en.bin', 'voice\cuda-12.4.1\cublas64_12.dll', 'voice\cuda-11.8\cudart64_110.dll', 'logs\installer-test.log')
+$studioKept = @('settings.json', 'voice\cuda-notes.txt', 'voice\phrases\keep.json', 'Sounds\models\keep.wav', 'Sounds\logs\keep.wav')
+foreach ($r in $studioSkipped + $studioKept) { if (-not (Test-Path -LiteralPath (Join-Path $StudioDir $r))) { Write-Utf8 (Join-Path $StudioDir $r) 'r12' } }
+
 $log2 = Join-Path $LogDir 'cf-install-2.log'
 $code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log2`"")
 Check ($code -eq 0) 'install 2: exit code 0' "exit code $code"
@@ -303,8 +394,14 @@ Start-Sleep -Seconds 5
 Check (@(Get-AppProcesses).Count -eq 0) 'install 2: app not started without /RELAUNCH=1'
 Check (-not ((Get-Content -LiteralPath $log2 -Raw) -match 'Restarted .*certifried-studio\.exe')) 'install 2: Setup log has no restart without /RELAUNCH=1'
 
-$backups = @(Get-ChildItem -LiteralPath $BackupsDir -Directory -Force -ErrorAction SilentlyContinue)
-Check ($backups.Count -eq 1) 'install 2: exactly 1 folder under backups\' "$($backups.Count) found"
+# The installer's own backups (the Studio import's backup from step 1b is not one of them).
+function Get-InstallerBackups {
+    $pattern = '^\d{4}-\d{2}-\d{2}_\d{6}-before-' + [regex]::Escape($Version) + '(-\d+)?$'
+    return @(Get-ChildItem -LiteralPath $BackupsDir -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $pattern })
+}
+$backups = @(Get-InstallerBackups)
+Check ($backups.Count -eq 1) 'install 2: exactly 1 installer backup under backups\' "$($backups.Count) found"
+Check (@(Get-ChildItem -LiteralPath $BackupsDir -Directory -Force).Count -eq 2) 'install 2: backups\ holds the installer backup and the Studio import backup' (@(Get-ChildItem -LiteralPath $BackupsDir -Directory -Force | ForEach-Object Name) -join ', ')
 $backup = $backups[0].FullName
 $pattern = '^\d{4}-\d{2}-\d{2}_\d{6}-before-' + [regex]::Escape($Version) + '(-\d+)?$'
 Check ($backups[0].Name -match $pattern) 'install 2: backup folder is named <yyyy-mm-dd_hhnnss>-before-<v>' $backups[0].Name
@@ -322,6 +419,13 @@ Check (Test-Path -LiteralPath (Join-Path $backupBrowser 'Network\Cookies') -Path
 foreach ($d in @('Cache', 'Code Cache', 'GPUCache', 'Service Worker\CacheStorage')) {
     Check (-not (Test-LongDir (Join-Path $backupBrowser $d))) "install 2: backup excludes obs-browser $d"
 }
+$backupStudio = Join-Path $backup 'studio'
+foreach ($d in @('voice\models', 'voice\cuda-12.4.1', 'voice\cuda-11.8', 'logs')) {
+    Check (-not (Test-Path -LiteralPath (Join-Path $backupStudio $d))) "install 2: backup excludes studio\$d (R12)"
+}
+foreach ($r in $studioKept) {
+    Check (Test-Path -LiteralPath (Join-Path $backupStudio $r) -PathType Leaf) "install 2: backup holds studio\$r (R12 excludes only those folders)"
+}
 Check (Test-Path -LiteralPath $copiedFixture -PathType Leaf) 'install 2: settings kept'
 Check ([System.IO.File]::ReadAllText($copiedFixture) -eq $userEditedJson) 'install 2: silent update did not re-copy OBS settings (UserEdited kept)' ([System.IO.File]::ReadAllText($copiedFixture))
 $keptExes = @(Get-ChildItem -LiteralPath $InstalledDir -File -Filter '*.exe')
@@ -330,9 +434,7 @@ Assert-InstalledRecord 'install 2'
 
 # ---------------------------------------------------------------- 3. backup fails: the update stops (R29)
 
-# The relaunched app must not check GitHub for updates during the test.
-$updaterJson = Join-Path $ConfigDir 'plugin_config\certifried-bridge\updater.json'
-Write-Utf8 $updaterJson ('{"channel":"stable","lastCheck":' + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + '}')
+# The relaunched app must not check GitHub for updates during the test (updater.json, written in step 1b).
 
 # An installed file with an old timestamp shows whether Setup installed anything.
 $sentinelTime = [datetime]::new(2001, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
@@ -354,8 +456,8 @@ $log3Text = Get-Content -LiteralPath $log3 -Raw
 Check ($log3Text.Contains('CertiFried: update stopped: the settings backup failed')) 'install 3: Setup log says the backup failed'
 Check (-not $log3Text.Contains('CertiFried: setup finished')) 'install 3: Setup log has no finished marker'
 Check ((Get-Item -LiteralPath $AppExe).LastWriteTimeUtc -eq $sentinelTime) 'install 3: nothing installed (installed files unchanged)'
-$backups = @(Get-ChildItem -LiteralPath $BackupsDir -Directory -Force)
-Check ($backups.Count -eq 1) 'install 3: the incomplete backup was removed' "$($backups.Count) folders under backups\"
+$backups = @(Get-InstallerBackups)
+Check ($backups.Count -eq 1) 'install 3: the incomplete backup was removed' "$($backups.Count) installer backups under backups\"
 Check ($log3Text -match 'Restarted .*certifried-studio\.exe') 'install 3: Setup log says the app was started again'
 Check (Wait-AppStarted 60) 'install 3: the installed app is running again (/RELAUNCH=1)'
 Stop-App
@@ -367,8 +469,9 @@ $log4 = Join-Path $LogDir 'cf-install-4.log'
 $code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/RELAUNCH=1', "/LOG=`"$log4`"")
 Check ($code -eq 0) 'install 4 (/RELAUNCH=1): exit code 0' "exit code $code"
 Check ((Get-Item -LiteralPath $AppExe).LastWriteTimeUtc -ne $sentinelTime) 'install 4: files installed'
-$backups = @(Get-ChildItem -LiteralPath $BackupsDir -Directory -Force)
-Check ($backups.Count -eq 2) 'install 4: a second backup' "$($backups.Count) folders under backups\"
+$backups = @(Get-InstallerBackups)
+Check ($backups.Count -eq 2) 'install 4: a second backup' "$($backups.Count) installer backups under backups\"
+Check (Test-Path -LiteralPath $importBackups[0].FullName -PathType Container) 'install 4: the Studio import backup is kept (keep-5 pruning)'
 $log4Text = Get-Content -LiteralPath $log4 -Raw
 Check ($log4Text -match 'Restarted .*certifried-studio\.exe') 'install 4: Setup log says the app was started again'
 Check ($log4Text.Contains("CertiFried: setup finished: installed $Version")) 'install 4: Setup log has the finished marker before the restart'
