@@ -6,6 +6,7 @@ import {
   htmlTitle, dockCheck, secretHits, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck,
   shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck,
   wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck,
+  parseProcessPaths, isUnder, isLoopbackAddress, appListenersCheck, engineGoneCheck,
 } from './checks.mjs';
 
 test('isHybridMp4Header: ftyp at bytes 4-7', () => {
@@ -368,4 +369,75 @@ test('refusalCheck: the box titled exactly "CertiFried Studio", never the main w
   assert.match(refusalCheck({ ...good, sentinel: { ran: true, before: 0, left: 1 } }).detail, /unclean shutdown/);
   assert.equal(refusalCheck({ ...good, sentinel: { ran: true, before: 1, left: 0 } }).pass, false);
   assert.equal(refusalCheck({}).pass, false);
+});
+
+test('parseProcessPaths: pid, parent, name and path (null when Windows hides it); malformed entries left out', () => {
+  const json = JSON.stringify([
+    { ProcessId: 10, ParentProcessId: 1, Name: 'node.exe', ExecutablePath: 'C:\\x\\studio-engine\\node.exe' },
+    { ProcessId: 11, ParentProcessId: 1, Name: 'System', ExecutablePath: null },
+    { ProcessId: 'x', ParentProcessId: 1, Name: 'bad' },
+    null,
+  ]);
+  assert.deepEqual(parseProcessPaths(json), [
+    { ProcessId: 10, ParentProcessId: 1, Name: 'node.exe', ExecutablePath: 'C:\\x\\studio-engine\\node.exe' },
+    { ProcessId: 11, ParentProcessId: 1, Name: 'System', ExecutablePath: null },
+  ]);
+  assert.deepEqual(parseProcessPaths(JSON.stringify({ ProcessId: 5, ParentProcessId: 4, Name: 'a.exe', ExecutablePath: 'C:\\a.exe' })).length, 1);
+  assert.deepEqual(parseProcessPaths(''), []);
+  assert.deepEqual(parseProcessPaths('not json'), []);
+});
+
+test('isUnder: inside the folder, case-insensitive, either slash; not a sibling with the same prefix', () => {
+  assert.equal(isUnder('C:\\Temp\\pkg\\studio-engine', 'C:\\Temp\\pkg\\studio-engine\\node.exe'), true);
+  assert.equal(isUnder('C:\\Temp\\pkg\\studio-engine\\', 'c:/temp/PKG/studio-engine/app/src/input/input-helper.exe'), true);
+  assert.equal(isUnder('C:\\Temp\\pkg\\studio-engine', 'C:\\Temp\\pkg\\studio-engine-old\\node.exe'), false);
+  assert.equal(isUnder('C:\\Temp\\pkg\\studio-engine', 'C:\\Temp\\pkg\\studio-engine'), false);
+  assert.equal(isUnder('C:\\Temp\\pkg\\studio-engine', null), false);
+  assert.equal(isUnder('', 'C:\\x'), false);
+});
+
+test('isLoopbackAddress: 127.0.0.0/8 and ::1 only', () => {
+  for (const a of ['127.0.0.1', '127.1.2.3', '::1']) assert.equal(isLoopbackAddress(a), true, a);
+  for (const a of ['0.0.0.0', '::', '192.168.1.5', '10.0.0.1', '::ffff:127.0.0.1', '1127.0.0.1', '', null, undefined]) assert.equal(isLoopbackAddress(a), false, String(a));
+});
+
+test('appListenersCheck: every listener of the app and of its studio-engine processes, in every sample, on the loopback', () => {
+  const app = { pid: 100, name: 'certifried-studio.exe' };
+  const node = { pid: 200, name: 'node.exe' };
+  const good = [
+    { when: 'dock', procs: [app, node], rows: [{ LocalAddress: '127.0.0.1', LocalPort: 4455, OwningProcess: 100 }, { LocalAddress: '127.0.0.1', LocalPort: 51000, OwningProcess: 200 }] },
+    { when: 'end', procs: [app, { pid: 201, name: 'node.exe' }, { pid: 300, name: 'input-helper.exe' }], rows: [{ LocalAddress: '::1', LocalPort: 52000, OwningProcess: 201 }] },
+  ];
+  const r = appListenersCheck(good);
+  assert.equal(r.pass, true, r.detail);
+  assert.match(r.detail, /2 samples/);
+  const bad = structuredClone(good);
+  bad[1].rows.push({ LocalAddress: '0.0.0.0', LocalPort: 43392, OwningProcess: 201 });
+  const rb = appListenersCheck(bad);
+  assert.equal(rb.pass, false);
+  assert.match(rb.detail, /node\.exe \(pid 201\) 0\.0\.0\.0:43392 \(end\)/);
+  const ipv6Any = structuredClone(good);
+  ipv6Any[0].rows.push({ LocalAddress: '::', LocalPort: 4455, OwningProcess: 100 });
+  assert.equal(appListenersCheck(ipv6Any).pass, false);
+  // proves nothing without the engine's node.exe in some sample, or without the app's own listener
+  assert.equal(appListenersCheck([{ when: 'x', procs: [app], rows: [{ LocalAddress: '127.0.0.1', LocalPort: 4455, OwningProcess: 100 }] }]).pass, false);
+  assert.equal(appListenersCheck([{ when: 'x', procs: [app, node], rows: [] }]).pass, false);
+  assert.equal(appListenersCheck([]).pass, false);
+  assert.equal(appListenersCheck(undefined).pass, false);
+  // a listener of a process that is not the app's (not in procs) is not judged here
+  const other = structuredClone(good);
+  other[0].rows.push({ LocalAddress: '0.0.0.0', LocalPort: 80, OwningProcess: 999 });
+  assert.equal(appListenersCheck(other).pass, true);
+});
+
+test('engineGoneCheck: no studio-engine process left within 10 s of a graceful exit; an engine must have been seen', () => {
+  assert.equal(engineGoneCheck({ exited: true, seen: 3, left: [], ms: 1200 }).pass, true);
+  assert.match(engineGoneCheck({ exited: true, seen: 3, left: [], ms: 1200 }).detail, /1\.2 s/);
+  const left = engineGoneCheck({ exited: true, seen: 3, left: [{ ProcessId: 7, Name: 'node.exe' }], ms: 10000 });
+  assert.equal(left.pass, false);
+  assert.match(left.detail, /node\.exe pid 7/);
+  assert.equal(engineGoneCheck({ exited: true, seen: 3, left: [], ms: 10001 }).pass, false);
+  assert.equal(engineGoneCheck({ exited: false, seen: 3, left: [], ms: 0 }).pass, false);
+  assert.equal(engineGoneCheck({ exited: true, seen: 0, left: [], ms: 0 }).pass, false);
+  assert.equal(engineGoneCheck({}).pass, false);
 });

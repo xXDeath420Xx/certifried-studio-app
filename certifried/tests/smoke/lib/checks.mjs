@@ -349,3 +349,65 @@ export function refusalCheck({ titles, exitCode, newLogs, blocker, sentinel } = 
   else if (sentinel.left !== 0) why = `crash sentinel: ${sentinel.left} run_ file(s) left: the next start would report an unclean shutdown`;
   return why ? { pass: false, detail: why } : { pass: true, detail: `${blocker}: the refusal box, then exit 0; no main window, no app log, no crash sentinel left` };
 }
+
+// Task 2.12: processes with their executable from: Get-CimInstance Win32_Process | Select-Object
+// ProcessId,ParentProcessId,Name,ExecutablePath | ConvertTo-Json -Compress. ExecutablePath is null when Windows does not
+// show it (another user's or a protected process). Malformed entries are left out.
+export function parseProcessPaths(json) {
+  let v;
+  try { v = JSON.parse(String(json ?? '').trim()); } catch { return []; }
+  const list = Array.isArray(v) ? v : v ? [v] : [];
+  return list.filter((p) => p && Number.isInteger(p.ProcessId) && Number.isInteger(p.ParentProcessId) && typeof p.Name === 'string')
+    .map((p) => ({ ProcessId: p.ProcessId, ParentProcessId: p.ParentProcessId, Name: p.Name, ExecutablePath: typeof p.ExecutablePath === 'string' ? p.ExecutablePath : null }));
+}
+
+const winPath = (p) => String(p).replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+
+// True when `file` is inside `dir` (not `dir` itself). Windows paths: case-insensitive, / or \. The caller passes both in
+// the same form (smoke.mjs resolves 8.3 short names first: a runner's %TEMP% is C:\Users\RUNNER~1\...).
+export function isUnder(dir, file) {
+  if (typeof dir !== 'string' || dir === '' || typeof file !== 'string') return false;
+  return winPath(file).startsWith(`${winPath(dir)}\\`);
+}
+
+// 127.0.0.0/8 or ::1.
+export function isLoopbackAddress(a) {
+  return typeof a === 'string' && (a === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(a));
+}
+
+// Task 2.12: no listener of certifried-studio.exe or of its studio-engine processes (the job's node.exe and the helpers
+// it starts) on anything but the loopback. samples: [{when, procs: [{pid, name}], rows: Get-NetTCPConnection -State
+// Listen rows {LocalAddress, LocalPort, OwningProcess}}], taken at several points of the run. Proves something only when
+// some sample had a node.exe among the processes and at least one listener was seen.
+export function appListenersCheck(samples) {
+  const list = Array.isArray(samples) ? samples : [];
+  let listeners = 0;
+  let sawNode = false;
+  const outside = [];
+  for (const s of list) {
+    const byPid = new Map((Array.isArray(s?.procs) ? s.procs : []).map((p) => [Number(p?.pid), String(p?.name ?? '?')]));
+    if ([...byPid.values()].some((n) => n.toLowerCase() === 'node.exe')) sawNode = true;
+    for (const r of Array.isArray(s?.rows) ? s.rows : []) {
+      const pid = Number(r?.OwningProcess);
+      if (!byPid.has(pid)) continue;
+      listeners++;
+      if (!isLoopbackAddress(r?.LocalAddress)) outside.push(`${byPid.get(pid)} (pid ${pid}) ${r?.LocalAddress}:${r?.LocalPort} (${s.when})`);
+    }
+  }
+  if (outside.length) return { pass: false, detail: `not on the loopback: ${[...new Set(outside)].slice(0, 5).join(', ')}` };
+  if (!sawNode) return { pass: false, detail: `no studio-engine node.exe in ${list.length} samples` };
+  if (!listeners) return { pass: false, detail: `no listener seen in ${list.length} samples` };
+  return { pass: true, detail: `${listeners} listeners in ${list.length} samples, all on the loopback` };
+}
+
+// Task 2.12: after a graceful exit (exited), no process from the package's studio-engine folder (the job's node.exe and
+// its helpers) is left within 10 s. seen: how many such processes the run saw (0 proves nothing); left: what is still
+// there when the wait ended; ms: how long it took.
+export function engineGoneCheck({ exited, seen, left, ms } = {}) {
+  const rest = Array.isArray(left) ? left : [];
+  if (exited !== true) return { pass: false, detail: 'the app did not exit by itself' };
+  if (!(Number(seen) > 0)) return { pass: false, detail: 'no studio-engine process was seen during the run' };
+  if (rest.length) return { pass: false, detail: `still running ${(Number(ms) / 1000).toFixed(1)} s after the exit: ${rest.slice(0, 5).map((p) => `${p.Name} pid ${p.ProcessId}`).join(', ')}` };
+  if (!(Number(ms) <= 10000)) return { pass: false, detail: `gone only after ${(Number(ms) / 1000).toFixed(1)} s (want <= 10 s)` };
+  return { pass: true, detail: `${seen} studio-engine processes seen; none left ${(Number(ms) / 1000).toFixed(1)} s after the exit` };
+}

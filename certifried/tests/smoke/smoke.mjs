@@ -11,12 +11,12 @@
 import { spawn, execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, openSync, readSync, closeSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, openSync, readSync, closeSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from '../../tools/measure/lib/obs-client.mjs';
-import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck, wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck } from './lib/checks.mjs';
+import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck, wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck, parseProcessPaths, isUnder, appListenersCheck, engineGoneCheck } from './lib/checks.mjs';
 import { prepareFixture, makePassword } from './lib/fixture.mjs';
 import { parseArgs, formatReport, attachCommand, smokeFileText } from './lib/report.mjs';
 
@@ -372,6 +372,29 @@ function secretsOnDisk(root, { hashes, raw }) {
   return found;
 }
 
+// Task 2.12: the long form of a path (8.3 short names resolved: a runner's %TEMP% is C:\Users\RUNNER~1\...), or null.
+function longPath(p) {
+  try { return realpathSync.native(p); } catch { return null; }
+}
+
+// Task 2.12: the app's own processes right now: certifried-studio.exe (`appPid`) and every process whose executable is
+// inside the package's studio-engine folder (the job's node.exe and the helpers it starts). [{pid, name}]
+async function appProcesses(appPid, engineDir) {
+  const rows = parseProcessPaths(await ps('Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath | ConvertTo-Json -Compress', 30000));
+  const cache = new Map();
+  const long = (p) => { if (!cache.has(p)) cache.set(p, longPath(p)); return cache.get(p); };
+  return rows.filter((r) => r.ProcessId === appPid || (engineDir && r.ExecutablePath && isUnder(engineDir, long(r.ExecutablePath))))
+    .map((r) => ({ pid: r.ProcessId, name: r.Name }));
+}
+
+// Task 2.12: one sample for appListenersCheck: the app's processes and their TCP listeners.
+async function listenerSample(when, appPid, engineDir) {
+  const procs = await appProcesses(appPid, engineDir);
+  const pids = procs.map((p) => Number(p.pid)).filter(Number.isInteger);
+  const rows = pids.length ? parseNetConnections(await ps(`Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { @(${pids.join(',')}) -contains $_.OwningProcess } | Select-Object LocalAddress,LocalPort,OwningProcess | ConvertTo-Json -Compress`, 30000)) : [];
+  return { when, procs, rows };
+}
+
 const SCRATCH_PREFIX = 'cf-smoke-pkg-';
 
 // Only ever removes the mkdtemp directory this run created.
@@ -709,6 +732,13 @@ async function run(args) {
     let version = 'unknown';
     try { version = JSON.parse(readFileSync(join(pkg, 'certifried-manifest.json'), 'utf8')).version ?? 'unknown'; } catch { /* manifest optional */ }
 
+    // Task 2.12: the package's studio-engine folder in its long form (listeners-loopback, engine-gone-after-exit).
+    const engineDir = longPath(join(pkg, 'studio-engine'));
+    const listenerSamples = [];
+    const sampleListeners = async (when) => {
+      try { listenerSamples.push(await listenerSample(when, child.pid, engineDir)); } catch (e) { console.error(`smoke: listener sample ${when}: ${e.message}`); }
+    };
+
     let studioTitle = null;
     try { studioTitle = htmlTitle(readFileSync(join(pkg, 'studio-engine', 'app', 'src', 'renderer', 'index.html'), 'utf8')); } catch { /* no engine: the dock check fails */ }
 
@@ -782,6 +812,7 @@ async function run(args) {
           console.log(`smoke: studio-dock: ${r.detail}`);
           await screenshotForCi('studio-dock.png'); // CI diagnostics only
         } catch (e) { add('studio-dock', false, e.message); }
+        await sampleListeners('engine started');
 
         // 14 tray-items, 15 server-docks (Task 2.7)
         try {
@@ -813,6 +844,7 @@ async function run(args) {
           add('studio-dock-after-restart', r.pass, r.detail);
           console.log(`smoke: studio-dock-after-restart: ${r.detail}`);
         } catch (e) { add('studio-dock-after-restart', false, e.message); }
+        await sampleListeners('engine restarted');
         // 16 server-docks-local (Task 2.7 fix round 1)
         try {
           const r = await localDocksSmoke(client);
@@ -849,6 +881,13 @@ async function run(args) {
           add('engine-job', r.pass, r.detail);
           console.log(`smoke: engine-job: ${r.detail}`);
         } catch (e) { add('engine-job', false, e.message); }
+        // 26 listeners-loopback (Task 2.12): the samples above, and one now (mic, sound and the helper have run)
+        await sampleListeners('before exit');
+        {
+          const r = appListenersCheck(listenerSamples);
+          add('listeners-loopback', r.pass, r.detail);
+          console.log(`smoke: listeners-loopback: ${r.detail}`);
+        }
         // this run's tokens and dock keys, as hashes, for no-secrets-on-disk
         try { secretHashes = new Set(vendorList((await smokeVendor(client, 'secrets')).hashes, 'sha256')); } catch { /* reported below */ }
         // Give the UI a moment to see the stop signal before the window is closed.
@@ -862,6 +901,7 @@ async function run(args) {
         add('server-docks-local', false, 'no websocket');
         add('read-shortcut', false, 'no websocket'); add('link-second-copy', false, 'no websocket');
         add('mic-tap', false, 'no websocket'); add('sound', false, 'no websocket'); add('engine-job', false, 'no websocket');
+        add('listeners-loopback', false, 'no websocket');
       }
 
       // 9 clean-exit
@@ -869,6 +909,26 @@ async function run(args) {
       try { await ps(`(Get-Process -Id ${child.pid}).CloseMainWindow() | Out-Null`); } catch { /* process may already be gone */ }
       const exitedClean = child.exitCode !== null || await Promise.race([exited.then(() => true), sleep(30000).then(() => false)]);
       add('clean-exit', exitedClean && !spawnError, 'process still running 30 s after CloseMainWindow (killed)');
+
+      // 27 engine-gone-after-exit (Task 2.12): after the graceful exit, no process from the package's studio-engine folder
+      // (the job's node.exe, its helpers) within 10 s.
+      try {
+        const seen = new Set(listenerSamples.flatMap((s) => s.procs.filter((p) => p.pid !== child.pid).map((p) => p.pid))).size;
+        let left = [];
+        let ms = 0;
+        if (exitedClean) {
+          const t0 = Date.now();
+          for (;;) {
+            left = (await appProcesses(-1, engineDir)).map((p) => ({ ProcessId: p.pid, Name: p.name }));
+            ms = Date.now() - t0;
+            if (!left.length || ms > 10000) break;
+            await sleep(500);
+          }
+        }
+        const r = engineGoneCheck({ exited: exitedClean && !spawnError, seen, left, ms });
+        add('engine-gone-after-exit', r.pass, r.detail);
+        console.log(`smoke: engine-gone-after-exit: ${r.detail}`);
+      } catch (e) { add('engine-gone-after-exit', false, e.message); }
     } finally {
       sampler.stop();
       if (child.exitCode === null && child.pid) {

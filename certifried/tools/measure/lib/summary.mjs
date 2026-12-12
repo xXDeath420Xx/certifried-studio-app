@@ -1,4 +1,4 @@
-import { GROUPS } from './processes.mjs';
+import { GROUPS, inGroup } from './processes.mjs';
 
 const round = (n, dp) => { const f = 10 ** dp; return Math.round(n * f) / f; };
 const pct = (num, den) => (den > 0 ? round((num / den) * 100, 3) : 0);
@@ -19,7 +19,7 @@ function skippedPct(samples, pick, totalKey, skipKey, nullIfNone = false) {
   return pct(accumulate(rows.map((r) => r[skipKey] ?? 0)), accumulate(rows.map((r) => r[totalKey] ?? 0)));
 }
 
-function groupProcs(procs, re) { return procs.filter((p) => re.test(p.name)); }
+function groupProcs(procs, group) { return procs.filter((p) => inGroup(group, p)); }
 
 export function summarize(samples, cores) {
   const durationS = samples.length > 1 ? round((samples.at(-1).t - samples[0].t) / 1000, 1) : 0;

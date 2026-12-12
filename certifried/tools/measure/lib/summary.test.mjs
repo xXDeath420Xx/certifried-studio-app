@@ -66,3 +66,15 @@ test('empty sample list yields zeros', () => {
   assert.equal(s.durationS, 0);
   assert.equal(s.renderSkippedPct, 0);
 });
+
+test('studio-engine node.exe counts toward the total by its path; another node.exe does not', () => {
+  const procs = [
+    { name: 'certifried-studio', pid: 1, path: 'C:\\App\\bin\\64bit\\certifried-studio.exe', wsMB: 500, privMB: 400, cpuSec: 0 },
+    { name: 'node', pid: 2, path: 'C:\\App\\studio-engine\\node.exe', wsMB: 120, privMB: 90, cpuSec: 0 },
+    { name: 'node', pid: 3, path: 'C:\\Program Files\\nodejs\\node.exe', wsMB: 300, privMB: 250, cpuSec: 0 },
+  ];
+  const s = summarize([S(0, stats(0, 0), procs), S(1000, stats(60, 0), procs)], 4);
+  assert.equal(s.groups.studioEngine.avgPrivMB, 90);
+  assert.equal(s.groups.obs.avgPrivMB, 400);
+  assert.equal(s.totalAvgPrivMB, 490);
+});
