@@ -43,8 +43,11 @@ inline constexpr int kMicAuxChannel = 3; // the frontend's SOURCE_CHANNEL_MIC_AU
 // True for a source the tap can listen to: an audio source that is not composite, with a name.
 bool tappable(const MicCandidate &c);
 
-// mic.sources' answer: [{id: name, label: name}] for every tappable candidate, in the given order (global channels
-// first), each name once.
+// mic.sources' answer: [{id: name, label: name}] for every tappable candidate, each name once. Microphones come first
+// (the Mic/Aux channel, then other wasapi_input_capture sources), then other sources, then desktop and application
+// audio (channels 1-2, wasapi_output_capture, wasapi_process_output_capture); the given order within each group.
+// Studio picks the first entry that does not look like a mixer bus when it has no saved choice (main.js
+// resolveVoiceInput), and must never pick desktop audio that way.
 nlohmann::json micSourceList(const std::vector<MicCandidate> &candidates);
 
 // What an empty name means: the global Mic/Aux source (channel 3) if it is tappable, else the first tappable

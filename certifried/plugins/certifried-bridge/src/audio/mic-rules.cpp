@@ -41,11 +41,34 @@ bool tappable(const MicCandidate &c)
 	return c.audio && !c.composite && !c.name.empty();
 }
 
+namespace {
+
+// Microphones first, desktop audio last (see micSourceList).
+int micRank(const MicCandidate &c)
+{
+	if (c.channel == kMicAuxChannel) {
+		return 0;
+	}
+	if (c.kind == "wasapi_input_capture") {
+		return 1;
+	}
+	if (c.channel == 1 || c.channel == 2 || c.kind == "wasapi_output_capture" ||
+	    c.kind == "wasapi_process_output_capture") {
+		return 3;
+	}
+	return 2;
+}
+
+} // namespace
+
 json micSourceList(const std::vector<MicCandidate> &candidates)
 {
+	std::vector<MicCandidate> sorted = candidates;
+	std::stable_sort(sorted.begin(), sorted.end(),
+			 [](const MicCandidate &a, const MicCandidate &b) { return micRank(a) < micRank(b); });
 	json list = json::array();
 	std::set<std::string> seen;
-	for (const MicCandidate &c : candidates) {
+	for (const MicCandidate &c : sorted) {
 		if (tappable(c) && seen.insert(c.name).second) {
 			list.push_back({{"id", c.name}, {"label", c.name}});
 		}

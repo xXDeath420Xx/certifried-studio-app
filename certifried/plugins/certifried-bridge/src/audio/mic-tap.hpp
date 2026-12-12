@@ -5,7 +5,7 @@
 //
 // Host methods (addMicMethods; studio-engine's shim maps voice:start/voice:stop/audio:devices 'audioinput' to them):
 //   mic.sources            -> [{id: source name, label: source name}]: the audio sources of the global audio channels
-//                             1-6, then the sources in the scenes (mic-rules.hpp micSourceList)
+//                             1-6 and of the scenes, microphones first (mic-rules.hpp micSourceList)
 //   mic.start {deviceId}   -> {} at once (accept, not completion); then mic.state events. deviceId is a source name;
 //                             "", "default" and "communications" mean the global Mic/Aux source, else the first
 //                             wasapi_input_capture (mic-rules.hpp pickDefaultMic)

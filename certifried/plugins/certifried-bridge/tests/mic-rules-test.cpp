@@ -44,7 +44,8 @@ int main()
 		CHECK(!cf::isDefaultMicName(" "));
 	}
 
-	// mic.sources: tappable sources only, global channels first, each name once.
+	// mic.sources: tappable sources only, each name once; microphones first (Mic/Aux, then other input captures),
+	// desktop audio last, so Studio's own fallback (the first entry that is not a mixer bus) is never desktop audio.
 	{
 		const std::vector<MicCandidate> c = {
 			{"Desktop Audio", "wasapi_output_capture", true, false, 1},
@@ -61,10 +62,23 @@ int main()
 		CHECK(!cf::tappable(c[4]));
 		CHECK(!cf::tappable(c[6]));
 		const json list = cf::micSourceList(c);
-		CHECK(list ==
-		      json::parse(
-			      R"([{"id":"Desktop Audio","label":"Desktop Audio"},{"id":"Mic/Aux","label":"Mic/Aux"},)"
-			      R"({"id":"Webcam","label":"Webcam"}])"));
+		CHECK(list == json::parse(R"([{"id":"Mic/Aux","label":"Mic/Aux"},{"id":"Webcam","label":"Webcam"},)"
+					  R"({"id":"Desktop Audio","label":"Desktop Audio"}])"));
+		const json ordered = cf::micSourceList({
+			{"Desktop Audio", "wasapi_output_capture", true, false, 1},
+			{"Desktop Audio 2", "wasapi_output_capture", true, false, 2},
+			{"Mic/Aux 2", "wasapi_input_capture", true, false, 4},
+			{"Mic/Aux", "wasapi_input_capture", true, false, 3},
+			{"Game", "wasapi_process_output_capture", true, false, 0},
+			{"Music", "ffmpeg_source", true, false, 0},
+			{"Headset", "wasapi_input_capture", true, false, 0},
+		});
+		std::vector<std::string> ids;
+		for (const json &e : ordered) {
+			ids.push_back(e["id"].get<std::string>());
+		}
+		CHECK((ids == std::vector<std::string>{"Mic/Aux", "Mic/Aux 2", "Headset", "Music", "Desktop Audio",
+						       "Desktop Audio 2", "Game"}));
 		CHECK(cf::micSourceList({}) == json::array());
 	}
 
