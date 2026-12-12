@@ -17,6 +17,7 @@
 
 #include <obs-frontend-api.h>
 #include <obs-module.h>
+#include <util/config-file.h>
 
 #include <QCoreApplication>
 #include <QMainWindow>
@@ -25,6 +26,7 @@
 #include <QPointer>
 
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -67,6 +69,13 @@ cf::EngineStatus g_engineStatus;
 std::unique_ptr<cf::Docks> g_docks;
 std::unique_ptr<cf::TrayItems> g_tray;
 std::shared_ptr<cf::DockSmokeState> g_smoke; // CF_SMOKE=1 only
+// External browser launches from the docks: at most one per 2 s (Qt thread only).
+cf::RateGate g_externalGate(std::chrono::milliseconds(2000));
+// The CertiFried dock pages found in this app's own user.ini ExtraBrowserDocks at start (their addresses hold a dock
+// key; memory only). Studio takes them with docks.imported and says docks.importDone once it has dealt with them.
+std::vector<cf::ServerDock> g_importedDocks;
+bool g_importTaken = false;
+bool g_removeImportedAtExit = false;
 std::set<std::string> g_unhandledLogged;
 // False from OBS_FRONTEND_EVENT_EXIT on: work posted by the engine's threads is then dropped.
 const auto g_uiAlive = std::make_shared<std::atomic<bool>>(true);
@@ -140,13 +149,61 @@ cf::EngineConfig engineConfig()
 	return cfg;
 }
 
-// A web link a dock page tried to open in itself: the person's browser, through shell.open's rules and worker.
+// A web link a dock page tried to open in itself: the person's browser, through shell.open's rules and worker. At most
+// one per 2 s; the rest are dropped.
 void openExternal(const std::string &url)
 {
+	if (!g_externalGate.allow(std::chrono::steady_clock::now())) {
+		blog(LOG_INFO, "[certifried-bridge] a dock asked to open another link within 2 s; not opened");
+		return;
+	}
 	g_hostMethods.dispatch("shell.open", nlohmann::json{{"target", url}}, cf::Reply());
 }
 
-// Task 2.7's host methods (Qt thread): tray.set, docks.set, window.show.
+// The CertiFried docks among this app's own custom browser docks (user.ini [BasicWindow] ExtraBrowserDocks, e.g.
+// imported from OBS): their addresses are kept in memory for Studio (docks.imported), so the app reuses that dock key
+// instead of making a new one. Once Studio has taken them (docks.importDone, remembered in docks.json), they are
+// taken out of the list: at this start before OBS loads its custom docks, else at exit. Only this app's config is read
+// or changed, never stock OBS's.
+void readImportedDocks()
+{
+	config_t *cfg = obs_frontend_get_user_config();
+	const char *raw = cfg ? config_get_string(cfg, "BasicWindow", "ExtraBrowserDocks") : nullptr;
+	if (!raw || !*raw) {
+		return;
+	}
+	const cf::ImportedDocks found = cf::takeCertiFriedDocks(raw);
+	if (!found.found) {
+		return;
+	}
+	g_importedDocks = found.docks;
+	if (g_docks && g_docks->memory().importDone) {
+		config_set_string(cfg, "BasicWindow", "ExtraBrowserDocks", found.remaining.c_str());
+		blog(LOG_INFO,
+		     "[certifried-bridge] took the CertiFried docks out of this app's custom browser docks (built in)");
+	} else {
+		blog(LOG_INFO, "[certifried-bridge] found %d CertiFried docks among this app's custom browser docks",
+		     (int)found.docks.size());
+	}
+}
+
+void removeImportedDocksAtExit()
+{
+	if (!g_removeImportedAtExit) {
+		return;
+	}
+	config_t *cfg = obs_frontend_get_user_config();
+	const char *raw = cfg ? config_get_string(cfg, "BasicWindow", "ExtraBrowserDocks") : nullptr;
+	const cf::ImportedDocks found = cf::takeCertiFriedDocks(raw ? raw : "");
+	if (found.found) {
+		config_set_string(cfg, "BasicWindow", "ExtraBrowserDocks", found.remaining.c_str());
+		config_save_safe(cfg, "tmp", nullptr);
+		blog(LOG_INFO,
+		     "[certifried-bridge] took the CertiFried docks out of this app's custom browser docks (built in)");
+	}
+}
+
+// Task 2.7's host methods (Qt thread): tray.set, docks.set, docks.imported, docks.importDone, window.show.
 void addDockMethods()
 {
 	g_hostMethods.add("tray.set", [](const nlohmann::json &params, cf::Reply reply) {
@@ -177,14 +234,34 @@ void addDockMethods()
 	});
 	g_hostMethods.add("docks.set", [](const nlohmann::json &params, cf::Reply reply) {
 		std::vector<cf::ServerDock> docks;
-		const std::string why = cf::parseDocksSet(params, docks);
+		std::string notice;
+		const std::string why = cf::parseDocksSet(params, docks, &notice);
 		if (!why.empty()) {
 			reply.fail("bad_params", why);
 			return;
 		}
 		if (g_docks) {
-			g_docks->setServerDocks(docks);
+			g_docks->setServerDocks(docks, notice);
 		}
+		reply.ok(nlohmann::json::object());
+	});
+	// The CertiFried dock pages from this app's user.ini (readImportedDocks): [{id, url}], or [] when there are none.
+	g_hostMethods.add("docks.imported", [](const nlohmann::json &, cf::Reply reply) {
+		nlohmann::json docks = nlohmann::json::array();
+		for (const cf::ServerDock &d : g_importedDocks) {
+			docks.push_back({{"id", d.id}, {"url", d.url}});
+		}
+		g_importTaken = !g_importedDocks.empty();
+		reply.ok(nlohmann::json{{"docks", docks}});
+	});
+	// Studio has dealt with them (kept their key, or has its own): they leave the custom browser docks.
+	g_hostMethods.add("docks.importDone", [](const nlohmann::json &, cf::Reply reply) {
+		if (g_importTaken && g_docks) {
+			g_docks->memory().importDone = true;
+			g_docks->saveMemory();
+			g_removeImportedAtExit = true;
+		}
+		g_importedDocks.clear();
 		reply.ok(nlohmann::json::object());
 	});
 	g_hostMethods.add("window.show", [](const nlohmann::json &, cf::Reply reply) {
@@ -293,6 +370,8 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 		startEngine();
 		break;
 	case OBS_FRONTEND_EVENT_EXIT:
+		// After OBS saved its custom browser docks (saveAll): the CertiFried ones Studio took are taken out.
+		removeImportedDocksAtExit();
 		// The docks' browsers close while CEF still runs; the tray submenu goes with the menus.
 		if (g_tray) {
 			g_tray->close();
@@ -395,10 +474,17 @@ void obs_module_post_load(void)
 	}
 	cf::Docks::Setup setup;
 	setup.memoryFile = g_pluginDir / L"docks.json";
+	setup.obsBrowserDir = g_configRoot / L"plugin_config" / L"obs-browser";
 	setup.studio = cf::Supervisor::filesPresent(engineConfig());
 	setup.openExternal = openExternal;
+	setup.reconnect = []() {
+		if (g_engine) {
+			g_engine->sendEvent("docks.reconnect", nlohmann::json::object());
+		}
+	};
 	setup.smoke = g_smoke;
 	g_docks = std::make_unique<cf::Docks>(std::move(setup));
+	readImportedDocks();
 	if (g_smoke) {
 		cf::SmokeActions actions;
 		actions.runProbe = []() {
@@ -411,6 +497,15 @@ void obs_module_post_load(void)
 		// Through the same handler the engine's docks.set reaches (the pinned engine does not send it yet).
 		actions.docksSet = [](const nlohmann::json &params) {
 			onUi([params]() { g_hostMethods.dispatch("docks.set", params, cf::Reply()); });
+		};
+		actions.docksSetLocal = [](int port) {
+			onUi([port]() {
+				g_hostMethods.dispatch("docks.set", cf::testDocksSetLocalParams(port), cf::Reply());
+				if (g_docks) {
+					g_docks->showServerDock("activity");
+					g_docks->showServerDock("chat");
+				}
+			});
 		};
 		cf::registerSmokeVendor(g_smoke, std::move(actions));
 	}

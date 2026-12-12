@@ -3,6 +3,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -226,6 +227,117 @@ int main()
 	CHECK(cf::parseSmokeProbeTitle("CertiFried Studio").is_discarded());
 	CHECK(cf::parseSmokeProbeTitle(std::string(cf::kSmokeProbePrefix) + "{bad").is_discarded());
 	CHECK(cf::parseSmokeProbeTitle(std::string(cf::kSmokeProbePrefix) + "[1]").is_discarded());
+
+	// --- fix round 1 ---
+	// docks.set: a dock without an address is "not set up yet"; an optional notice
+	{
+		std::vector<cf::ServerDock> out;
+		std::string notice = "old";
+		CHECK(cf::parseDocksSet(json{{"docks", json::array({dock("chat", "CertiFried Chat", "")})}}, out,
+					&notice)
+			      .empty());
+		CHECK(out.size() == 1 && out[0].url.empty());
+		CHECK(notice.empty());
+		CHECK(cf::parseDocksSet(json{{"docks", json::array()},
+					     {"notice", "Connect Studio to CertiFried first."}},
+					out, &notice)
+			      .empty());
+		CHECK(notice == "Connect Studio to CertiFried first.");
+		CHECK(refused(json{{"docks", json::array()}, {"notice", 5}}));
+		CHECK(refused(json{{"docks", json::array()}, {"notice", std::string(201, 'x')}}));
+		CHECK(refused(json{{"docks", json::array()}, {"notice", "a\nb"}}));
+	}
+
+	// the dock key in an address (for the smoke test's hashes); nothing else counts
+	CHECK(cf::dockKeyOf(kChat) == "sbk_AAAAAAAAAAAAAAAAAAAAAA");
+	CHECK(cf::dockKeyOf("https://x.test/stream/bot/dock/chat?a=1&key=sbk_abc-_9&b=2") == "sbk_abc-_9");
+	CHECK(cf::dockKeyOf("https://x.test/stream/bot/dock/chat?key=nope").empty());
+	CHECK(cf::dockKeyOf("https://x.test/stream/bot/dock/chat?xkey=sbk_abc").empty());
+	CHECK(cf::dockKeyOf("https://x.test/stream/bot/dock/chat?key=sbk_a%20b").empty());
+	CHECK(cf::dockKeyOf("https://x.test/stream/bot/dock/chat#key=sbk_abc").empty());
+	CHECK(cf::dockKeyOf("").empty());
+
+	// the app's own user.ini ExtraBrowserDocks: CertiFried dock pages are taken out, everything else kept as it was
+	{
+		const std::string ini =
+			R"([{"title":"Twitch chat","url":"https://www.twitch.tv/popout/x/chat","uuid":"{1}"},)"
+			R"({"title":"CertiFried Activity","url":"https://certifriedmultitool.com/stream/bot/dock/activity?key=sbk_K","uuid":"{2}"},)"
+			R"({"title":"CertiFried Controls","url":"https://certifriedmultitool.com/stream/bot/dock/controls?key=sbk_K","uuid":"{3}"},)"
+			R"({"title":"CertiFried Chat","url":"https://certifriedmultitool.com/stream/bot/dock/chat?key=sbk_K","uuid":"{4}"}])";
+		const cf::ImportedDocks got = cf::takeCertiFriedDocks(ini);
+		CHECK(got.found);
+		CHECK(got.docks.size() == 3);
+		CHECK(got.docks[0].id == "activity" && got.docks[1].id == "controls" && got.docks[2].id == "chat");
+		CHECK(got.docks[2].url == "https://certifriedmultitool.com/stream/bot/dock/chat?key=sbk_K");
+		const json rest = json::parse(got.remaining);
+		CHECK(rest.is_array() && rest.size() == 1);
+		CHECK(rest[0]["title"] == "Twitch chat" && rest[0]["uuid"] == "{1}");
+		CHECK(got.remaining.find("sbk_") == std::string::npos);
+
+		const cf::ImportedDocks none = cf::takeCertiFriedDocks(R"([{"title":"A","url":"https://a.test/"}])");
+		CHECK(!none.found && none.docks.empty() &&
+		      none.remaining == R"([{"title":"A","url":"https://a.test/"}])");
+		CHECK(!cf::takeCertiFriedDocks("").found);
+		CHECK(!cf::takeCertiFriedDocks("not json").found);
+		CHECK(cf::takeCertiFriedDocks("not json").remaining == "not json");
+		// an unknown dock page kind is still ours (taken out), but only the three known ones are handed over
+		const cf::ImportedDocks odd = cf::takeCertiFriedDocks(
+			R"([{"title":"X","url":"https://certifriedmultitool.com/stream/bot/dock/other?key=sbk_K"},5,{"url":7}])");
+		CHECK(odd.found && odd.docks.empty());
+		CHECK(json::parse(odd.remaining).size() == 2);
+		// a dock page on a non-web address is not a CertiFried dock
+		CHECK(!cf::takeCertiFriedDocks(R"([{"title":"X","url":"file:///C:/stream/bot/dock/chat"}])").found);
+	}
+
+	// remembered between runs: the import was handed to Studio; the shared ukm_db was cleaned once
+	{
+		cf::DockMemory m;
+		m.importDone = true;
+		m.ukmCleaned = true;
+		const cf::DockMemory b = cf::parseDockMemory(cf::dockMemoryText(m));
+		CHECK(b.importDone && b.ukmCleaned && !b.studioPlaced);
+		CHECK(!cf::parseDockMemory("{}").importDone);
+	}
+
+	// external browser launches from the docks: at most one per 2 s, the rest dropped
+	{
+		using clock = std::chrono::steady_clock;
+		const clock::time_point t0{};
+		cf::RateGate gate(std::chrono::milliseconds(2000));
+		CHECK(gate.allow(t0));
+		CHECK(!gate.allow(t0 + std::chrono::milliseconds(1999)));
+		CHECK(gate.allow(t0 + std::chrono::milliseconds(2000)));
+		CHECK(!gate.allow(t0 + std::chrono::milliseconds(2500)));
+		CHECK(gate.allow(t0 + std::chrono::milliseconds(4100)));
+	}
+
+	// the Studio dock's start script: runs while the dock is hidden or tabbed away are not counted
+	{
+		cf::StartAttempts a(3);
+		CHECK(!a.tick(false) && !a.tick(false) && !a.tick(false) && !a.tick(false));
+		CHECK(a.runs() == 0);
+		CHECK(!a.tick(true) && !a.tick(true) && !a.tick(true));
+		CHECK(a.tick(true)); // the 4th shown run: used up
+		a.reset();
+		CHECK(a.runs() == 0 && !a.tick(true));
+	}
+	CHECK(cf::retryDelayMs(0) == 5000 && cf::retryDelayMs(1) == 10000 && cf::retryDelayMs(3) == 40000);
+	CHECK(cf::retryDelayMs(4) == 60000 && cf::retryDelayMs(50) == 60000);
+
+	// pop-ups and middle clicks: the Studio page opens none; a server dock page only http(s)
+	{
+		const std::string s = cf::pageGuardScript(true);
+		const std::string v = cf::pageGuardScript(false);
+		CHECK(s.find("window.open") != std::string::npos && s.find("auxclick") != std::string::npos);
+		CHECK(s.find("__cfGuard") != std::string::npos);
+		CHECK(v.find("/^https?:/i") != std::string::npos);
+		CHECK(s != v);
+	}
+
+	// a server dock page whose key was replaced or removed (the server's 401 "denied" page)
+	CHECK(std::string(cf::kDockDeniedTitle) == "CertiFried · CertiFried");
+	CHECK(cf::deniedProbeScript().find("replaced or removed") != std::string::npos);
+	CHECK(cf::deniedProbeScript().find(cf::kDockStatePrefix) != std::string::npos);
 
 	return CHECK_RESULT();
 }

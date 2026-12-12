@@ -69,7 +69,7 @@ public:
 		std::function<void(const std::string &method, const nlohmann::json &params, Reply reply)> request;
 		// Engine events other than engine.log (engine.ready, dialog.error, ...).
 		std::function<void(const std::string &event, const nlohmann::json &data)> event;
-		// engine.ready, with that engine's page port (0 when unusable) and token, for the Studio dock's /auth URL
+		// engine.ready, with that engine's page port (0 when unusable) and token, for the Studio dock's sign-in script
 		// (Task 2.7). Called before `event`. Never log the token.
 		std::function<void(int httpPort, const std::string &token)> ready;
 		// 3 failures in 10 minutes: show `text` without blocking anything.
@@ -95,7 +95,7 @@ public:
 	bool sendPcm(float level, const std::int16_t *samples);
 
 	EngineStatus status() const;
-	// The running engine's token (for the dock's /auth URL, Task 2.7); empty while none runs. Never log it.
+	// The running engine's token (the Studio dock gets it through Callbacks::ready); empty while none runs. Never log it.
 	std::string token() const;
 
 private:

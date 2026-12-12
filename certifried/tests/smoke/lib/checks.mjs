@@ -1,4 +1,5 @@
 // Pure helpers for the smoke test. No I/O so every one can be unit tested with fixtures.
+import { createHash } from 'node:crypto';
 
 // Hybrid MP4 (and plain MP4) starts with a box: 4-byte size, then 'ftyp'.
 export function isHybridMp4Header(buf) {
@@ -125,7 +126,8 @@ export function dockCheck({ dock, probe, expectedTitle }) {
 
 // Task 2.7: things that must never be written to disk, found in a file's text (read as latin1): studio-engine's
 // /auth?t=<64 hex> (Chromium keeps visited addresses in History, Top Sites and ukm_db, so the token must never be in
-// one) and the dock's session cookie cf_t_<port> (the bridge deletes it from the dock's own store at exit).
+// one) and the dock's session cookie cf_t_<port> (the docks' browser storage is in memory only). scanSecrets also
+// looks for this run's tokens and dock keys by hash.
 export function secretHits(text) {
   const s = String(text ?? '');
   const hits = [];
@@ -165,4 +167,49 @@ export function serverDocksCheck({ added, memoryText, cleared }) {
   if (JSON.stringify(ids) !== JSON.stringify(['activity', 'chat'])) return fail(`docks.json does not list activity and chat (${JSON.stringify(ids)})`);
   if ((cleared ?? []).length) return fail(`still there after []: ${cleared.join(', ')}`);
   return { pass: true, detail: `${want.join(', ')} made, remembered without addresses, then removed` };
+}
+
+// Task 2.7 fix round 1: secrets found in one file's bytes. hashes: SHA-256 (hex, of the UTF-8 text) of every
+// studio-engine token and dock key the bridge saw this run (smoke vendor "secrets"); raw: made-up test keys, matched
+// as they are. The bytes are read as Latin-1 and as UTF-16LE (both byte alignments). Candidates: every token-shaped run
+// [A-Za-z0-9_-]{16,256}, every 64-hex window inside a run (studio-engine tokens), and every "sbk_" key prefix of 5 to
+// 68 characters inside a run (dock keys), so a secret is found also when other letters touch it.
+export function scanSecrets(buf, { hashes = new Set(), raw = [] } = {}) {
+  const labels = new Set();
+  const texts = [buf.toString('latin1'), buf.toString('utf16le')];
+  if (buf.length > 1) texts.push(buf.subarray(1).toString('utf16le'));
+  const sha = (s) => createHash('sha256').update(s, 'utf8').digest('hex');
+  for (const text of texts) {
+    for (const hit of secretHits(text)) labels.add(hit);
+    for (const r of raw) if (r && text.includes(r)) labels.add('known test key');
+    if (!hashes.size) continue;
+    for (const m of text.matchAll(/[A-Za-z0-9_-]{16,}/g)) {
+      const run = m[0];
+      const candidates = [];
+      if (run.length <= 256) candidates.push(run);
+      if (run.length <= 4096) {
+        for (const h of run.matchAll(/(?=([0-9a-f]{64}))/g)) candidates.push(h[1]);
+      }
+      for (let at = run.indexOf('sbk_'); at !== -1; at = run.indexOf('sbk_', at + 1)) {
+        for (let len = 5; len <= 68 && at + len <= run.length; len++) candidates.push(run.slice(at, at + len));
+      }
+      if (candidates.some((c) => hashes.has(sha(c)))) labels.add('secret of this run');
+    }
+  }
+  const order = ['auth token', 'session cookie', 'known test key', 'secret of this run'];
+  return order.filter((l) => labels.has(l));
+}
+
+// Task 2.7 fix round 1: the server docks with the test's own local dock pages (smoke vendor docks-set-local): chat's
+// page loaded, activity's page is the server's "denied" page (the dock offers "Reconnect docks"), the pages were asked
+// for with the made-up key, and docks.set [] removed them again.
+export function localDocksCheck({ started, docks, requests, key, cleared }) {
+  const fail = (detail) => ({ pass: false, detail });
+  if (!started) return fail('docks-set-local not started');
+  const byName = Object.fromEntries((docks ?? []).map((d) => [d.name, d]));
+  if (!byName['certifried-chat']?.loaded) return fail('chat did not load its page');
+  if (!byName['certifried-activity']?.denied) return fail('activity was not seen as denied');
+  if (!(requests ?? []).some((r) => r.includes(`key=${key}`))) return fail('the local dock pages were never asked for');
+  if ((cleared ?? []).length) return fail(`still there after []: ${cleared.join(', ')}`);
+  return { pass: true, detail: 'chat loaded, activity showed "Reconnect docks" for its denied key, then removed' };
 }

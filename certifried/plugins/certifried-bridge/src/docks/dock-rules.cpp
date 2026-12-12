@@ -221,7 +221,7 @@ bool isPageTitle(const std::string &title)
 	return !(oneWord && trimmed.find_first_of(":/") != std::string::npos);
 }
 
-std::string parseDocksSet(const json &params, std::vector<ServerDock> &out)
+std::string parseDocksSet(const json &params, std::vector<ServerDock> &out, std::string *notice)
 {
 	if (!params.is_object()) {
 		return "docks.set needs {docks:[...]}";
@@ -251,13 +251,98 @@ std::string parseDocksSet(const json &params, std::vector<ServerDock> &out)
 		if (!title || !validTitle(*title)) {
 			return "a dock title is empty, too long or has control characters";
 		}
-		if (!url || !validDockUrl(*url)) {
+		if (!url || (!url->empty() && !validDockUrl(*url))) {
 			return "a dock address is not a CertiFried dock page";
 		}
 		docks.push_back({*id, *title, *url});
 	}
+	std::string text;
+	const auto n = params.find("notice");
+	if (n != params.end() && !n->is_null()) {
+		if (!n->is_string()) {
+			return "notice is not text";
+		}
+		text = n->get<std::string>();
+		if (text.size() > 200 ||
+		    std::any_of(text.begin(), text.end(), [](char c) { return isControl((unsigned char)c); })) {
+			return "notice is too long or has control characters";
+		}
+	}
 	out = std::move(docks);
+	if (notice) {
+		*notice = std::move(text);
+	}
 	return std::string();
+}
+
+std::string dockKeyOf(const std::string &url)
+{
+	const std::size_t q = url.find('?');
+	if (q == std::string::npos) {
+		return std::string();
+	}
+	const std::size_t end = url.find('#', q);
+	const std::string query = url.substr(q + 1, end == std::string::npos ? std::string::npos : end - q - 1);
+	std::size_t pos = 0;
+	while (pos <= query.size()) {
+		const std::size_t amp = query.find('&', pos);
+		const std::string part = query.substr(pos, amp == std::string::npos ? std::string::npos : amp - pos);
+		if (part.rfind("key=", 0) == 0) {
+			const std::string value = part.substr(4);
+			if (value.size() < 5 || value.size() > 68 || value.rfind("sbk_", 0) != 0) {
+				return std::string();
+			}
+			for (char c : value) {
+				if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+				      c == '_' || c == '-')) {
+					return std::string();
+				}
+			}
+			return value;
+		}
+		if (amp == std::string::npos) {
+			break;
+		}
+		pos = amp + 1;
+	}
+	return std::string();
+}
+
+ImportedDocks takeCertiFriedDocks(const std::string &extraBrowserDocks)
+{
+	ImportedDocks out;
+	out.remaining = extraBrowserDocks;
+	const json list = json::parse(extraBrowserDocks, nullptr, false);
+	if (!list.is_array()) {
+		return out;
+	}
+	json kept = json::array();
+	std::set<std::string> seen;
+	for (const json &entry : list) {
+		const std::string *url = entry.is_object() ? stringField(entry, "url") : nullptr;
+		const std::size_t at = url ? url->find(kDockPath) : std::string::npos;
+		if (!url || urlOrigin(*url).empty() || at == std::string::npos) {
+			kept.push_back(entry);
+			continue;
+		}
+		out.found = true;
+		const std::size_t start = at + std::char_traits<char>::length(kDockPath);
+		const std::string kind = url->substr(start, url->find_first_of("/?#", start) - start);
+		if ((kind == "activity" || kind == "controls" || kind == "chat") && seen.insert(kind).second) {
+			const std::string *title = stringField(entry, "title");
+			out.docks.push_back({kind, title && validTitle(*title) ? *title : "CertiFried", *url});
+		}
+	}
+	if (out.found) {
+		std::sort(out.docks.begin(), out.docks.end(), [](const ServerDock &a, const ServerDock &b) {
+			auto rank = [](const std::string &k) {
+				return k == "activity" ? 0 : k == "controls" ? 1 : 2;
+			};
+			return rank(a.id) < rank(b.id);
+		});
+		out.remaining = kept.dump();
+	}
+	return out;
 }
 
 std::string serverDockObjectName(const std::string &id)
@@ -271,7 +356,13 @@ std::string dockMemoryText(const DockMemory &memory)
 	for (const ServerDock &d : memory.serverDocks) {
 		docks.push_back(json{{"id", d.id}, {"title", d.title}}); // never the URL (it holds the dock key)
 	}
-	return json{{"version", 1}, {"studioPlaced", memory.studioPlaced}, {"serverDocks", docks}}.dump(2) + "\n";
+	return json{{"version", 1},
+		    {"studioPlaced", memory.studioPlaced},
+		    {"importDone", memory.importDone},
+		    {"ukmCleaned", memory.ukmCleaned},
+		    {"serverDocks", docks}}
+		       .dump(2) +
+	       "\n";
 }
 
 DockMemory parseDockMemory(const std::string &text)
@@ -281,8 +372,13 @@ DockMemory parseDockMemory(const std::string &text)
 	if (!j.is_object()) {
 		return memory;
 	}
-	const auto placed = j.find("studioPlaced");
-	memory.studioPlaced = placed != j.end() && placed->is_boolean() && placed->get<bool>();
+	const auto flag = [&j](const char *key) {
+		const auto it = j.find(key);
+		return it != j.end() && it->is_boolean() && it->get<bool>();
+	};
+	memory.studioPlaced = flag("studioPlaced");
+	memory.importDone = flag("importDone");
+	memory.ukmCleaned = flag("ukmCleaned");
 	const auto docks = j.find("serverDocks");
 	if (docks == j.end() || !docks->is_array()) {
 		return memory;
@@ -303,6 +399,52 @@ DockMemory parseDockMemory(const std::string &text)
 		memory.serverDocks.push_back({*id, *title, std::string()});
 	}
 	return memory;
+}
+
+bool RateGate::allow(std::chrono::steady_clock::time_point now)
+{
+	if (any_ && now - last_ < gap_) {
+		return false;
+	}
+	any_ = true;
+	last_ = now;
+	return true;
+}
+
+bool StartAttempts::tick(bool visible)
+{
+	if (!visible) {
+		return false;
+	}
+	return ++runs_ > limit_;
+}
+
+int retryDelayMs(int attempt)
+{
+	return std::min(60000, 5000 << std::min(std::max(attempt, 0), 4));
+}
+
+std::string pageGuardScript(bool studio)
+{
+	// Capture phase, before the page's own handlers; idempotent per document.
+	const std::string allowed = studio ? "function(){return false;}"
+					   : "function(u){return /^https?:/i.test(String(u));}";
+	return "(function(){if(window.__cfGuard)return;window.__cfGuard=1;var ok=" + allowed +
+	       ";var open=window.open;"
+	       "window.open=function(u){return ok(u)?open.apply(window,arguments):null;};"
+	       "var link=function(e){var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;return a;};"
+	       "document.addEventListener('click',function(e){var a=link(e);if(!a)return;"
+	       "var away=(a.target&&a.target!=='_self')||e.ctrlKey||e.shiftKey||e.metaKey;"
+	       "if(away&&!ok(a.href))e.preventDefault();},true);"
+	       "document.addEventListener('auxclick',function(e){var a=link(e);if(a&&!ok(a.href))e.preventDefault();},"
+	       "true);})();";
+}
+
+std::string deniedProbeScript()
+{
+	return std::string("(function(){var s=document.querySelector('.dock-state');"
+			   "if(s&&/replaced or removed/i.test(s.textContent||''))document.title='") +
+	       kDockStatePrefix + "denied';})();";
 }
 
 std::string smokeProbeScript()

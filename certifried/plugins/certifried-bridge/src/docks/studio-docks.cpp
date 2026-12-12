@@ -4,11 +4,13 @@
 #include <obs-frontend-api.h>
 #include <obs-module.h>
 
+#include <QCryptographicHash>
 #include <QDockWidget>
 #include <QFile>
 #include <QGuiApplication>
 #include <QLabel>
 #include <QMainWindow>
+#include <QPushButton>
 #include <QSaveFile>
 #include <QScreen>
 #include <QSystemTrayIcon>
@@ -17,19 +19,20 @@
 
 #include <algorithm>
 #include <set>
+#include <system_error>
 
 namespace cf {
 
 namespace {
 
-constexpr int kFallbackMs = 8000; // a page that never sets a title of its own is shown after this
-constexpr int kRetryFirstMs = 5000;
-constexpr int kHiddenHeight = 1; // the page's widget while the status text shows
-constexpr int kStallMs = 4000;   // a shown page that has not started loading by then gets its browser made again
+constexpr int kFallbackMs = 8000; // a page (not Studio's) that never sets a title of its own is shown after this
+constexpr int kHiddenHeight = 1;  // the page's widget while the status text shows
+constexpr int kStallMs = 4000;    // a shown page that has not started loading by then gets its browser made again
 constexpr int kMaxRemakes = 5;
 constexpr int kStartScriptMs = 250;
-constexpr int kStartScriptRuns = 60; // 15 s
-constexpr int kRetryMaxMs = 60000;
+constexpr int kStartScriptRuns = 60; // 15 s of shown runs
+constexpr int kReconnectWaitMs = 20000;
+// The docks' old on-disk stores (betas up to 33.0.3-cf.57); the stores are now in memory only (Docks::cookies).
 constexpr const char *kStudioCookies = "certifried_studio_dock";
 constexpr const char *kServerCookies = "certifried_server_docks";
 
@@ -37,9 +40,18 @@ const QString kOpening = QStringLiteral("Opening…");
 const QString kStudioOpening = QStringLiteral("Opening Studio…");
 const QString kStudioWaiting = QStringLiteral("Studio is starting…");
 const QString kNoBrowser = QStringLiteral("This dock needs the app's browser module, which did not load.");
+const QString kStudioNoStore =
+	QStringLiteral("Studio couldn't open its private browser storage. It tries again when Studio restarts.");
+const QString kServerNoStore = QStringLiteral("This dock couldn't open its private browser storage.");
 const QString kServerWaiting =
 	QStringLiteral("Waiting for Studio. Studio fills this dock once it is connected to CertiFried.");
 const QString kDidNotLoad = QStringLiteral("This page did not load. Trying again…");
+const QString kNotSetUp = QStringLiteral("CertiFried docks are not set up yet.");
+const QString kDenied = QStringLiteral("This dock's key was replaced or removed.");
+const QString kAsking = QStringLiteral("Asking CertiFried for a new dock key…");
+const QString kNoAnswer = QStringLiteral("Studio did not answer. Try again in a moment.");
+const QString kSetUpButton = QStringLiteral("Set up CertiFried docks");
+const QString kReconnectButton = QStringLiteral("Reconnect docks");
 
 QMainWindow *mainWindow()
 {
@@ -51,11 +63,14 @@ QMainWindow *mainWindow()
 // ---------------------------------------------------------------------------------------------------------------------
 // DockPage
 
-DockPage::DockPage(const std::string &name, const QString &waitingText, OpenExternal openExternal, QWidget *parent)
+DockPage::DockPage(const std::string &name, bool studioPage, const QString &waitingText, OpenExternal openExternal,
+		   QWidget *parent)
 	: QWidget(parent),
 	  openExternal_(std::move(openExternal)),
 	  name_(name),
-	  waitingText_(waitingText)
+	  studioPage_(studioPage),
+	  waitingText_(waitingText),
+	  attempts_(kStartScriptRuns)
 {
 	auto *layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
@@ -69,21 +84,24 @@ DockPage::DockPage(const std::string &name, const QString &waitingText, OpenExte
 	label_->setMinimumSize(80, 40);
 	layout->addWidget(label_, 1);
 
+	action_ = new QPushButton(this);
+	action_->hide();
+	connect(action_, &QPushButton::clicked, this, [this]() {
+		if (onAction_) {
+			onAction_();
+		}
+	});
+	layout->addWidget(action_, 0, Qt::AlignHCenter);
+	layout->addSpacing(8);
+
 	retry_ = new QTimer(this);
 	retry_->setSingleShot(true);
 	connect(retry_, &QTimer::timeout, this, [this]() {
-		if (!browser_ || !failed_) {
+		if (!isVisible()) {
+			retryWhenShown_ = true; // hidden or tabbed away: tried as soon as it shows
 			return;
 		}
-		failed_ = false;
-		awaiting_ = true;
-		started_ = false;
-		browser_->setURL(url_);
-		fallback_->start(kFallbackMs);
-		if (!startScript_.empty()) {
-			startRuns_ = 0;
-			start_->start();
-		}
+		retryNow();
 	});
 
 	start_ = new QTimer(this);
@@ -93,22 +111,25 @@ DockPage::DockPage(const std::string &name, const QString &waitingText, OpenExte
 			start_->stop();
 			return;
 		}
-		if (++startRuns_ > kStartScriptRuns) {
+		const bool shown = browser_->isVisible();
+		if (attempts_.tick(shown)) {
 			start_->stop();
 			loadFailed();
 			return;
 		}
-		browser_->executeJavaScript(startScript_);
+		if (shown) {
+			browser_->executeJavaScript(startScript_);
+		}
 	});
 
 	stall_ = new QTimer(this);
 	stall_->setSingleShot(true);
 	connect(stall_, &QTimer::timeout, this, &DockPage::checkStarted);
 
+	// A page (not Studio's) that started loading its own site but never set a title is shown anyway. One that never
+	// started (its dock is hidden, so obs-browser has not made the browser yet) keeps waiting.
 	fallback_ = new QTimer(this);
 	fallback_->setSingleShot(true);
-	// A page that started loading its own site but never set a title is shown anyway. One that never started (its
-	// dock is hidden, so obs-browser has not made the browser yet) keeps waiting: its first title shows it.
 	connect(fallback_, &QTimer::timeout, this, [this]() {
 		if (awaiting_ && !failed_ && started_ && startScript_.empty()) {
 			reveal();
@@ -120,6 +141,16 @@ DockPage::DockPage(const std::string &name, const QString &waitingText, OpenExte
 
 DockPage::~DockPage() = default;
 
+void DockPage::showEvent(QShowEvent *event)
+{
+	QWidget::showEvent(event);
+	if (failed_ || retryWhenShown_) {
+		// a page that failed while its dock was hidden or tabbed away (or is waiting for its next try): try it now
+		retry_->stop();
+		retryNow();
+	}
+}
+
 void DockPage::showStatus(const QString &text)
 {
 	retry_->stop();
@@ -128,6 +159,8 @@ void DockPage::showStatus(const QString &text)
 	start_->stop();
 	awaiting_ = false;
 	loaded_ = false;
+	failed_ = false;
+	retryWhenShown_ = false;
 	statusText_ = text.isEmpty() ? waitingText_ : text;
 	label_->setText(statusText_);
 	label_->show();
@@ -139,6 +172,20 @@ void DockPage::showStatus(const QString &text)
 	emit changed();
 }
 
+void DockPage::showAction(const QString &text, std::function<void()> onClick)
+{
+	onAction_ = std::move(onClick);
+	action_->setText(text);
+	action_->setEnabled(true);
+	action_->show();
+}
+
+void DockPage::hideAction()
+{
+	onAction_ = nullptr;
+	action_->hide();
+}
+
 void DockPage::open(QCef *cef, QCefCookieManager *cookies, const std::string &url, const std::string &allowedOrigin,
 		    const std::string &homeUrl, const std::string &startScript)
 {
@@ -147,15 +194,18 @@ void DockPage::open(QCef *cef, QCefCookieManager *cookies, const std::string &ur
 		return;
 	}
 	retry_->stop();
+	hideAction();
 	cef_ = cef;
 	cookies_ = cookies;
 	url_ = url;
 	allowedOrigin_ = allowedOrigin;
 	homeUrl_ = homeUrl;
 	startScript_ = startScript;
-	startRuns_ = 0;
+	attempts_.reset();
 	failed_ = false;
 	loaded_ = false;
+	denied_ = false;
+	retryWhenShown_ = false;
 	awaiting_ = true;
 	started_ = false;
 	if (!browser_) {
@@ -186,8 +236,8 @@ bool DockPage::makeBrowser()
 		return false;
 	}
 	browser_->setMaximumHeight(kHiddenHeight);
-	layout()->addWidget(browser_);
-	static_cast<QVBoxLayout *>(layout())->setStretchFactor(browser_, 1);
+	auto *box = static_cast<QVBoxLayout *>(layout());
+	box->addWidget(browser_, 1);
 	// Queued, as the frontend's own browser docks do: obs-browser emits these from CEF's threads. By name, so the
 	// connection does not depend on this module's own moc copy of QCefWidget.
 	const bool urlOk =
@@ -201,9 +251,9 @@ bool DockPage::makeBrowser()
 	return true;
 }
 
-// obs-browser makes the page's browser the first time its widget is shown, once only. When the cookie store is new,
-// CEF may not have its request context ready yet and the browser is not made at all (no navigation ever starts).
-// A shown page that has not started loading after kStallMs gets a new widget (at most kMaxRemakes times).
+// obs-browser makes the page's browser the first time its widget is shown, once only. When CEF's request context is
+// not ready yet the browser is not made at all (no navigation ever starts). A shown page that has not started
+// loading after kStallMs gets a new widget (at most kMaxRemakes times).
 void DockPage::checkStarted()
 {
 	if (!awaiting_ || started_ || failed_ || !browser_) {
@@ -234,12 +284,21 @@ void DockPage::runScript(const std::string &script)
 	}
 }
 
+void DockPage::leave()
+{
+	if (onLeave_) {
+		onLeave_();
+	} else {
+		browser_->setURL(homeUrl_);
+	}
+}
+
 void DockPage::onUrl(const QString &url)
 {
 	if (!browser_) {
 		return;
 	}
-	const std::string u = url.toStdString(); // may hold the token: never logged
+	const std::string u = url.toStdString(); // may hold a dock key: never logged
 	urlEvents_++;
 	emit changed();
 	const Navigation nav = classifyNavigation(u, allowedOrigin_);
@@ -251,6 +310,8 @@ void DockPage::onUrl(const QString &url)
 			fallback_->start(kFallbackMs);
 		}
 	}
+	// obs-browser reports a subframe's navigation like the main frame's. The Studio page cannot have frames (its CSP
+	// default-src 'none' covers frame-src), and the CertiFried dock pages have none.
 	switch (nav) {
 	case Navigation::Allowed:
 	case Navigation::Blank:
@@ -266,13 +327,13 @@ void DockPage::onUrl(const QString &url)
 		if (openExternal_) {
 			openExternal_(u);
 		}
-		browser_->setURL(homeUrl_);
+		leave();
 		return;
 	case Navigation::Blocked:
 		blog(LOG_INFO,
 		     "[certifried-bridge] the dock '%s' tried to open something that is not a web page; refused",
 		     name_.c_str());
-		browser_->setURL(homeUrl_);
+		leave();
 		return;
 	}
 }
@@ -282,9 +343,24 @@ void DockPage::onTitle(const QString &title)
 	emit titleSeen(title);
 	titleEvents_++;
 	const std::string t = title.toStdString();
+	if (t.rfind(kDockStatePrefix, 0) == 0) {
+		if (t == std::string(kDockStatePrefix) + "denied" && !studioPage_ && !denied_) {
+			denied_ = true;
+			emit deniedPage();
+		}
+		emit changed();
+		return;
+	}
 	// Never a URL as the title: CEF shows the address (which may hold the token) while a page has none.
 	if (!failed_ && t.rfind(kSmokeProbePrefix, 0) != 0 && isPageTitle(t)) {
 		pageTitle_ = title;
+		if (browser_) {
+			// every page this dock shows: no pop-ups or middle clicks the bridge cannot check (pageGuardScript)
+			browser_->executeJavaScript(pageGuardScript(studioPage_));
+			if (!studioPage_ && t == kDockDeniedTitle) {
+				browser_->executeJavaScript(deniedProbeScript());
+			}
+		}
 		if (awaiting_) {
 			reveal(); // emits changed()
 			return;
@@ -306,6 +382,7 @@ void DockPage::reveal()
 	start_->stop();
 	statusText_.clear();
 	label_->hide();
+	hideAction();
 	if (browser_) {
 		browser_->setMaximumHeight(QWIDGETSIZE_MAX);
 	}
@@ -330,17 +407,34 @@ void DockPage::loadFailed()
 
 void DockPage::retryLater()
 {
-	const int ms = std::min(kRetryMaxMs, kRetryFirstMs << std::min(retries_, 4));
-	retries_++;
+	const int ms = retryDelayMs(retries_++);
 	blog(LOG_INFO, "[certifried-bridge] the dock '%s' did not load its page; trying again in %d s", name_.c_str(),
 	     ms / 1000);
 	retry_->start(ms);
 }
 
+void DockPage::retryNow()
+{
+	if (!browser_ || !failed_) {
+		return;
+	}
+	retryWhenShown_ = false;
+	failed_ = false;
+	awaiting_ = true;
+	started_ = false;
+	attempts_.reset();
+	browser_->setURL(url_);
+	fallback_->start(kFallbackMs);
+	stall_->start(kStallMs);
+	if (!startScript_.empty()) {
+		start_->start();
+	}
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Docks
 
-Docks::Docks(Setup setup) : setup_(std::move(setup))
+Docks::Docks(Setup setup) : setup_(std::move(setup)), context_(std::make_unique<QObject>())
 {
 	QFile file(QString::fromStdWString(setup_.memoryFile.wstring()));
 	if (file.open(QIODevice::ReadOnly)) {
@@ -352,17 +446,27 @@ Docks::Docks(Setup setup) : setup_(std::move(setup))
 		blog(LOG_WARNING,
 		     "[certifried-bridge] obs-browser is not loaded; the CertiFried docks cannot show pages");
 	}
+	cleanOldStores();
 
 	if (setup_.studio) {
 		// The Studio page may hand only CertiFried links to the browser (Electron Studio's rule).
 		auto open = setup_.openExternal;
-		studio_ = addDock(kStudioDockId, kStudioDockTitle, cef_ ? kStudioWaiting : kNoBrowser,
+		studio_ = addDock(kStudioDockId, true, kStudioDockTitle, cef_ ? kStudioWaiting : kNoBrowser,
 				  [open](const std::string &url) {
 					  if (open && studioMayOpenExternally(url)) {
 						  open(url);
 					  }
 				  });
 		if (studio_) {
+			studio_->setLeaveHandler([this]() {
+				blog(LOG_INFO,
+				     "[certifried-bridge] the Studio page left its own site; opening Studio again "
+				     "with a new session");
+				if (studioCookies_) {
+					studioCookies_->DeleteCookies(std::string(), std::string());
+				}
+				openStudio();
+			});
 			QObject::connect(studio_, &DockPage::titleSeen, studio_, [this](const QString &title) {
 				if (!setup_.smoke) {
 					return;
@@ -380,7 +484,8 @@ Docks::Docks(Setup setup) : setup_(std::move(setup))
 		}
 	}
 	for (const ServerDock &d : memory_.serverDocks) {
-		if (DockPage *page = addDock(serverDockObjectName(d.id), d.title, cef_ ? kServerWaiting : kNoBrowser)) {
+		if (DockPage *page =
+			    addDock(serverDockObjectName(d.id), false, d.title, cef_ ? kServerWaiting : kNoBrowser)) {
 			server_[d.id] = ServerEntry{d.title, std::string(), page};
 		}
 	}
@@ -392,10 +497,41 @@ Docks::~Docks()
 	close();
 }
 
-DockPage *Docks::addDock(const std::string &id, const std::string &title, const QString &waiting,
+// Betas up to 33.0.3-cf.57 kept the docks' storage on disk, where Chromium wrote visited addresses (with the token or
+// a dock key) to History, Top Sites and obs-browser's shared segmentation_platform\ukm_db. The stores are in memory
+// now; what those betas left is deleted here, before CEF runs (obs-browser starts it on first use, after this).
+void Docks::cleanOldStores()
+{
+	if (setup_.obsBrowserDir.empty()) {
+		return;
+	}
+	std::error_code ec;
+	int removed = 0;
+	for (const char *store : {kStudioCookies, kServerCookies}) {
+		const auto dir = setup_.obsBrowserDir / store;
+		if (std::filesystem::exists(dir, ec)) {
+			removed += (int)std::filesystem::remove_all(dir, ec) > 0;
+		}
+	}
+	if (!memory_.ukmCleaned && (!cef_ || !cef_->initialized())) {
+		const auto ukm = setup_.obsBrowserDir / L"segmentation_platform" / L"ukm_db";
+		ec.clear();
+		std::filesystem::remove_all(ukm, ec);
+		if (!ec) {
+			memory_.ukmCleaned = true; // a metrics cache: nothing anyone sees is lost
+			saveMemory();
+		}
+	}
+	if (removed) {
+		blog(LOG_INFO, "[certifried-bridge] cleared the CertiFried docks' old on-disk browser storage");
+	}
+}
+
+DockPage *Docks::addDock(const std::string &id, bool studioPage, const std::string &title, const QString &waiting,
 			 DockPage::OpenExternal openExternal)
 {
-	auto *page = new DockPage(id, waiting, openExternal ? std::move(openExternal) : setup_.openExternal);
+	auto *page =
+		new DockPage(id, studioPage, waiting, openExternal ? std::move(openExternal) : setup_.openExternal);
 	page->setMinimumSize(80, 80);
 	if (!obs_frontend_add_dock_by_id(id.c_str(), title.c_str(), page)) {
 		blog(LOG_WARNING, "[certifried-bridge] the dock '%s' could not be added", id.c_str());
@@ -403,6 +539,19 @@ DockPage *Docks::addDock(const std::string &id, const std::string &title, const 
 		return nullptr;
 	}
 	QObject::connect(page, &DockPage::changed, page, [this]() { updateSmoke(); });
+	if (!studioPage) {
+		QObject::connect(page, &DockPage::deniedPage, page, [this, page]() {
+			for (auto &entry : server_) {
+				if (entry.second.page == page) {
+					blog(LOG_INFO,
+					     "[certifried-bridge] the CertiFried dock '%s' says its dock key was "
+					     "replaced or removed",
+					     entry.first.c_str());
+					showDenied(entry.second);
+				}
+			}
+		});
+	}
 	return page;
 }
 
@@ -414,12 +563,11 @@ QDockWidget *Docks::dockWidget(const std::string &id) const
 
 void Docks::finishedLoading()
 {
-	// Start CEF and make the cookie stores now, so that their request contexts are ready before the first page opens.
+	// Start CEF and make the private stores now, so that their request contexts are ready before a page opens.
 	if (studio_ || !server_.empty()) {
 		whenBrowserReady([this]() {
-			if (studio_ && cookies(studioCookies_, kStudioCookies)) {
-				// Session cookies of an engine that is gone are worth nothing; none is left from an earlier run.
-				studioCookies_->DeleteCookies(std::string(), std::string());
+			if (studio_) {
+				cookies(studioCookies_, kStudioCookies);
 			}
 			cookies(serverCookies_, kServerCookies);
 		});
@@ -464,38 +612,52 @@ void Docks::engineReady(int port, const std::string &token)
 	if (!studio_ || closed_) {
 		return;
 	}
-	const std::string url = studioStartUrl(port);
-	const std::string script = studioAuthScript(port, token); // holds the token: never logged
-	if (url.empty() || script.empty()) {
+	if (studioStartUrl(port).empty() || studioAuthScript(port, token).empty()) {
 		blog(LOG_WARNING, "[certifried-bridge] studio-engine gave no usable page port; the Studio dock waits");
 		return;
 	}
-	if (!cef_) {
+	studioPort_ = port;
+	studioToken_ = token;
+	addSecret(token);
+	openStudio();
+}
+
+void Docks::openStudio()
+{
+	if (!studio_ || closed_ || !cef_ || !studioPort_) {
 		return;
 	}
-	studioPort_ = port;
 	studio_->showStatus(kStudioOpening);
 	QPointer<DockPage> page = studio_;
-	whenBrowserReady([this, page, url, script, port]() {
+	const int port = studioPort_;
+	whenBrowserReady([this, page, port]() {
 		if (!page || closed_ || port != studioPort_) {
 			return; // a newer engine.ready came first
 		}
 		QCefCookieManager *store = cookies(studioCookies_, kStudioCookies);
-		page->open(cef_, store, url, studioOrigin(port), studioPageUrl(port), script);
-		blog(LOG_INFO,
-		     "[certifried-bridge] the Studio dock opens Studio's page on port %d (own cookie store: %s)", port,
-		     store ? "yes" : "no");
+		if (!store) {
+			page->showStatus(
+				kStudioNoStore); // never in the shared store; the next engine.ready tries again
+			return;
+		}
+		page->open(cef_, store, studioStartUrl(port), studioOrigin(port), studioPageUrl(port),
+			   studioAuthScript(port, studioToken_));
+		blog(LOG_INFO, "[certifried-bridge] the Studio dock opens Studio's page on port %d (private storage)",
+		     port);
 	});
 }
 
-void Docks::setServerDocks(const std::vector<ServerDock> &docks)
+void Docks::setServerDocks(const std::vector<ServerDock> &docks, const std::string &notice)
 {
 	if (closed_) {
 		return;
 	}
+	notice_ = notice;
+	reconnecting_ = false;
 	std::set<std::string> keep;
 	for (const ServerDock &d : docks) {
 		keep.insert(d.id);
+		addSecret(dockKeyOf(d.url));
 		auto it = server_.find(d.id);
 		if (it == server_.end() || !it->second.page) {
 			if (it != server_.end()) {
@@ -503,7 +665,7 @@ void Docks::setServerDocks(const std::vector<ServerDock> &docks)
 				server_.erase(it);
 			}
 			DockPage *page =
-				addDock(serverDockObjectName(d.id), d.title, cef_ ? kServerWaiting : kNoBrowser);
+				addDock(serverDockObjectName(d.id), false, d.title, cef_ ? kServerWaiting : kNoBrowser);
 			if (!page) {
 				continue;
 			}
@@ -515,11 +677,24 @@ void Docks::setServerDocks(const std::vector<ServerDock> &docks)
 			}
 			it->second.title = d.title;
 		}
-		if (it->second.url == d.url || !cef_) {
+		ServerEntry &entry = it->second;
+		if (!cef_) {
 			continue;
 		}
-		it->second.url = d.url;
-		QPointer<DockPage> page = it->second.page;
+		if (d.url.empty()) {
+			entry.url.clear();
+			showNotSetUp(entry);
+			continue;
+		}
+		if (entry.url == d.url) {
+			if (entry.page->denied()) {
+				showDenied(
+					entry); // the same key again (a reconnect that failed): its notice, the button again
+			}
+			continue;
+		}
+		entry.url = d.url;
+		QPointer<DockPage> page = entry.page;
 		page->showStatus(kOpening);
 		const std::string url = d.url; // holds the dock key: never logged
 		whenBrowserReady([this, page, url]() {
@@ -527,6 +702,10 @@ void Docks::setServerDocks(const std::vector<ServerDock> &docks)
 				return;
 			}
 			QCefCookieManager *store = cookies(serverCookies_, kServerCookies);
+			if (!store) {
+				page->showStatus(kServerNoStore);
+				return;
+			}
 			page->open(cef_, store, url, urlOrigin(url), url);
 		});
 	}
@@ -548,6 +727,59 @@ void Docks::setServerDocks(const std::vector<ServerDock> &docks)
 	}
 	saveMemory();
 	updateSmoke();
+}
+
+void Docks::showNotSetUp(ServerEntry &entry)
+{
+	if (!entry.page) {
+		return;
+	}
+	entry.page->showStatus(notice_.empty() ? kNotSetUp : QString::fromStdString(notice_));
+	entry.page->showAction(kSetUpButton, [this]() { askReconnect(); });
+}
+
+void Docks::showDenied(ServerEntry &entry)
+{
+	if (!entry.page) {
+		return;
+	}
+	entry.page->showStatus(notice_.empty() ? kDenied
+					       : kDenied + QStringLiteral("\n") + QString::fromStdString(notice_));
+	entry.page->showAction(kReconnectButton, [this]() { askReconnect(); });
+}
+
+// The person's explicit request for a new dock key (Studio never makes one on its own). Studio answers with docks.set:
+// new addresses, or the same ones with a notice saying why not.
+void Docks::askReconnect()
+{
+	if (reconnecting_ || closed_) {
+		return;
+	}
+	reconnecting_ = true;
+	for (auto &entry : server_) {
+		if (entry.second.page && (entry.second.url.empty() || entry.second.page->denied())) {
+			entry.second.page->hideAction();
+			entry.second.page->showStatus(kAsking);
+		}
+	}
+	blog(LOG_INFO, "[certifried-bridge] asked Studio for a new CertiFried dock key (the person chose it)");
+	if (setup_.reconnect) {
+		setup_.reconnect();
+	}
+	QTimer::singleShot(kReconnectWaitMs, context_.get(), [this]() {
+		if (!reconnecting_ || closed_) {
+			return;
+		}
+		reconnecting_ = false;
+		notice_ = kNoAnswer.toStdString();
+		for (auto &entry : server_) {
+			if (entry.second.url.empty()) {
+				showNotSetUp(entry.second);
+			} else if (entry.second.page && entry.second.page->denied()) {
+				showDenied(entry.second);
+			}
+		}
+	});
 }
 
 void Docks::showStudio()
@@ -588,6 +820,13 @@ void Docks::runSmokeProbe()
 	}
 }
 
+void Docks::showServerDock(const std::string &id)
+{
+	if (QDockWidget *dock = dockWidget(serverDockObjectName(id))) {
+		dock->show();
+	}
+}
+
 void Docks::close()
 {
 	if (closed_) {
@@ -608,18 +847,15 @@ void Docks::close()
 		obs_frontend_remove_dock(kStudioDockId);
 	}
 	studio_ = nullptr;
-	if (studioCookies_) {
-		studioCookies_->DeleteCookies(std::string(), std::string()); // Studio's session cookie (cf_t_<port>)
-	}
 	for (QCefCookieManager **store : {&studioCookies_, &serverCookies_}) {
 		if (*store) {
-			(*store)->FlushStore();
-			delete *store;
+			delete *store; // in memory only: nothing to flush
 			*store = nullptr;
 		}
 	}
 	delete cef_;
 	cef_ = nullptr;
+	studioToken_.clear();
 	updateSmoke();
 }
 
@@ -638,7 +874,7 @@ void Docks::whenBrowserReady(std::function<void()> fn)
 	}
 	// CEF starts on its own thread: poll for it instead of blocking the Qt thread in wait_for_browser_init().
 	cef_->init_browser();
-	cefPoll_ = new QTimer(mainWindow());
+	cefPoll_ = new QTimer(context_.get());
 	cefPoll_->setInterval(100);
 	QObject::connect(cefPoll_, &QTimer::timeout, cefPoll_, [this]() {
 		if (closed_ || !cef_ || !cef_->initialized()) {
@@ -656,15 +892,26 @@ void Docks::whenBrowserReady(std::function<void()> fn)
 	cefPoll_->start();
 }
 
+// A private store: obs-browser's create_cookie_manager makes a request context on disk under plugin_config/obs-browser;
+// SetStoragePath("") then replaces it with one whose cache_path is empty, which CEF keeps in memory only (incognito:
+// no History, Top Sites, cookies file or metrics on disk). FlushStore() is false when that context has no cookie
+// manager (CEF could not make it): the store is then refused, never replaced by the shared one.
 QCefCookieManager *Docks::cookies(QCefCookieManager *&slot, const char *storage)
 {
 	if (!slot && cef_) {
-		slot = cef_->create_cookie_manager(storage, false);
-		if (!slot) {
-			blog(LOG_WARNING,
-			     "[certifried-bridge] the cookie store '%s' could not be made; the dock uses the shared one",
+		QCefCookieManager *store = cef_->create_cookie_manager(storage, false);
+		if (store) {
+			store->SetStoragePath(std::string(), false);
+			if (!store->FlushStore()) {
+				delete store;
+				store = nullptr;
+			}
+		}
+		if (!store) {
+			blog(LOG_WARNING, "[certifried-bridge] the private browser storage '%s' could not be made",
 			     storage);
 		}
+		slot = store;
 	}
 	return slot;
 }
@@ -679,16 +926,28 @@ void Docks::saveMemory()
 	}
 }
 
+void Docks::addSecret(const std::string &secret)
+{
+	if (!setup_.smoke || secret.empty()) {
+		return;
+	}
+	const QByteArray hash = QCryptographicHash::hash(QByteArray::fromStdString(secret), QCryptographicHash::Sha256);
+	std::lock_guard<std::mutex> lock(setup_.smoke->mutex);
+	setup_.smoke->secretHashes.insert(hash.toHex().toStdString());
+}
+
 void Docks::updateSmoke()
 {
 	if (!setup_.smoke) {
 		return;
 	}
 	QDockWidget *dock = studio_ ? dockWidget(kStudioDockId) : nullptr;
-	std::vector<std::string> serverDocks;
+	std::vector<DockSmokeState::Server> serverDocks;
 	for (const auto &entry : server_) {
 		if (dockWidget(serverDockObjectName(entry.first))) {
-			serverDocks.push_back(serverDockObjectName(entry.first));
+			serverDocks.push_back({serverDockObjectName(entry.first),
+					       entry.second.page && entry.second.page->loaded(),
+					       entry.second.page && entry.second.page->denied()});
 		}
 	}
 	std::lock_guard<std::mutex> lock(setup_.smoke->mutex);

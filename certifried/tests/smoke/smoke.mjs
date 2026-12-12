@@ -9,13 +9,14 @@
 // TODO(Task 11): verify the virtual camera. The official virtualcam filter only recognises obs64.exe, so our
 // certifried-studio.exe may still list "OBS Virtual Camera" as an input. Deliberately not checked here.
 import { spawn, execFile } from 'node:child_process';
+import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, openSync, readSync, closeSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from '../../tools/measure/lib/obs-client.mjs';
-import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, dockCheck, secretHits, trayCheck, serverDocksCheck, vendorList } from './lib/checks.mjs';
+import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck } from './lib/checks.mjs';
 import { prepareFixture, makePassword } from './lib/fixture.mjs';
 import { parseArgs, formatReport, attachCommand, smokeFileText } from './lib/report.mjs';
 
@@ -221,9 +222,55 @@ async function studioDockCheck(client, child, expectedTitle, totalMs = 60000) {
   return dockCheck({ dock, probe, expectedTitle });
 }
 
-// Task 2.7: the dock's /auth?t=<token> address and its session cookie are never written to disk (OBS ini/json files,
-// obs-browser's profile folders, logs): every file under the config root, after the app has exited.
-function secretsOnDisk(root) {
+// Task 2.7 fix round 1: a stand-in for CertiFried's dock pages on 127.0.0.1 (nothing leaves the PC). chat is a normal
+// dock page; activity is the server's "denied" page (401, "This dock key was replaced or removed", as
+// dashboard/views/stream-bot/dock.ejs renders it). Every request's path is kept.
+function startFakeDockServer() {
+  const requests = [];
+  const page = (title, body) => `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${title} · CertiFried</title></head><body>${body}</body></html>`;
+  const server = createServer((req, res) => {
+    requests.push(req.url);
+    if (req.url.startsWith('/stream/bot/dock/activity')) {
+      res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(page('CertiFried', '<p class="dock-state">This dock key was replaced or removed. In CertiFried Studio choose Add CertiFried docks again.</p>'));
+    } else if (req.url.startsWith('/stream/bot/dock/chat')) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(page('Chat', '<p>chat</p>'));
+    } else {
+      res.writeHead(404); res.end();
+    }
+  });
+  return new Promise((res) => server.listen(0, '127.0.0.1', () => res({ port: server.address().port, requests, close: () => server.close() })));
+}
+
+async function localDocksSmoke(client) {
+  const fake = await startFakeDockServer();
+  try {
+    const r = await smokeVendor(client, 'docks-set-local', { port: fake.port });
+    let docks = [];
+    for (let i = 0; i < 120 && r.started; i++) {
+      docks = (await smokeVendor(client, 'dock')).serverDocks ?? [];
+      const by = Object.fromEntries(docks.map((d) => [d.name, d]));
+      if (by['certifried-chat']?.loaded && by['certifried-activity']?.denied) break;
+      await sleep(250);
+    }
+    await smokeVendor(client, 'docks-set', { clear: true });
+    let cleared = [];
+    for (let i = 0; i < 40; i++) {
+      cleared = vendorList((await smokeVendor(client, 'dock')).serverDocks, 'name');
+      if (!cleared.length) break;
+      await sleep(250);
+    }
+    return { ...localDocksCheck({ started: r.started, docks, requests: fake.requests, key: r.key, cleared }), key: r.key };
+  } finally {
+    fake.close();
+  }
+}
+
+// Task 2.7: no studio-engine token, dock key or session cookie is ever written to disk (OBS ini/json files,
+// obs-browser's profile folders, logs): every file under the config root, after the app has exited, scanned by
+// scanSecrets with the hashes of this run's secrets (smoke vendor "secrets") and the made-up local dock key.
+function secretsOnDisk(root, { hashes, raw }) {
   const found = [];
   const walk = (dir) => {
     let entries = [];
@@ -234,7 +281,7 @@ function secretsOnDisk(root) {
       if (!e.isFile()) continue;
       try {
         if (statSync(full).size > 64 * 1024 * 1024) continue;
-        for (const hit of secretHits(readFileSync(full).toString('latin1'))) found.push(`${hit} in ${full.slice(root.length + 1)}`);
+        for (const hit of scanSecrets(readFileSync(full), { hashes, raw })) found.push(`${hit} in ${full.slice(root.length + 1)}`);
       } catch { /* unreadable: not ours to judge */ }
     }
   };
@@ -272,6 +319,8 @@ async function run(args) {
     try { studioTitle = htmlTitle(readFileSync(join(pkg, 'studio-engine', 'app', 'src', 'renderer', 'index.html'), 'utf8')); } catch { /* no engine: the dock check fails */ }
 
     // CF_SMOKE=1: the bridge registers its smoke vendor (certifried-smoke); a normal start never has it.
+    let secretHashes = new Set();
+    let localKey = null;
     const child = spawn(exe, ['--multi', '--profile', 'Smoke', '--collection', 'Smoke'], { cwd: binDir, stdio: 'ignore', windowsHide: false, env: { ...process.env, CF_SMOKE: '1' } });
     let spawnError = null;
     child.on('error', (e) => { spawnError = e; });
@@ -350,6 +399,15 @@ async function run(args) {
           add('studio-dock-after-restart', r.pass, r.detail);
           console.log(`smoke: studio-dock-after-restart: ${r.detail}`);
         } catch (e) { add('studio-dock-after-restart', false, e.message); }
+        // 16 server-docks-local (Task 2.7 fix round 1)
+        try {
+          const r = await localDocksSmoke(client);
+          localKey = r.key;
+          add('server-docks-local', r.pass, r.detail);
+          console.log(`smoke: server-docks-local: ${r.detail}`);
+        } catch (e) { add('server-docks-local', false, e.message); }
+        // this run's tokens and dock keys, as hashes, for no-secrets-on-disk
+        try { secretHashes = new Set(vendorList((await smokeVendor(client, 'secrets')).hashes, 'sha256')); } catch { /* reported below */ }
         // Give the UI a moment to see the stop signal before the window is closed.
         await sleep(2000);
       } else {
@@ -358,6 +416,7 @@ async function run(args) {
         add('tray-items', false, 'no websocket'); add('server-docks', false, 'no websocket');
         add('engine-crash-while-output-active', false, 'no websocket');
         add('studio-dock-after-restart', false, 'no websocket');
+        add('server-docks-local', false, 'no websocket');
       }
 
       // 9 clean-exit
@@ -377,9 +436,12 @@ async function run(args) {
     const off = [...new Set(sampler.offenders)];
     add('no-network', off.length === 0 && sampler.samples() >= 5, off.length ? `non-loopback: ${off.join(', ')}` : `only ${sampler.samples()} samples taken`);
 
-    // 13 no-secrets-on-disk (Task 2.7), after the app is gone
-    const secrets = secretsOnDisk(configRoot);
-    add('no-secrets-on-disk', secrets.length === 0, secrets.slice(0, 5).join(' | '));
+    // 13 no-secrets-on-disk (Task 2.7), after the app is gone. At least the two engine tokens (before and after the
+    // crash) and the made-up keys must have been reported, or the scan would prove nothing.
+    const secrets = secretsOnDisk(configRoot, { hashes: secretHashes, raw: localKey ? [localKey] : [] });
+    add('no-secrets-on-disk', secrets.length === 0 && secretHashes.size >= 4,
+      secrets.length ? secrets.slice(0, 5).join(' | ') : `only ${secretHashes.size} secrets reported by the bridge`);
+    console.log(`smoke: no-secrets-on-disk: ${secrets.length} found, ${secretHashes.size} secrets of this run checked`);
 
     // 1 portable-config
     const logsDir = join(configRoot, 'logs');

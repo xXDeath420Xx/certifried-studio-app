@@ -34,8 +34,8 @@ void onDock(obs_data_t *, obs_data_t *response, void *priv)
 	nlohmann::json trayLabels = nlohmann::json::array();
 	{
 		std::lock_guard<std::mutex> lock(v->state->mutex);
-		for (const std::string &name : v->state->serverDocks) {
-			serverDocks.push_back({{"name", name}});
+		for (const DockSmokeState::Server &d : v->state->serverDocks) {
+			serverDocks.push_back({{"name", d.name}, {"loaded", d.loaded}, {"denied", d.denied}});
 		}
 		for (const std::string &label : v->state->trayLabels) {
 			trayLabels.push_back({{"label", label}});
@@ -90,7 +90,42 @@ void onDocksSet(obs_data_t *request, obs_data_t *response, void *priv)
 	respond(response, nlohmann::json{{"started", !!v->actions.docksSet}});
 }
 
+void onDocksSetLocal(obs_data_t *request, obs_data_t *response, void *priv)
+{
+	auto *v = static_cast<Vendor *>(priv);
+	const long long port = request ? obs_data_get_int(request, "port") : 0;
+	const bool ok = port >= 1 && port <= 65535 && v->actions.docksSetLocal;
+	if (ok) {
+		v->actions.docksSetLocal((int)port);
+	}
+	respond(response, nlohmann::json{{"started", ok}, {"key", kSmokeLocalDockKey}});
+}
+
+void onSecrets(obs_data_t *, obs_data_t *response, void *priv)
+{
+	auto *v = static_cast<Vendor *>(priv);
+	nlohmann::json hashes = nlohmann::json::array();
+	{
+		std::lock_guard<std::mutex> lock(v->state->mutex);
+		for (const std::string &h : v->state->secretHashes) {
+			hashes.push_back({{"sha256", h}});
+		}
+	}
+	respond(response, nlohmann::json{{"hashes", hashes}});
+}
+
 } // namespace
+
+nlohmann::json testDocksSetLocalParams(int port)
+{
+	const std::string base = "http://127.0.0.1:" + std::to_string(port) + "/stream/bot/dock/";
+	return nlohmann::json{{"docks", nlohmann::json::array({{{"id", "activity"},
+								{"title", "CertiFried Activity"},
+								{"url", base + "activity?key=" + kSmokeLocalDockKey}},
+							       {{"id", "chat"},
+								{"title", "CertiFried Chat"},
+								{"url", base + "chat?key=" + kSmokeLocalDockKey}}})}};
+}
 
 nlohmann::json testDocksSetParams(bool clear)
 {
@@ -127,7 +162,9 @@ void registerSmokeVendor(std::shared_ptr<DockSmokeState> state, SmokeActions act
 	const bool ok = obs_websocket_vendor_register_request(vendor, "dock", onDock, g_vendor) &&
 			obs_websocket_vendor_register_request(vendor, "probe", onProbe, g_vendor) &&
 			obs_websocket_vendor_register_request(vendor, "probe-result", onProbeResult, g_vendor) &&
-			obs_websocket_vendor_register_request(vendor, "docks-set", onDocksSet, g_vendor);
+			obs_websocket_vendor_register_request(vendor, "docks-set", onDocksSet, g_vendor) &&
+			obs_websocket_vendor_register_request(vendor, "docks-set-local", onDocksSetLocal, g_vendor) &&
+			obs_websocket_vendor_register_request(vendor, "secrets", onSecrets, g_vendor);
 	blog(ok ? LOG_INFO : LOG_WARNING, "[certifried-bridge] smoke: vendor certifried-smoke %s (CF_SMOKE=1)",
 	     ok ? "registered" : "could not register its requests");
 }

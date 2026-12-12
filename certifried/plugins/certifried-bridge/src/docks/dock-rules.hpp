@@ -9,12 +9,17 @@
 //                    opens /auth in the same widget and fetches /auth?t=<token> from it (studioAuthScript): /auth
 //                    sets the session cookie, then the page goes to /index.html. The token is never logged, never
 //                    remembered and never in a visited address.
-//   Server docks     docks.set {docks:[{id, title, url}]}: CertiFried's chat, activity and controls dock pages
-//                    (Studio's obs-docks.js addresses, /stream/bot/dock/...), as docks "certifried-<id>". Their URLs
-//                    hold the dock key: never logged, never remembered (Studio keeps them, encrypted).
+//   Server docks     docks.set {docks:[{id, title, url}], notice}: CertiFried's chat, activity and controls dock
+//                    pages (Studio's obs-docks.js addresses, /stream/bot/dock/...), as docks "certifried-<id>". Their
+//                    URLs hold the dock key: never logged, never remembered by the bridge (Studio keeps them,
+//                    encrypted). A dock without an address is not set up yet. The bridge also finds the CertiFried
+//                    docks among the app's own custom browser docks (takeCertiFriedDocks) so Studio can keep their key.
+//   Other rules      external launches (RateGate), the start script's budget (StartAttempts), retries, the page guard
+//                    against pop-ups and middle clicks, and the server's "denied" page.
 
 #include <nlohmann/json.hpp>
 
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -63,14 +68,32 @@ bool isPageTitle(const std::string &title);
 struct ServerDock {
 	std::string id;    // [a-z0-9][a-z0-9-]{0,31}, unique, never "studio"
 	std::string title; // 1-80 characters, no control characters
-	std::string url;   // http(s), a /stream/bot/dock/ page (empty in what is remembered)
+	std::string url;   // http(s), a /stream/bot/dock/ page; "" = not set up yet (and always in what is remembered)
 };
 
 inline constexpr std::size_t kMaxServerDocks = 8;
 
-// docks.set params. "" and the docks on success; else the reason (answered as error 'bad_params'; nothing changes).
-// Never throws.
-std::string parseDocksSet(const nlohmann::json &params, std::vector<ServerDock> &out);
+// docks.set params {docks:[{id, title, url}], notice?}. A dock whose url is "" exists but is not set up yet: Studio
+// has no dock key, and the dock offers "Set up CertiFried docks" (an explicit new key). `notice` (optional, at most
+// 200 characters, no control characters) is shown in such docks, e.g. why the last try failed. "" and the docks on
+// success; else the reason (answered as error 'bad_params'; nothing changes). Never throws.
+std::string parseDocksSet(const nlohmann::json &params, std::vector<ServerDock> &out, std::string *notice = nullptr);
+
+// The dock key in a dock address: the value of its `key` query parameter when it is "sbk_" + [A-Za-z0-9_-]{1,64};
+// else "". (The smoke test's hashes of the secrets this run.)
+std::string dockKeyOf(const std::string &url);
+
+// The app's own user.ini [BasicWindow] ExtraBrowserDocks (OBS custom browser docks, imported from OBS with the rest of
+// its settings): the CertiFried dock pages are taken out, because the app has them built in. `docks` are the
+// activity, controls and chat ones (id = the page kind, with their title and address) for Studio to keep their dock
+// key; `remaining` is the list without any CertiFried dock page, every other entry as it was. When there is none,
+// or the text is not a JSON array, found is false and remaining is the text unchanged. Never throws.
+struct ImportedDocks {
+	bool found = false;
+	std::string remaining;
+	std::vector<ServerDock> docks;
+};
+ImportedDocks takeCertiFriedDocks(const std::string &extraBrowserDocks);
 
 // "certifried-<id>"
 std::string serverDockObjectName(const std::string &id);
@@ -80,12 +103,58 @@ std::string serverDockObjectName(const std::string &id);
 // layout at the next start. URLs are never written.
 struct DockMemory {
 	bool studioPlaced = false;
+	bool importDone =
+		false; // Studio took the user.ini CertiFried docks: they are removed from user.ini from now on
+	bool ukmCleaned = false; // obs-browser's shared segmentation_platform/ukm_db was deleted once (earlier betas)
 	std::vector<ServerDock> serverDocks; // url always empty
 };
 
 std::string dockMemoryText(const DockMemory &memory);
 // Anything unreadable gives an empty memory; never throws.
 DockMemory parseDockMemory(const std::string &text);
+
+// At most one external browser launch per `gap` from the CertiFried docks; the rest are dropped.
+class RateGate {
+public:
+	explicit RateGate(std::chrono::milliseconds gap) : gap_(gap) {}
+	bool allow(std::chrono::steady_clock::time_point now);
+
+private:
+	std::chrono::milliseconds gap_;
+	bool any_ = false;
+	std::chrono::steady_clock::time_point last_{};
+};
+
+// The Studio dock's start script runs every 250 ms while its page waits. Runs while the dock is hidden or tabbed
+// away are not counted (obs-browser has no browser for a widget never shown): tick() is true once `limit` shown runs
+// have passed without the page loading.
+class StartAttempts {
+public:
+	explicit StartAttempts(int limit) : limit_(limit) {}
+	bool tick(bool visible);
+	void reset() { runs_ = 0; }
+	int runs() const { return runs_; }
+
+private:
+	int limit_;
+	int runs_ = 0;
+};
+
+// A failed dock page is tried again after 5, 10, 20, 40, then 60 s (attempt 0, 1, ...), while its dock is shown.
+int retryDelayMs(int attempt);
+
+// Run in every page a dock shows (each load): pop-ups and middle clicks. obs-browser itself hands a pop-up's or a
+// middle-clicked link's address to QDesktopServices::openUrl whatever its scheme (file:, ms-settings:, ...), and has
+// no hook for it. studio = true: the Studio page opens none at all (it has none; its CertiFried links go through
+// Studio). Else (server docks): only http and https.
+std::string pageGuardScript(bool studio);
+
+// The server's "denied" dock page (401: "This dock key was replaced or removed"; dashboard stream-bot/dock.ejs) has the
+// title kDockDeniedTitle, as its error page does. deniedProbeScript tells them apart from the page text and answers
+// through the title: "cf-dock-state:denied".
+inline constexpr const char *kDockDeniedTitle = "CertiFried · CertiFried";
+inline constexpr const char *kDockStatePrefix = "cf-dock-state:";
+std::string deniedProbeScript();
 
 // Smoke test only (CF_SMOKE=1): a script run in the Studio dock that calls window.studio.call('state:get') and
 // reports {ok, state} through the page title, as "cf-smoke-probe:<json>", then puts the old title back.

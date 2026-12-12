@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import {
   isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo,
-  htmlTitle, dockCheck, secretHits, trayCheck, serverDocksCheck, vendorList,
+  htmlTitle, dockCheck, secretHits, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck,
 } from './checks.mjs';
 
 test('isHybridMp4Header: ftyp at bytes 4-7', () => {
@@ -193,4 +194,35 @@ test('serverDocksCheck: a docks.set makes certifried-<id> docks, remembered by i
   assert.match(serverDocksCheck({ ...good, memoryText: null }).detail, /no docks\.json/);
   assert.match(serverDocksCheck({ ...good, memoryText: '{"serverDocks":[]}' }).detail, /docks\.json does not list/);
   assert.match(serverDocksCheck({ ...good, cleared: ['certifried-chat'] }).detail, /still there after \[\]: certifried-chat/);
+});
+
+test('scanSecrets: tokens and dock keys of this run found by hash, in UTF-8 and UTF-16LE, also inside longer runs', () => {
+  const sha = (s) => createHash('sha256').update(s, 'utf8').digest('hex');
+  const token = 'ab'.repeat(32);                 // 64 hex, as studio-engine's tokens
+  const key = 'sbk_' + 'Q'.repeat(22);           // a dock key
+  const odd = 'Zz_-'.repeat(5);                  // any token-shaped run (20 chars)
+  const hashes = new Set([token, key, odd].map(sha));
+  const scan = (buf) => scanSecrets(buf, { hashes });
+  assert.deepEqual(scan(Buffer.from('nothing here, 0123456789abcdef0123456789abcdef', 'latin1')), []);
+  assert.deepEqual(scan(Buffer.from(`GET /auth?t=${token} HTTP/1.1`, 'latin1')), ['auth token', 'secret of this run']);
+  assert.deepEqual(scan(Buffer.from(`xx${token}yy`, 'latin1')), ['secret of this run']);           // inside a longer run
+  assert.deepEqual(scan(Buffer.from(`k=${key};`, 'utf16le')), ['secret of this run']);              // UTF-16LE
+  assert.deepEqual(scan(Buffer.concat([Buffer.from([0]), Buffer.from(`k=${key};`, 'utf16le')])), ['secret of this run']); // odd offset
+  assert.deepEqual(scan(Buffer.from(`ABC${key}xyz`, 'latin1')), ['secret of this run']);          // key run continues
+  assert.deepEqual(scan(Buffer.from(` ${odd} `, 'latin1')), ['secret of this run']);
+  assert.deepEqual(scanSecrets(Buffer.from('a sbk_fake here', 'latin1'), { raw: ['sbk_fake'] }), ['known test key']);
+  assert.deepEqual(scan(Buffer.from('cookie cf_t_51234', 'latin1')), ['session cookie']);
+});
+
+test('localDocksCheck: the test\'s own dock pages loaded (chat) and denied (activity) with the made-up key', () => {
+  const key = 'sbk_cfSmokeFakeKey000000000';
+  const docks = [{ name: 'certifried-chat', loaded: true, denied: false }, { name: 'certifried-activity', loaded: false, denied: true }];
+  const requests = [`/stream/bot/dock/chat?key=${key}`, `/stream/bot/dock/activity?key=${key}`];
+  assert.deepEqual(localDocksCheck({ started: true, docks, requests, key, cleared: [] }),
+    { pass: true, detail: 'chat loaded, activity showed "Reconnect docks" for its denied key, then removed' });
+  assert.match(localDocksCheck({ started: false, docks, requests, key, cleared: [] }).detail, /not started/);
+  assert.match(localDocksCheck({ started: true, docks: [docks[1]], requests, key, cleared: [] }).detail, /chat did not load/);
+  assert.match(localDocksCheck({ started: true, docks: [docks[0], { ...docks[1], denied: false }], requests, key, cleared: [] }).detail, /activity was not seen as denied/);
+  assert.match(localDocksCheck({ started: true, docks, requests: [], key, cleared: [] }).detail, /never asked/);
+  assert.match(localDocksCheck({ started: true, docks, requests, key, cleared: ['certifried-chat'] }).detail, /still there/);
 });
