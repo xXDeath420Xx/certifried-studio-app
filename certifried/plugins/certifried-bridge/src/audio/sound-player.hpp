@@ -25,7 +25,10 @@
 // Electron Studio is Chromium's, not Windows'), else Windows' default device ("communications": the default
 // communications device). A device that goes away mid-sound (AUDCLNT_E_DEVICE_INVALIDATED) is replaced by the default
 // device at once: the sounds playing on it carry on there, and each says sound.error playback_error once (and nothing
-// after it). They can still be stopped (sound.stop, engineGone) until they have played out. Sounds after that go to the
+// after it). They can still be stopped (sound.stop, engineGone) until they have played out. A later loss on that stream
+// moves it to the default device again (sounds that joined it since say playback_error then); more than 3 losses within
+// 10 s end its sounds instead. A mixer that fails in any other way (a throw included) ends its sounds with
+// playback_error and gives their memory back; the next sound opens a fresh stream. Sounds after that go to the
 // default device until the picked one is back (then they get a stream of their own). No audio device at all (CI
 // runners): playback_error.
 //

@@ -12,6 +12,7 @@
 
 #include <audioclient.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -233,10 +234,13 @@ private:
 struct Fake {
 	std::mutex m;
 	std::vector<std::string> opened;
-	std::set<std::string> gone; // endpoints that fail to open as unplugged
-	int writes = 0;
-	int failAt = -1;   // this write fails with AUDCLNT_E_DEVICE_INVALIDATED
-	double energy = 0; // sum of |sample| ever written
+	std::set<std::string> gone;      // endpoints that fail to open as unplugged
+	std::multiset<std::string> live; // endpoints with a stream open now
+	// One-shot faults, per endpoint (tests wait until no stream is open before setting one, so exactly the stream they
+	// start next is hit):
+	std::map<std::string, int> failOn; // the Nth write from now on a stream on it fails with DEVICE_INVALIDATED
+	std::set<std::string> throwOn;     // the next writable() of a stream on it throws
+	double energy = 0;                 // sum of |sample| ever written
 	std::vector<std::string> endpointIds = {"{dev-A}", "{dev-B}"};
 };
 Fake g_fake;
@@ -244,7 +248,11 @@ Fake g_fake;
 class FakeOut : public cf::OutputStream {
 public:
 	FakeOut() { event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr); }
-	~FakeOut() override { CloseHandle(event_); }
+	~FakeOut() override
+	{
+		close();
+		CloseHandle(event_);
+	}
 	HRESULT open(const std::string &id) override
 	{
 		std::lock_guard<std::mutex> l(g_fake.m);
@@ -252,19 +260,36 @@ public:
 			return AUDCLNT_E_DEVICE_INVALIDATED;
 		}
 		g_fake.opened.push_back(id);
+		g_fake.live.insert(id);
+		endpoint_ = id;
 		return S_OK;
 	}
-	void close() override {}
+	void close() override
+	{
+		std::lock_guard<std::mutex> l(g_fake.m);
+		if (!endpoint_.empty()) {
+			g_fake.live.erase(g_fake.live.find(endpoint_));
+			endpoint_.clear();
+		}
+	}
 	HANDLE event() const override { return event_; }
 	HRESULT writable(UINT32 &frames) override
 	{
+		{
+			std::lock_guard<std::mutex> l(g_fake.m);
+			if (g_fake.throwOn.erase(endpoint_)) {
+				throw std::runtime_error("fake mixer failure");
+			}
+		}
 		frames = 4800; // 100 ms per wake, about real time
 		return S_OK;
 	}
 	HRESULT write(const float *s, UINT32 frames) override
 	{
 		std::lock_guard<std::mutex> l(g_fake.m);
-		if (++g_fake.writes == g_fake.failAt) {
+		const auto fail = g_fake.failOn.find(endpoint_);
+		if (fail != g_fake.failOn.end() && --fail->second <= 0) {
+			g_fake.failOn.erase(fail);
 			return AUDCLNT_E_DEVICE_INVALIDATED;
 		}
 		for (UINT32 i = 0; i < frames * 2; ++i) {
@@ -275,6 +300,7 @@ public:
 
 private:
 	HANDLE event_;
+	std::string endpoint_; // "" while closed
 };
 
 cf::SoundPlayer::Platform fakePlatform()
@@ -304,6 +330,47 @@ double energy()
 {
 	std::lock_guard<std::mutex> l(g_fake.m);
 	return g_fake.energy;
+}
+
+std::vector<std::string> opened()
+{
+	std::lock_guard<std::mutex> l(g_fake.m);
+	return g_fake.opened;
+}
+
+void failOn(const std::string &endpoint, int nthWrite)
+{
+	std::lock_guard<std::mutex> l(g_fake.m);
+	g_fake.failOn[endpoint] = nthWrite;
+}
+
+bool waitFor(const std::function<bool()> &f, int ms);
+
+// Every stream closed (an idle one closes after 1 s): the next sound opens a fresh one.
+bool noStreams()
+{
+	return waitFor(
+		[] {
+			std::lock_guard<std::mutex> l(g_fake.m);
+			return g_fake.live.empty();
+		},
+		5000);
+}
+
+// True when the output's energy grows by more than `by` within `ms` (the sound is heard).
+bool rises(double by, int ms)
+{
+	const double e = energy();
+	return waitFor([&] { return energy() > e + by; }, ms);
+}
+
+// True when nothing more is written for `ms` (silence).
+bool staysSilent(int ms)
+{
+	std::this_thread::sleep_for(300ms); // the mixer's next pass drops what was stopped
+	const double e = energy();
+	std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+	return energy() == e;
 }
 
 // ── events ──
@@ -467,55 +534,98 @@ int main()
 		CHECK(is(waitEnd("s1", 5000), {"started", "ended"}, "a short sound"));
 		CHECK(energy() > 0);
 
-		{
-			std::lock_guard<std::mutex> l(g_fake.m);
-			g_fake.opened.clear();
-			g_fake.failAt = g_fake.writes + 6;
-		}
+		// The 6th write of the next {dev-B} stream fails as unplugged (a fault on that stream only).
+		CHECK(noStreams());
+		std::size_t before = opened().size();
+		failOn("{dev-B}", 6);
 		player.play(sound("s2", base + "long.wav", "{dev-B}"));
 		CHECK(is(waitEnd("s2", 5000), {"started", "error:playback_error"}, "device lost: playback_error once"));
-		{
-			std::lock_guard<std::mutex> l(g_fake.m);
-			CHECK(g_fake.opened.size() >= 2 && g_fake.opened[0] == "{dev-B}" &&
-			      g_fake.opened[1] == "{dev-A}");
-		}
-		const double e1 = energy();
-		std::this_thread::sleep_for(500ms);
-		const double e2 = energy();
-		std::printf("after the loss the sound carries on: energy %.0f -> %.0f\n", e1, e2);
-		CHECK(e2 > e1 + 1000); // still audible on the default device
+		CHECK(waitFor([&] { return opened().size() >= before + 2; }, 2000));
+		std::vector<std::string> o = opened();
+		CHECK(o.size() >= before + 2 && o[before] == "{dev-B}" && o[before + 1] == "{dev-A}");
+		CHECK(rises(1000, 1000)); // it carries on, heard on the default device
 
 		// Minor 5: the stream now plays on {dev-A}; a sound for {dev-B} (back again) opens a stream of its own.
 		player.play(sound("s3", base + "short.wav", "{dev-B}", 0.0f));
 		CHECK(is(waitEnd("s3", 5000), {"started", "ended"}, "the returning device gets its own stream"));
-		{
-			std::lock_guard<std::mutex> l(g_fake.m);
-			CHECK(g_fake.opened.size() >= 3 && g_fake.opened[2] == "{dev-B}");
-		}
+		o = opened();
+		CHECK(o.size() >= before + 3 && o[before + 2] == "{dev-B}");
 
 		player.stop(std::nullopt);
-		std::this_thread::sleep_for(300ms);
-		const double e3 = energy();
-		std::this_thread::sleep_for(500ms);
-		const double e4 = energy();
-		std::printf("stop(null) after the loss: energy %.0f -> %.0f\n", e3, e4);
-		CHECK(e4 == e3); // silenced
+		CHECK(staysSilent(500)); // silenced
 		CHECK(is(eventsOf("s2"), {"started", "error:playback_error"}, "nothing more for it"));
 		CHECK(waitFor([&] { return player.budgetUsed() == 0; }, 3000));
 
-		// engineGone also reaches a sound that carries on after a device loss
+		// engineGone also reaches a sound that carries on after a device loss: the loss moved it to a fresh {dev-A}
+		// stream and it was heard there before engineGone.
+		CHECK(noStreams());
+		before = opened().size();
+		failOn("{dev-B}", 6);
+		player.play(sound("s4", base + "long.wav", "{dev-B}"));
+		CHECK(is(waitEnd("s4", 5000), {"started", "error:playback_error"}, "a loss on a new stream"));
+		CHECK(waitFor([&] { return opened().size() >= before + 2; }, 2000));
+		o = opened();
+		CHECK(o.size() >= before + 2 && o[before] == "{dev-B}" && o[before + 1] == "{dev-A}");
+		CHECK(rises(1000, 1000));
+		player.engineGone();
+		CHECK(staysSilent(500));
+		CHECK(is(eventsOf("s4"), {"started", "error:playback_error"}, "nothing more for it"));
+		CHECK(waitFor([&] { return player.budgetUsed() == 0; }, 3000));
+	}
+
+	// ── 1b. a second loss on a stream that already fell back once: it moves to the default device again ──
+	{
+		cf::SoundPlayer player(callbacks(), fakePlatform());
+		player.engineReady(server.port, kToken);
+		CHECK(noStreams());
+		const std::size_t before = opened().size();
+		failOn("{dev-B}", 6);
+		player.play(sound("l1", base + "long.wav", "{dev-B}"));
+		CHECK(is(waitEnd("l1", 5000), {"started", "error:playback_error"}, "first loss"));
+		CHECK(waitFor([&] { return opened().size() >= before + 2; }, 2000));
+		// A sound that joins the fallen-back stream (the default device, {dev-A})...
+		player.play(sound("l2", base + "long.wav"));
+		CHECK(waitFor([&] { return eventsOf("l2").size() == 1; }, 5000));
+		CHECK(opened().size() == before + 2); // it joined that stream, no new one
+		// ...then the default device is lost too (its only stream is that one): it moves to the default device again
+		// and both carry on.
+		failOn("{dev-A}", 3);
+		CHECK(is(waitEnd("l2", 5000), {"started", "error:playback_error"}, "second loss: playback_error once"));
+		CHECK(waitFor([&] { return opened().size() >= before + 3; }, 2000));
+		CHECK(opened().size() >= before + 3 && opened()[before + 2] == "{dev-A}");
+		CHECK(rises(1000, 1000)); // still heard: not ended by the second loss
+		CHECK(is(eventsOf("l1"), {"started", "error:playback_error"}, "the first sound says nothing more"));
+		player.stop(std::nullopt);
+		CHECK(staysSilent(500));
+		CHECK(waitFor([&] { return player.budgetUsed() == 0; }, 3000));
+	}
+
+	// ── 1c. a mixer that throws: its sounds end with playback_error, the budget comes back, the next sound plays ──
+	{
+		cf::SoundPlayer player(callbacks(), fakePlatform());
+		player.engineReady(server.port, kToken);
+		CHECK(noStreams());
+		player.play(sound("t1", base + "long.wav", "{dev-B}"));
+		CHECK(waitFor([&] { return eventsOf("t1").size() == 1; }, 5000));
+		CHECK(player.budgetUsed() > 0);
 		{
 			std::lock_guard<std::mutex> l(g_fake.m);
-			g_fake.failAt = g_fake.writes + 6;
+			g_fake.throwOn.insert("{dev-B}");
 		}
-		player.play(sound("s4", base + "long.wav"));
-		CHECK(is(waitEnd("s4", 5000), {"started", "error:playback_error"}, "a second loss on a new stream"));
-		player.engineGone();
-		std::this_thread::sleep_for(300ms);
-		const double e5 = energy();
-		std::this_thread::sleep_for(500ms);
-		CHECK(energy() == e5);
+		CHECK(is(waitEnd("t1", 5000), {"started", "error:playback_error"}, "the mixer threw"));
+		CHECK(staysSilent(300));
 		CHECK(waitFor([&] { return player.budgetUsed() == 0; }, 3000));
+		CHECK(noStreams());
+		const std::size_t before = opened().size();
+		player.play(sound("t2", base + "short.wav", "{dev-B}"));
+		CHECK(is(waitEnd("t2", 5000), {"started", "ended"}, "the next sound plays on a fresh stream"));
+		CHECK(opened().size() == before + 1 && opened()[before] == "{dev-B}");
+		CHECK(waitFor([&] { return player.budgetUsed() == 0; }, 3000));
+		{
+			std::lock_guard<std::mutex> l(g_m);
+			CHECK(std::count(g_log.begin(), g_log.end(), std::string("a sound device's mixer failed")) ==
+			      1);
+		}
 	}
 
 	// ── 2. the decoder's bounds through the player ──
@@ -628,10 +738,7 @@ int main()
 			events = g_events.size();
 		}
 		player.shutdown();
-		{
-			std::lock_guard<std::mutex> l(g_fake.m);
-			g_fake.failAt = g_fake.writes + 1; // would log "went away" if anything still ran
-		}
+		failOn("{dev-A}", 1); // would log "went away" if anything still ran
 		player.play(sound("z2", base + "nope.wav"));
 		player.tone(cf::ToneKind::Done, "default", "");
 		std::this_thread::sleep_for(500ms);
@@ -644,7 +751,7 @@ int main()
 	{
 		{
 			std::lock_guard<std::mutex> l(g_fake.m);
-			g_fake.failAt = -1;
+			g_fake.failOn.clear();
 		}
 		cf::SoundPlayer player(callbacks(), fakePlatform());
 		player.engineReady(server.port, kToken);

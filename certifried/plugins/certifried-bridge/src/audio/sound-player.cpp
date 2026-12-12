@@ -206,8 +206,9 @@ struct SoundCore : std::enable_shared_from_this<SoundCore> {
 			std::vector<float>().swap(v.buf);
 			v.head = 0;
 			v.pcm.release();
+			v.gone =
+				true; // under the lock: the decoder checks it there before it appends (no unbudgeted chunk)
 		}
-		v.gone = true;
 		v.room.notify_all();
 	}
 
@@ -409,9 +410,14 @@ struct SoundCore : std::enable_shared_from_this<SoundCore> {
 			if (!out->wake) {
 				return false;
 			}
-			out->voices.push_back(v);
-			v->attached = true;
 			outputs.push_back(out);
+			try {
+				out->voices.push_back(v);
+			} catch (...) {
+				outputs.pop_back(); // nothing attached: the sound's own thread ends it (runSound)
+				throw;
+			}
+			v->attached = true;
 		}
 		auto self = shared_from_this();
 		if (!spawn([self, out]() { self->runOutput(out); })) {
@@ -464,34 +470,45 @@ struct SoundCore : std::enable_shared_from_this<SoundCore> {
 	}
 
 	// One device's mixing thread.
+	// Whatever happens in it (a throw included), the output leaves the list and its sounds end with playback_error
+	// and give their memory back, so a later sound opens a fresh output.
 	void runOutput(std::shared_ptr<Output> out)
 	{
 		ComScope com;
 		DWORD task = 0;
 		HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Audio", &task);
-		std::unique_ptr<OutputStream> stream = platform.makeOutput();
-		std::string endpoint;
-		{
-			std::lock_guard<std::mutex> lock(out->m);
-			endpoint = out->endpoint;
-		}
-		const HRESULT hr = !stream ? E_FAIL : com.ok ? openOn(*out, *stream, endpoint) : CO_E_NOTINITIALIZED;
-		if (FAILED(hr)) {
-			logOnce("the output device could not be opened (" + hrText(hr) + ")");
-			failOutput(*out);
-		} else {
-			mix(*out, *stream);
-		}
-		if (stream) {
-			stream->close();
+		try {
+			playOutput(*out, com.ok);
+		} catch (...) {
+			log("a sound device's mixer failed");
 		}
 		{
 			std::lock_guard<std::mutex> lock(m);
 			outputs.erase(std::remove(outputs.begin(), outputs.end(), out), outputs.end());
 		}
-		failOutput(*out); // anything that slipped in while closing
+		failOutput(*out); // its sounds, and anything that slipped in while closing
 		if (mmcss) {
 			AvRevertMmThreadCharacteristics(mmcss);
+		}
+	}
+
+	void playOutput(Output &out, bool comOk)
+	{
+		std::unique_ptr<OutputStream> stream = platform.makeOutput();
+		std::string endpoint;
+		{
+			std::lock_guard<std::mutex> lock(out.m);
+			endpoint = out.endpoint;
+		}
+		const HRESULT hr = !stream ? E_FAIL : comOk ? openOn(out, *stream, endpoint) : CO_E_NOTINITIALIZED;
+		if (FAILED(hr)) {
+			logOnce("the output device could not be opened (" + hrText(hr) + ")");
+			failOutput(out);
+		} else {
+			mix(out, *stream);
+		}
+		if (stream) {
+			stream->close();
 		}
 	}
 
@@ -499,7 +516,12 @@ struct SoundCore : std::enable_shared_from_this<SoundCore> {
 	{
 		std::vector<float> buffer;
 		auto idleSince = Clock::now();
-		bool lostOnce = false;
+		// Device losses: each moves the stream to the default device. More than kMaxLosses within kLossWindow (the
+		// default device failing again and again) ends the output's sounds instead.
+		constexpr int kMaxLosses = 3;
+		constexpr auto kLossWindow = std::chrono::seconds(10);
+		int losses = 0;
+		auto firstLoss = Clock::now();
 		for (;;) {
 			HANDLE waits[2] = {stream.event(), out.wake};
 			if (waits[0]) {
@@ -596,10 +618,17 @@ struct SoundCore : std::enable_shared_from_this<SoundCore> {
 			if (SUCCEEDED(hr)) {
 				continue;
 			}
-			if (platform.deviceGone(hr) && !lostOnce) {
+			if (platform.deviceGone(hr)) {
+				if (losses == 0 || Clock::now() - firstLoss > kLossWindow) {
+					losses = 0;
+					firstLoss = Clock::now();
+				}
+				++losses;
+			}
+			if (platform.deviceGone(hr) && losses <= kMaxLosses) {
 				// Unplugged or disabled mid-sound: carry on on the default device; each sound playing says
-				// playback_error once (and can still be stopped).
-				lostOnce = true;
+				// playback_error once (and can still be stopped). A sound that already said it (an earlier loss)
+				// says nothing more.
 				log("the output device went away; playing on the default device");
 				for (const auto &v : voices) {
 					finish(*v, kSoundPlayback);
