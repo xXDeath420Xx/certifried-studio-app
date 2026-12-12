@@ -401,25 +401,27 @@ test('isLoopbackAddress: 127.0.0.0/8 and ::1 only', () => {
   for (const a of ['0.0.0.0', '::', '192.168.1.5', '10.0.0.1', '::ffff:127.0.0.1', '1127.0.0.1', '', null, undefined]) assert.equal(isLoopbackAddress(a), false, String(a));
 });
 
-test('appListenersCheck: every listener of the app and of its studio-engine processes, in every sample, on the loopback', () => {
+test('appListenersCheck: every TCP listener of the app and of its studio-engine processes, in every sample, on 127.0.0.1 exactly', () => {
   const app = { pid: 100, name: 'certifried-studio.exe' };
   const node = { pid: 200, name: 'node.exe' };
   const good = [
     { when: 'dock', procs: [app, node], rows: [{ LocalAddress: '127.0.0.1', LocalPort: 4455, OwningProcess: 100 }, { LocalAddress: '127.0.0.1', LocalPort: 51000, OwningProcess: 200 }] },
-    { when: 'end', procs: [app, { pid: 201, name: 'node.exe' }, { pid: 300, name: 'input-helper.exe' }], rows: [{ LocalAddress: '::1', LocalPort: 52000, OwningProcess: 201 }] },
+    { when: 'end', procs: [app, { pid: 201, name: 'node.exe' }, { pid: 300, name: 'input-helper.exe' }], rows: [{ LocalAddress: '127.0.0.1', LocalPort: 52000, OwningProcess: 201 }] },
   ];
   const r = appListenersCheck(good);
   assert.equal(r.pass, true, r.detail);
-  assert.match(r.detail, /2 samples/);
+  assert.match(r.detail, /3 TCP listeners in 2 samples/);
   const bad = structuredClone(good);
   bad[1].rows.push({ LocalAddress: '0.0.0.0', LocalPort: 43392, OwningProcess: 201 });
   const rb = appListenersCheck(bad);
   assert.equal(rb.pass, false);
-  assert.match(rb.detail, /node\.exe \(pid 201\) 0\.0\.0\.0:43392 \(end\)/);
-  const ipv6Any = structuredClone(good);
-  ipv6Any[0].rows.push({ LocalAddress: '::', LocalPort: 4455, OwningProcess: 100 });
-  assert.equal(appListenersCheck(ipv6Any).pass, false);
-  // proves nothing without the engine's node.exe in some sample, or without the app's own listener
+  assert.match(rb.detail, /TCP node\.exe \(pid 201\) 0\.0\.0\.0:43392 \(end\)/);
+  for (const addr of ['::', '::1', '127.0.0.2', '192.168.1.5']) {
+    const x = structuredClone(good);
+    x[0].rows.push({ LocalAddress: addr, LocalPort: 4455, OwningProcess: 100 });
+    assert.equal(appListenersCheck(x).pass, false, addr);
+  }
+  // proves nothing without the engine's node.exe in some sample, or without any TCP listener
   assert.equal(appListenersCheck([{ when: 'x', procs: [app], rows: [{ LocalAddress: '127.0.0.1', LocalPort: 4455, OwningProcess: 100 }] }]).pass, false);
   assert.equal(appListenersCheck([{ when: 'x', procs: [app, node], rows: [] }]).pass, false);
   assert.equal(appListenersCheck([]).pass, false);
@@ -428,6 +430,26 @@ test('appListenersCheck: every listener of the app and of its studio-engine proc
   const other = structuredClone(good);
   other[0].rows.push({ LocalAddress: '0.0.0.0', LocalPort: 80, OwningProcess: 999 });
   assert.equal(appListenersCheck(other).pass, true);
+});
+
+test('appListenersCheck: UDP endpoints: a wildcard or LAN bind below 49152 fails; loopback, or an ephemeral client port, is fine', () => {
+  const app = { pid: 100, name: 'certifried-studio.exe' };
+  const node = { pid: 200, name: 'node.exe' };
+  const tcp = [{ LocalAddress: '127.0.0.1', LocalPort: 4455, OwningProcess: 100 }];
+  const sample = (udp) => [{ when: 'w', procs: [app, node], rows: tcp, udp }];
+  assert.equal(appListenersCheck(sample([
+    { LocalAddress: '127.0.0.1', LocalPort: 5000, OwningProcess: 200 },
+    { LocalAddress: '::1', LocalPort: 5001, OwningProcess: 200 },
+    { LocalAddress: '0.0.0.0', LocalPort: 49152, OwningProcess: 200 },
+    { LocalAddress: '::', LocalPort: 61000, OwningProcess: 100 },
+    { LocalAddress: '0.0.0.0', LocalPort: 5353, OwningProcess: 999 },
+  ])).pass, true);
+  assert.match(appListenersCheck(sample([{ LocalAddress: '127.0.0.1', LocalPort: 5000, OwningProcess: 200 }])).detail, /1 UDP/);
+  for (const [addr, port] of [['0.0.0.0', 5353], ['::', 4002], ['192.168.1.5', 4002], ['0.0.0.0', 49151]]) {
+    const r = appListenersCheck(sample([{ LocalAddress: addr, LocalPort: port, OwningProcess: 200 }]));
+    assert.equal(r.pass, false, `${addr}:${port}`);
+    assert.match(r.detail, /UDP node\.exe \(pid 200\)/);
+  }
 });
 
 test('engineGoneCheck: no studio-engine process left within 10 s of a graceful exit; an engine must have been seen', () => {

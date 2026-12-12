@@ -387,12 +387,12 @@ async function appProcesses(appPid, engineDir) {
     .map((r) => ({ pid: r.ProcessId, name: r.Name }));
 }
 
-// Task 2.12: one sample for appListenersCheck: the app's processes and their TCP listeners.
+// Task 2.12: one sample for appListenersCheck: the app's processes, their TCP listeners and their UDP endpoints.
 async function listenerSample(when, appPid, engineDir) {
   const procs = await appProcesses(appPid, engineDir);
   const pids = procs.map((p) => Number(p.pid)).filter(Number.isInteger);
-  const rows = pids.length ? parseNetConnections(await ps(`Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { @(${pids.join(',')}) -contains $_.OwningProcess } | Select-Object LocalAddress,LocalPort,OwningProcess | ConvertTo-Json -Compress`, 30000)) : [];
-  return { when, procs, rows };
+  const query = (cmd) => (pids.length ? ps(`${cmd} -ErrorAction SilentlyContinue | Where-Object { @(${pids.join(',')}) -contains $_.OwningProcess } | Select-Object LocalAddress,LocalPort,OwningProcess | ConvertTo-Json -Compress`, 30000).then(parseNetConnections) : []);
+  return { when, procs, rows: await query('Get-NetTCPConnection -State Listen'), udp: await query('Get-NetUDPEndpoint') };
 }
 
 const SCRATCH_PREFIX = 'cf-smoke-pkg-';

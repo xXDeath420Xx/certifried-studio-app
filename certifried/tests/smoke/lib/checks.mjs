@@ -376,12 +376,17 @@ export function isLoopbackAddress(a) {
 }
 
 // Task 2.12: no listener of certifried-studio.exe or of its studio-engine processes (the job's node.exe and the helpers
-// it starts) on anything but the loopback. samples: [{when, procs: [{pid, name}], rows: Get-NetTCPConnection -State
-// Listen rows {LocalAddress, LocalPort, OwningProcess}}], taken at several points of the run. Proves something only when
-// some sample had a node.exe among the processes and at least one listener was seen.
+// it starts) off the loopback. samples: [{when, procs: [{pid, name}], rows, udp}], taken at several points of the run:
+//   rows  Get-NetTCPConnection -State Listen rows {LocalAddress, LocalPort, OwningProcess}: each must be on 127.0.0.1
+//         exactly (spec 10.5: every local server binds 127.0.0.1 only)
+//   udp   Get-NetUDPEndpoint rows: a wildcard or LAN address on a port below 49152 (not an ephemeral client port) fails;
+//         loopback (127.0.0.0/8, ::1) is fine
+// Proves something only when some sample had a node.exe among the processes and at least one TCP listener was seen.
+const EPHEMERAL_FIRST = 49152;
 export function appListenersCheck(samples) {
   const list = Array.isArray(samples) ? samples : [];
-  let listeners = 0;
+  let tcp = 0;
+  let udp = 0;
   let sawNode = false;
   const outside = [];
   for (const s of list) {
@@ -390,14 +395,22 @@ export function appListenersCheck(samples) {
     for (const r of Array.isArray(s?.rows) ? s.rows : []) {
       const pid = Number(r?.OwningProcess);
       if (!byPid.has(pid)) continue;
-      listeners++;
-      if (!isLoopbackAddress(r?.LocalAddress)) outside.push(`${byPid.get(pid)} (pid ${pid}) ${r?.LocalAddress}:${r?.LocalPort} (${s.when})`);
+      tcp++;
+      if (r?.LocalAddress !== '127.0.0.1') outside.push(`TCP ${byPid.get(pid)} (pid ${pid}) ${r?.LocalAddress}:${r?.LocalPort} (${s.when})`);
+    }
+    for (const r of Array.isArray(s?.udp) ? s.udp : []) {
+      const pid = Number(r?.OwningProcess);
+      if (!byPid.has(pid)) continue;
+      udp++;
+      if (!isLoopbackAddress(r?.LocalAddress) && !(Number(r?.LocalPort) >= EPHEMERAL_FIRST)) {
+        outside.push(`UDP ${byPid.get(pid)} (pid ${pid}) ${r?.LocalAddress}:${r?.LocalPort} (${s.when})`);
+      }
     }
   }
-  if (outside.length) return { pass: false, detail: `not on the loopback: ${[...new Set(outside)].slice(0, 5).join(', ')}` };
+  if (outside.length) return { pass: false, detail: `off the loopback: ${[...new Set(outside)].slice(0, 5).join(', ')}` };
   if (!sawNode) return { pass: false, detail: `no studio-engine node.exe in ${list.length} samples` };
-  if (!listeners) return { pass: false, detail: `no listener seen in ${list.length} samples` };
-  return { pass: true, detail: `${listeners} listeners in ${list.length} samples, all on the loopback` };
+  if (!tcp) return { pass: false, detail: `no TCP listener seen in ${list.length} samples` };
+  return { pass: true, detail: `${tcp} TCP listeners in ${list.length} samples, all on 127.0.0.1; ${udp} UDP endpoints, none on a wildcard or LAN address below ${EPHEMERAL_FIRST}` };
 }
 
 // Task 2.12: after a graceful exit (exited), no process from the package's studio-engine folder (the job's node.exe and

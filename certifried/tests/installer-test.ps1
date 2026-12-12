@@ -6,7 +6,9 @@
   RUN THIS ONLY ON A DISPOSABLE RUNNER OR VM, NEVER ON THE OWNER'S PC.
   It writes a fixture into %APPDATA%\obs-studio, installs into the user profile,
   re-installs, and uninstalls. Without -Disposable it refuses to run unless GITHUB_ACTIONS
-  is "true" and %APPDATA%\obs-studio does not exist yet.
+  is "true" and %APPDATA%\obs-studio does not exist yet. It always refuses (also with -Disposable) when
+  %APPDATA%\CertiFried Studio or %LOCALAPPDATA%\Programs\CertiFried Studio exists: it writes a fake
+  Electron Studio there.
 
   Steps and asserts:
     - creates %APPDATA%\obs-studio\basic\scenes\Fixture.json, a Scripts.json collection that
@@ -186,6 +188,16 @@ $LogDir = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }
 
 Write-Host "Installer: $Installer"
 Write-Host "Version:   $Version"
+
+# The test writes its own Electron Studio folders and compares them at the end: a real Electron Studio's settings
+# (pairing, secrets) or install must never be overwritten, so it refuses to run, even with -Disposable, when either
+# folder exists.
+foreach ($d in @($ElectronConfigDir, $ElectronAppDir)) {
+    if (Test-Path -LiteralPath $d) {
+        Write-Host "Refusing to run: $d already exists, so this may be a real Electron Studio. The test would overwrite it."
+        exit 2
+    }
+}
 
 # The asserts below (exactly 1 backup, settings copied) need a clean profile.
 Check (-not (Test-Path -LiteralPath $ConfigDir)) 'precondition: no CertiFried Studio settings folder yet' $ConfigDir
