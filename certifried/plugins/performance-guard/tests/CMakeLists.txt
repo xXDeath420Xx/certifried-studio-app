@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.28...3.30)
 add_custom_target(performance-guard-tests)
 set_target_properties(performance-guard-tests PROPERTIES FOLDER certifried/tests)
 
-foreach(test_name IN ITEMS tiers findings windows-checks probes)
+foreach(test_name IN ITEMS tiers findings windows-checks probes fixes)
   set(test_target "certifried-test-guard-${test_name}")
   add_executable(${test_target} ${test_name}-test.cpp ../../certifried-bridge/tests/check.hpp)
   target_include_directories(${test_target} PRIVATE ../../certifried-bridge/tests)

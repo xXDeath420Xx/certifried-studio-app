@@ -439,3 +439,71 @@ export function engineGoneCheck({ exited, seen, left, ms } = {}) {
   if (!(Number(ms) <= 10000)) return { pass: false, detail: `gone only after ${(Number(ms) / 1000).toFixed(1)} s (want <= 10 s)` };
   return { pass: true, detail: `${seen} studio-engine processes seen; none left ${(Number(ms) / 1000).toFixed(1)} s after the exit` };
 }
+
+// Task 3.3: the performance guard's smoke vendor (certifried-guard-smoke, CF_SMOKE=1 only), request "state": the
+// "Performance" dock was added and has shown the monitor's samples.
+export function guardDockCheck(state) {
+  if (!state || typeof state !== 'object' || state.error) return { pass: false, detail: `no answer from the guard's vendor${state?.error ? `: ${state.error}` : ''}` };
+  if (state.dock !== true) return { pass: false, detail: 'the Performance dock was not added' };
+  const samples = Number(state.samples);
+  if (!Number.isInteger(samples) || samples < 3) return { pass: false, detail: `the dock has shown ${JSON.stringify(state.samples)} monitor samples (want >= 3)` };
+  return { pass: true, detail: `Performance dock added, ${samples} monitor samples shown` };
+}
+
+const GUARD_LIVE_SAFE = ['lower_bitrate_10', 'hide_optional_sources', 'browser_fps_cap'];
+const GUARD_NOT_LIVE = ['switch_encoder', 'lower_output_res', 'lower_fps'];
+
+function guardFixMap(state) {
+  const m = new Map();
+  for (const f of Array.isArray(state?.fixes) ? state.fixes : []) if (f && typeof f.id === 'string') m.set(f.id, f);
+  return m;
+}
+
+// Task 3.3 (brief step 4): while the smoke records, canApply(switch_encoder) is false (and lower_output_res, lower_fps
+// too, and the dock does not offer them), the live-safe fixes stay allowed; after the recording stopped and no output
+// is busy, switch_encoder is allowed again (so a guard that always says no does not pass).
+export function guardLiveSafetyCheck({ during, after } = {}) {
+  const fail = (detail) => ({ pass: false, detail });
+  if (during?.recording !== true) return fail(`the guard did not see the recording (${during?.error ?? JSON.stringify(during ?? null).slice(0, 120)})`);
+  const d = guardFixMap(during);
+  for (const id of GUARD_NOT_LIVE) {
+    const f = d.get(id);
+    if (!f) return fail(`no ${id} in the guard's answer while recording`);
+    if (f.canApply !== false) return fail(`${id} could be applied while recording`);
+    if (f.button === 'apply' || f.button === 'undo') return fail(`the dock offered ${id} while recording (button ${f.button})`);
+  }
+  for (const id of GUARD_LIVE_SAFE) {
+    const f = d.get(id);
+    if (!f || f.canApply !== true) return fail(`${id} (live-safe) was refused while recording`);
+  }
+  if (after?.busy !== false || after?.recording !== false) return fail(`an output was still busy after the recording stopped (${JSON.stringify({ busy: after?.busy, recording: after?.recording })})`);
+  const a = guardFixMap(after);
+  if (a.get('switch_encoder')?.canApply !== true) return fail('switch_encoder was still refused after the recording stopped');
+  return { pass: true, detail: 'while recording: switch_encoder, lower_output_res and lower_fps refused, live-safe fixes allowed; after the stop: switch_encoder allowed' };
+}
+
+// Ruling R6: performance_guard_latest(out string json), called through obs_get_proc_handler() by the guard's vendor
+// (request "latest"), returns {facts, findings[]}; facts uses PcFacts' field names and is set once the PC was probed.
+export function guardLatestCheck(latest) {
+  const fail = (detail) => ({ pass: false, detail });
+  if (latest?.found !== true) return fail('performance_guard_latest is not registered on obs_get_proc_handler()');
+  let j;
+  try { j = JSON.parse(latest.json); } catch { return fail(`not JSON: ${String(latest.json).slice(0, 80)}`); }
+  if (!j || typeof j !== 'object' || !Array.isArray(j.findings)) return fail('no findings array');
+  const f = j.facts;
+  if (!f || typeof f !== 'object') return fail('facts is null after the PC was probed');
+  for (const key of ['gpuVendor', 'gpuName', 'vramMB', 'cpuCores', 'cpuThreads', 'ramMB', 'encoders']) {
+    if (!(key in f)) return fail(`facts has no ${key}`);
+  }
+  if (!['nvidia', 'amd', 'intel', 'other'].includes(f.gpuVendor)) return fail(`facts.gpuVendor is ${JSON.stringify(f.gpuVendor)}`);
+  if (typeof f.gpuName !== 'string' || !f.gpuName.trim()) return fail('facts.gpuName is empty');
+  for (const key of ['vramMB', 'cpuCores', 'cpuThreads', 'ramMB']) if (!Number.isInteger(f[key]) || f[key] < 0) return fail(`facts.${key} is ${JSON.stringify(f[key])}`);
+  if (!Array.isArray(f.encoders) || f.encoders.some((e) => typeof e !== 'string')) return fail('facts.encoders is not a list of ids');
+  for (const x of j.findings) {
+    if (!x || typeof x.id !== 'string' || typeof x.text !== 'string' || !['info', 'warning', 'critical'].includes(x.severity) ||
+        !Array.isArray(x.fixIds) || x.fixIds.some((id) => typeof id !== 'string')) {
+      return fail(`a finding is not {id, severity, text, fixIds[]}: ${JSON.stringify(x).slice(0, 120)}`);
+    }
+  }
+  return { pass: true, detail: `facts ${f.gpuVendor} "${f.gpuName}" encoders ${f.encoders.join(',') || 'none'}; ${j.findings.length} finding(s)` };
+}

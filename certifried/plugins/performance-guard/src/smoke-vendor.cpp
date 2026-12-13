@@ -1,0 +1,91 @@
+#include "smoke-vendor.hpp"
+
+#include "fix-rules.hpp"
+#include "fixes.hpp"
+
+#include <obs-module.h>
+#include <obs-websocket-api.h>
+
+#include <QString>
+#include <QtGlobal>
+
+namespace cf::guard {
+
+namespace {
+
+struct Vendor {
+	std::shared_ptr<GuardSmokeState> state;
+};
+
+Vendor *g_vendor = nullptr; // never freed: obs-websocket may call until it unloads
+
+void onState(obs_data_t *, obs_data_t *response, void *priv)
+{
+	try {
+		auto *v = static_cast<Vendor *>(priv);
+		const bool busy = outputsBusyNow();
+		obs_data_set_bool(response, "streaming", obs_frontend_streaming_active());
+		obs_data_set_bool(response, "recording", obs_frontend_recording_active());
+		obs_data_set_bool(response, "busy", busy);
+		OBSDataArrayAutoRelease fixes = obs_data_array_create();
+		std::lock_guard<std::mutex> lock(v->state->mutex);
+		obs_data_set_bool(response, "dock", v->state->dock);
+		obs_data_set_int(response, "samples", static_cast<long long>(v->state->samples));
+		for (FixId fix : kAllFixes) {
+			std::string button = "hidden";
+			for (const auto &b : v->state->buttons) {
+				if (b.first == fixId(fix)) {
+					button = b.second;
+				}
+			}
+			OBSDataAutoRelease o = obs_data_create();
+			obs_data_set_string(o, "id", fixId(fix));
+			obs_data_set_bool(o, "liveSafe", isLiveSafe(fix));
+			obs_data_set_bool(o, "canApply", canApply(fix, busy));
+			obs_data_set_string(o, "button", button.c_str());
+			obs_data_array_push_back(fixes, o);
+		}
+		obs_data_set_array(response, "fixes", fixes);
+	} catch (...) {
+	}
+}
+
+void onLatest(obs_data_t *, obs_data_t *response, void *)
+{
+	try {
+		calldata_t cd;
+		calldata_init(&cd);
+		const bool found = proc_handler_call(obs_get_proc_handler(), "performance_guard_latest", &cd);
+		const char *json = found ? calldata_string(&cd, "json") : nullptr;
+		obs_data_set_bool(response, "found", found);
+		obs_data_set_string(response, "json", json ? json : "");
+		calldata_free(&cd);
+	} catch (...) {
+	}
+}
+
+} // namespace
+
+bool smokeMode()
+{
+	return qEnvironmentVariable("CF_SMOKE") == QStringLiteral("1");
+}
+
+void registerGuardSmokeVendor(std::shared_ptr<GuardSmokeState> state)
+{
+	if (!smokeMode() || g_vendor || !state) {
+		return;
+	}
+	obs_websocket_vendor vendor = obs_websocket_register_vendor("certifried-guard-smoke");
+	if (!vendor) {
+		blog(LOG_WARNING, "[performance-guard] smoke: the obs-websocket vendor could not be registered");
+		return;
+	}
+	g_vendor = new Vendor{std::move(state)};
+	const bool ok = obs_websocket_vendor_register_request(vendor, "state", onState, g_vendor) &&
+			obs_websocket_vendor_register_request(vendor, "latest", onLatest, g_vendor);
+	blog(ok ? LOG_INFO : LOG_WARNING, "[performance-guard] smoke: vendor certifried-guard-smoke %s (CF_SMOKE=1)",
+	     ok ? "registered" : "could not register its requests");
+}
+
+} // namespace cf::guard

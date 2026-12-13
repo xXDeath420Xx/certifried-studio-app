@@ -2,15 +2,18 @@ cmake_minimum_required(VERSION 3.28...3.30)
 
 # The performance guard (stage 3). Task 3.1: the pure core (tier table, recommendations, findings), which has no OBS and
 # no Qt so its unit tests build and run on their own. Task 3.2: the read-only probes (PC facts, live stats, Windows
-# checks; src/probes/probes.hpp) and their pure rules (src/core/probe-rules.hpp). Task 3.3 the live monitor, the dock
-# and the performance_guard_latest proc handler; they consume guard-core's PcFacts, Recommendation, StatsWindow,
-# TempHistory and analyze().
+# checks; src/probes/probes.hpp) and their pure rules (src/core/probe-rules.hpp). Task 3.3: the fixes' rules, auto
+# mode, notices' limiter and the performance_guard_latest JSON (src/core/fix-rules.hpp), and in the module the live
+# monitor, the dock and the proc handler; they consume guard-core's PcFacts, Recommendation, StatsWindow, TempHistory
+# and analyze().
 add_library(performance-guard-core STATIC)
 target_sources(
   performance-guard-core
   PRIVATE
     src/core/findings.cpp
     src/core/findings.hpp
+    src/core/fix-rules.cpp
+    src/core/fix-rules.hpp
     src/core/pc-facts.hpp
     src/core/probe-rules.cpp
     src/core/probe-rules.hpp
@@ -46,11 +49,20 @@ target_link_libraries(performance-guard-probes PUBLIC performance-guard-core PRI
 set_target_properties(performance-guard-probes PROPERTIES FOLDER certifried)
 
 # The plugin module: the probes that call libobs (encoders, OBS's stats, which adapter OBS renders on, the recording
-# folder) and the module entry, which runs the start-up probe once OBS has finished loading. 3.3 adds the monitor.
+# folder), and (Task 3.3) the live monitor, the fixes and auto mode, optional sources, the "Performance" dock and
+# notices (Qt widgets), the performance_guard_latest proc handler and the CF_SMOKE vendor (obs-websocket's
+# header-only API, as the bridge uses it).
+find_package(Qt6 REQUIRED Core Widgets)
 add_library(performance-guard MODULE)
 target_sources(
   performance-guard
   PRIVATE
+    src/fixes.cpp
+    src/fixes.hpp
+    src/monitor.cpp
+    src/monitor.hpp
+    src/optional-sources.cpp
+    src/optional-sources.hpp
     src/plugin-main.cpp
     src/probes/encoders.cpp
     src/probes/encoders.hpp
@@ -58,10 +70,20 @@ target_sources(
     src/probes/obs-stats.hpp
     src/probes/probes.cpp
     src/probes/probes.hpp
+    src/smoke-vendor.cpp
+    src/smoke-vendor.hpp
+    src/ui/notices.cpp
+    src/ui/notices.hpp
+    src/ui/status-dock.cpp
+    src/ui/status-dock.hpp
+)
+target_include_directories(
+  performance-guard
+  PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}/plugins/obs-websocket/lib"
 )
 target_link_libraries(
   performance-guard
-  PRIVATE performance-guard-core performance-guard-probes OBS::libobs OBS::frontend-api d3d11 dxgi
+  PRIVATE performance-guard-core performance-guard-probes OBS::libobs OBS::frontend-api Qt::Core Qt::Widgets d3d11 dxgi
 )
 
 configure_file(cmake/windows/obs-module.rc.in performance-guard.rc)

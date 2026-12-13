@@ -7,6 +7,7 @@ import {
   shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck,
   wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck,
   parseProcessPaths, isUnder, isLoopbackAddress, appListenersCheck, engineGoneCheck,
+  guardDockCheck, guardLiveSafetyCheck, guardLatestCheck,
 } from './checks.mjs';
 
 test('isHybridMp4Header: ftyp at bytes 4-7', () => {
@@ -486,4 +487,70 @@ test('guardFactsCheck: missing, duplicated, empty name or malformed lines fail',
   assert.equal(guardFactsCheck(line.replace('"NVIDIA GeForce RTX 5080"', '"   "')).pass, false);
   assert.equal(guardFactsCheck(line.replace('vendor=nvidia', 'vendor=matrox')).pass, false);
   assert.equal(guardFactsCheck('[performance-guard] facts gpu=unquoted vendor=other').pass, false);
+});
+
+// Task 3.3: the guard's smoke vendor (certifried-guard-smoke): dock, live-safety and performance_guard_latest.
+const guardFixes = (canApplyNotLiveSafe, buttons = {}) => [
+  ['lower_bitrate_10', true], ['hide_optional_sources', true], ['browser_fps_cap', true],
+  ['switch_encoder', false], ['lower_output_res', false], ['lower_fps', false],
+].map(([id, liveSafe]) => ({ id, liveSafe, canApply: liveSafe ? true : canApplyNotLiveSafe, button: buttons[id] ?? 'hidden' }));
+const recording = () => ({ dock: true, samples: 9, streaming: false, recording: true, busy: true, fixes: guardFixes(false) });
+const stopped = () => ({ dock: true, samples: 14, streaming: false, recording: false, busy: false, fixes: guardFixes(true) });
+
+test('guardDockCheck: the dock was added and has shown monitor samples', () => {
+  assert.equal(guardDockCheck(stopped()).pass, true);
+  assert.match(guardDockCheck(stopped()).detail, /14 monitor samples/);
+  assert.equal(guardDockCheck({ ...stopped(), dock: false }).pass, false);
+  assert.equal(guardDockCheck({ ...stopped(), samples: 2 }).pass, false);
+  assert.equal(guardDockCheck({ ...stopped(), samples: 'many' }).pass, false);
+  assert.equal(guardDockCheck(null).pass, false);
+  assert.equal(guardDockCheck({ error: 'no vendor' }).pass, false);
+});
+
+test('guardLiveSafetyCheck: not-live fixes refused while recording, allowed after; live-safe ones allowed while recording', () => {
+  const ok = guardLiveSafetyCheck({ during: recording(), after: stopped() });
+  assert.equal(ok.pass, true, ok.detail);
+  // switch_encoder allowed while recording: fail.
+  const leak = recording();
+  leak.fixes.find((f) => f.id === 'switch_encoder').canApply = true;
+  assert.match(guardLiveSafetyCheck({ during: leak, after: stopped() }).detail, /switch_encoder/);
+  // The dock offering it while recording: fail, even if canApply says no.
+  const offered = { ...recording(), fixes: guardFixes(false, { lower_fps: 'apply' }) };
+  assert.match(guardLiveSafetyCheck({ during: offered, after: stopped() }).detail, /offered lower_fps/);
+  // "waiting" is the right state while recording.
+  const waiting = { ...recording(), fixes: guardFixes(false, { switch_encoder: 'waiting' }) };
+  assert.equal(guardLiveSafetyCheck({ during: waiting, after: stopped() }).pass, true);
+  // The guard never saw the recording: fail (the check would prove nothing).
+  assert.match(guardLiveSafetyCheck({ during: { ...recording(), recording: false }, after: stopped() }).detail, /did not see the recording/);
+  // A live-safe fix refused while recording: fail.
+  const refused = recording();
+  refused.fixes.find((f) => f.id === 'browser_fps_cap').canApply = false;
+  assert.match(guardLiveSafetyCheck({ during: refused, after: stopped() }).detail, /browser_fps_cap/);
+  // Still refused after the stop (a constant false would pass the first half): fail.
+  assert.match(guardLiveSafetyCheck({ during: recording(), after: { ...stopped(), fixes: guardFixes(false) } }).detail, /after the recording stopped/);
+  assert.equal(guardLiveSafetyCheck({ during: recording(), after: { ...stopped(), busy: true } }).pass, false);
+  // A missing fix entry: fail.
+  assert.equal(guardLiveSafetyCheck({ during: { ...recording(), fixes: [] }, after: stopped() }).pass, false);
+  assert.equal(guardLiveSafetyCheck({}).pass, false);
+  assert.equal(guardLiveSafetyCheck().pass, false);
+});
+
+test('guardLatestCheck: performance_guard_latest returns {facts, findings[]} with PcFacts names (ruling R6)', () => {
+  const facts = { gpuVendor: 'other', gpuName: 'Microsoft Basic Render Driver', vramMB: 0, cpuCores: 2, cpuThreads: 4, ramMB: 16383, encoders: ['x264'] };
+  const finding = { id: 'render_lag', severity: 'warning', text: 'Frames are late.', fixIds: ['hide_optional_sources', 'lower_fps'] };
+  const ok = guardLatestCheck({ found: true, json: JSON.stringify({ facts, findings: [finding] }) });
+  assert.equal(ok.pass, true, ok.detail);
+  assert.match(ok.detail, /Microsoft Basic Render Driver/);
+  assert.equal(guardLatestCheck({ found: true, json: JSON.stringify({ facts, findings: [] }) }).pass, true);
+  assert.match(guardLatestCheck({ found: false, json: '' }).detail, /not registered/);
+  assert.match(guardLatestCheck({ found: true, json: '{oops' }).detail, /not JSON/);
+  assert.match(guardLatestCheck({ found: true, json: JSON.stringify({ facts: null, findings: [] }) }).detail, /facts/);
+  assert.equal(guardLatestCheck({ found: true, json: JSON.stringify({ facts }) }).pass, false);
+  const { encoders, ...noEncoders } = facts;
+  assert.match(guardLatestCheck({ found: true, json: JSON.stringify({ facts: noEncoders, findings: [] }) }).detail, /encoders/);
+  assert.equal(guardLatestCheck({ found: true, json: JSON.stringify({ facts: { ...facts, gpuName: ' ' }, findings: [] }) }).pass, false);
+  assert.equal(guardLatestCheck({ found: true, json: JSON.stringify({ facts: { ...facts, gpuVendor: 'acme' }, findings: [] }) }).pass, false);
+  assert.equal(guardLatestCheck({ found: true, json: JSON.stringify({ facts, findings: [{ ...finding, severity: 'bad' }] }) }).pass, false);
+  assert.equal(guardLatestCheck({ found: true, json: JSON.stringify({ facts, findings: [{ ...finding, fixIds: 'lower_fps' }] }) }).pass, false);
+  assert.equal(guardLatestCheck(null).pass, false);
 });

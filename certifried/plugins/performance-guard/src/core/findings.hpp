@@ -95,13 +95,14 @@ inline constexpr const char *kFindVramPressure = "vram_pressure";
 inline constexpr const char *kFindGpuHot = "gpu_hot";
 inline constexpr const char *kFindManyBrowserSources = "many_browser_sources";
 
-// Fix ids a finding points at. The guard's fix actions (Task 3.3) are keyed by these.
-inline constexpr const char *kFixLowerOutputResolution = "lower_output_resolution";
+// Fix ids a finding points at. They are the ids of the guard's fixes (Task 3.3, fix-rules.hpp FixId), so the dock and
+// performance_guard_latest share one vocabulary; kFixCoolGpu and kFixCheckNetwork are advice only (no fix button).
+inline constexpr const char *kFixLowerOutputResolution = "lower_output_res";
 inline constexpr const char *kFixLowerFps = "lower_fps";
-inline constexpr const char *kFixHardwareEncoder = "use_hardware_encoder";
-inline constexpr const char *kFixLowerBitrate = "lower_bitrate";
-inline constexpr const char *kFixCloseBrowserSources = "reduce_browser_sources";
-inline constexpr const char *kFixLighterScenes = "simplify_scenes";
+inline constexpr const char *kFixHardwareEncoder = "switch_encoder";
+inline constexpr const char *kFixLowerBitrate = "lower_bitrate_10";
+inline constexpr const char *kFixCloseBrowserSources = "browser_fps_cap";
+inline constexpr const char *kFixLighterScenes = "hide_optional_sources";
 inline constexpr const char *kFixCoolGpu = "cool_gpu";
 inline constexpr const char *kFixCheckNetwork = "check_network";
 

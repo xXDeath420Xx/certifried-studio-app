@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from '../../tools/measure/lib/obs-client.mjs';
-import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, guardFactsCheck, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck, wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck, parseProcessPaths, isUnder, appListenersCheck, engineGoneCheck } from './lib/checks.mjs';
+import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, guardFactsCheck, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck, wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck, parseProcessPaths, isUnder, appListenersCheck, engineGoneCheck, guardDockCheck, guardLiveSafetyCheck, guardLatestCheck } from './lib/checks.mjs';
 import { prepareFixture, makePassword } from './lib/fixture.mjs';
 import { parseArgs, formatReport, attachCommand, smokeFileText } from './lib/report.mjs';
 
@@ -256,6 +256,24 @@ async function engineJobSmoke(client, child, logsDir) {
 // Task 2.7: the bridge's smoke vendor (it exists only because the app runs with CF_SMOKE=1).
 async function smokeVendor(client, requestType, requestData = {}) {
   return (await client.request('CallVendorRequest', { vendorName: 'certifried-smoke', requestType, requestData }))?.responseData ?? {};
+}
+
+// Task 3.3: the performance guard's smoke vendor (also CF_SMOKE=1 only): state (dock, fixes' canApply and buttons),
+// latest (performance_guard_latest through obs_get_proc_handler, ruling R6).
+async function guardVendor(client, requestType) {
+  return (await client.request('CallVendorRequest', { vendorName: 'certifried-guard-smoke', requestType, requestData: {} }))?.responseData ?? {};
+}
+
+// The guard's state once want(state) holds, or the last answer after totalMs (the frontend sets "recording" when the
+// output's start signal reaches the UI thread, a moment after StartRecord answers).
+async function guardStateWhen(client, want, totalMs = 8000) {
+  let last = null;
+  const t0 = Date.now();
+  for (;;) {
+    try { last = await guardVendor(client, 'state'); } catch (e) { last = { error: e.message }; }
+    if (want(last) || Date.now() - t0 > totalMs) return last;
+    await sleep(500);
+  }
 }
 
 // The engine's own docks.set at start (Task 2.10b: the pinned engine sends it; unpaired, so Studio's three docks
@@ -786,10 +804,13 @@ async function run(args) {
       add('title', titleOk(title, version), `title was "${title}" (expected "CertiFried Studio ${version} - ...")`);
 
       if (client) {
-        // 4 record, 5 stats
+        // 4 record, 5 stats; Task 3.3: the guard's state while recording (guard-live-safety below)
+        let guardDuring = null;
         try {
           await client.request('StartRecord');
-          await sleep(10000);
+          const recordStart = Date.now();
+          guardDuring = await guardStateWhen(client, (s) => s?.recording === true);
+          await sleep(Math.max(0, 10000 - (Date.now() - recordStart)));
           const stop = await client.request('StopRecord');
           const out = stop.outputPath;
           let size = 0; let head = Buffer.alloc(0);
@@ -804,6 +825,24 @@ async function run(args) {
           add('stats', s.renderTotalFrames > 250, `renderTotalFrames=${s.renderTotalFrames}`);
         } catch (e) { add('stats', false, e.message); }
         await waitRecordStopped(client);
+
+        // 28 guard-live-safety, 29 guard-dock, 30 guard-latest (Task 3.3): canApply(switch_encoder) was false while the
+        // recording ran and is true once no output is busy; the Performance dock exists and shows the monitor;
+        // performance_guard_latest answers {facts, findings[]} (ruling R6).
+        try {
+          const guardAfter = await guardStateWhen(client, (s) => s?.busy === false);
+          const live = guardLiveSafetyCheck({ during: guardDuring, after: guardAfter });
+          add('guard-live-safety', live.pass, live.detail);
+          console.log(`smoke: guard-live-safety: ${live.detail}`);
+          const dock = guardDockCheck(guardAfter);
+          add('guard-dock', dock.pass, dock.detail);
+          console.log(`smoke: guard-dock: ${dock.detail}`);
+        } catch (e) { add('guard-live-safety', false, e.message); add('guard-dock', false, e.message); }
+        try {
+          const r = guardLatestCheck(await guardVendor(client, 'latest'));
+          add('guard-latest', r.pass, r.detail);
+          console.log(`smoke: guard-latest: ${r.detail}`);
+        } catch (e) { add('guard-latest', false, e.message); }
 
         // 11 studio-dock (Task 2.7)
         try {
@@ -894,6 +933,7 @@ async function run(args) {
         await sleep(2000);
       } else {
         add('record', false, 'no websocket'); add('stats', false, 'no websocket');
+        add('guard-live-safety', false, 'no websocket'); add('guard-dock', false, 'no websocket'); add('guard-latest', false, 'no websocket');
         add('studio-dock', false, 'no websocket');
         add('tray-items', false, 'no websocket'); add('server-docks', false, 'no websocket');
         add('engine-crash-while-output-active', false, 'no websocket');
