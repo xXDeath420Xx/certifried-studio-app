@@ -583,12 +583,15 @@ test('guardElevationCheck: Restart elevated only for a copy that is not elevated
   assert.equal(guardElevationCheck(base).pass, true);
   assert.equal(guardElevationCheck({ ...base, offer: false, renderLagSeen: false }).pass, true);
   assert.equal(guardElevationCheck({ ...base, elevated: true, gpuPriority: 'success', offer: false }).pass, true);
-  assert.match(guardElevationCheck({ ...base, elevated: true }).detail, /already elevated/);
+  assert.match(guardElevationCheck({ ...base, elevated: true, gpuPriority: 'success' }).detail, /already elevated/);
   assert.match(guardElevationCheck({ ...base, gpuPriority: 'absent' }).detail, /log says absent/);
   assert.match(guardElevationCheck({ ...base, renderLagSeen: false }).detail, /without frames late/);
   assert.match(guardElevationCheck({ ...base, gpuPriority: 'maybe' }).detail, /gpuPriority/);
   assert.equal(guardElevationCheck({ ...base, thirdPartyPlugins: -1 }).pass, false);
   assert.equal(guardElevationCheck(null).pass, false);
+  // R42: elevated means the success line.
+  assert.match(guardElevationCheck({ ...base, elevated: true, gpuPriority: 'failed', offer: false }).detail, /runs elevated but the log says failed/);
+  assert.match(guardElevationCheck({ ...base, elevated: true, gpuPriority: 'absent', offer: false }).detail, /runs elevated but the log says absent/);
   // CI's first run: the app's own modules were listed as third-party (relative paths from libobs).
   const own = ['certifried-bridge.dll', 'obs-ffmpeg.dll'];
   assert.match(guardElevationCheck({ ...base, thirdPartyPlugins: 1, thirdParty: [{ file: 'Certifried-Bridge.dll' }] }, own).detail, /own modules listed as third-party: Certifried-Bridge\.dll/);

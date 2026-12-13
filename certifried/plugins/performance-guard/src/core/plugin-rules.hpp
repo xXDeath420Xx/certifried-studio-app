@@ -67,4 +67,29 @@ GpuPriority gpuPriorityFromLog(const std::string &logText);
 // administrator rights, and this copy is not elevated already.
 bool offerElevation(GpuPriority priority, bool renderLagSeen, bool elevated);
 
+// Fix round 1 (review I1, I3): what the dock's graphics priority section shows.
+//   show:    offerElevation() (the explanation);
+//   button:  "Restart elevated" exists only for a split-token administrator (TokenElevationTypeLimited): a UAC "yes"
+//            then elevates the same user. A standard account would be asked for another account's password and the
+//            app would come back as that account with its empty settings: no button, kElevationNoteOtherAccount;
+//   enabled: not while an output is busy (kElevationNoteBusy), not while an update or rollback is queued, which this
+//            close would start (kElevationNoteUpdateQueued), not while Windows is still asking (pending).
+struct ElevationOffer {
+	bool show = false;
+	bool button = false;
+	bool enabled = false;
+	std::string note; // one sentence under the explanation, or ""
+};
+inline constexpr const char *kElevationNoteBusy = "Available after you stop.";
+inline constexpr const char *kElevationNoteUpdateQueued =
+	"An update or rollback is waiting to install when CertiFried Studio closes, and Restart elevated would start "
+	"it now. Close and reopen CertiFried Studio once to install it; then Restart elevated is available.";
+inline constexpr const char *kElevationNoteOtherAccount =
+	"This Windows account cannot raise it with a simple yes: Windows would ask for another account's password, and "
+	"CertiFried Studio would then open with that account's settings. Start CertiFried Studio as administrator "
+	"yourself (right-click it, Run as administrator) with your own administrator account, or ask the PC's "
+	"administrator to install it for all users.";
+ElevationOffer elevationOffer(GpuPriority priority, bool renderLagSeen, bool elevated, bool splitTokenAdmin,
+			      bool outputsBusy, bool installQueued, bool requestPending);
+
 } // namespace cf::guard

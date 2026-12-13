@@ -145,9 +145,20 @@ std::vector<std::string> installerArguments(bool allUsers, const std::string &lo
 // Whether an installer of this version may run for this install (per-machine: not below kMinAllUsersVersion).
 bool installerFitsInstall(const CfVersion &installer, bool allUsers);
 
-// At the next start: a per-machine Setup that ended without writing its log never got going. Windows asked for
-// administrator rights and the answer was no (or Setup could not start). Not when Setup still runs.
-bool adminPromptDeclined(const InstallAttempt &a, InstallLogState log, bool setupStillRunning);
+// True when a Setup log shows Setup got going: our PrepareToInstall line ("CertiFried: ..."), the settings backup
+// ("Backing up "), or Inno's own install step ("Starting the installation process.").
+bool installLogProgressed(const std::string &logText);
+
+// At the next start: a per-machine Setup that ended without getting going: Windows asked for administrator rights and
+// the answer was no (or Setup could not start). Either no log end at all (the elevated Setup never ran), or, ruling R41,
+// a log that ended ("Log closed.") without any install step (the unelevated Setup logged before asking). Not when
+// Setup still runs; per-user attempts never.
+bool adminPromptDeclined(const InstallAttempt &a, InstallLogState log, bool setupStillRunning, bool logProgressed);
+
+// Review I1: what the exit-time updater starts. None during a Restart elevated hand-off (the new elevated copy is
+// starting; the update stays queued for a later exit); otherwise a requested rollback first, then a pending update.
+enum class ExitInstall { None, Rollback, Update };
+ExitInstall exitInstall(bool restartHandoff, bool rollbackRequested, bool pendingNewerUpdate);
 
 // The automatic checks skip a version whose administrator prompt was declined; a manual check does not.
 bool skipDeclined(const UpdaterSettings &s, const CfVersion &version, bool manualCheck);

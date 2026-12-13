@@ -182,4 +182,26 @@ bool offerElevation(GpuPriority priority, bool renderLagSeen, bool elevated)
 	return priority == GpuPriority::FailedNoAdmin && renderLagSeen && !elevated;
 }
 
+ElevationOffer elevationOffer(GpuPriority priority, bool renderLagSeen, bool elevated, bool splitTokenAdmin,
+			      bool outputsBusy, bool installQueued, bool requestPending)
+{
+	ElevationOffer o;
+	o.show = offerElevation(priority, renderLagSeen, elevated);
+	if (!o.show) {
+		return o;
+	}
+	if (!splitTokenAdmin) {
+		o.note = kElevationNoteOtherAccount;
+		return o;
+	}
+	o.button = true;
+	if (outputsBusy) {
+		o.note = kElevationNoteBusy;
+	} else if (installQueued) {
+		o.note = kElevationNoteUpdateQueued;
+	}
+	o.enabled = !outputsBusy && !installQueued && !requestPending;
+	return o;
+}
+
 } // namespace cf::guard

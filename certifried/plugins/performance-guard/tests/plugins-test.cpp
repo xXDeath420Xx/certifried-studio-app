@@ -167,6 +167,29 @@ static void gpuPriority()
 	CHECK(!offerElevation(GpuPriority::FailedNoAdmin, true, true));   // already elevated
 	CHECK(!offerElevation(GpuPriority::Success, true, false));
 	CHECK(!offerElevation(GpuPriority::Absent, true, false)); // elevation would not help (Intel, OpenGL)
+
+	// Fix round 1 (review I1, I3): what the dock shows. The button only for a split-token administrator (a UAC "yes"
+	// elevates the same user); a standard account (over-the-shoulder UAC would bring back another account) gets the
+	// explanation and a note without a button. Disabled while an output is busy, an update or rollback is queued (it
+	// would start at this close), or Windows is still asking.
+	const auto F = GpuPriority::FailedNoAdmin;
+	ElevationOffer o = elevationOffer(F, true, false, true, false, false, false);
+	CHECK(o.show && o.button && o.enabled && o.note.empty());
+	o = elevationOffer(F, true, false, false, false, false, false);
+	CHECK(o.show && !o.button && !o.enabled && o.note == kElevationNoteOtherAccount);
+	o = elevationOffer(F, true, false, true, true, false, false);
+	CHECK(o.show && o.button && !o.enabled && o.note == kElevationNoteBusy);
+	o = elevationOffer(F, true, false, true, false, true, false);
+	CHECK(o.show && o.button && !o.enabled && o.note == kElevationNoteUpdateQueued);
+	o = elevationOffer(F, true, false, true, true, true, false); // busy is said first
+	CHECK(!o.enabled && o.note == kElevationNoteBusy);
+	o = elevationOffer(F, true, false, true, false, false, true);
+	CHECK(o.button && !o.enabled && o.note.empty()); // pending: the dock shows Windows' question instead
+	// Not shown at all when it would not help.
+	CHECK(!elevationOffer(GpuPriority::Success, true, false, true, false, false, false).show);
+	CHECK(!elevationOffer(F, false, false, true, false, false, false).show);
+	CHECK(!elevationOffer(F, true, true, true, false, false, false).show);
+	CHECK(!elevationOffer(GpuPriority::Absent, true, false, true, false, false, false).button);
 }
 
 int main()

@@ -257,11 +257,39 @@ int main()
 		// not start). Still running, per-user, or a log with an end: not that.
 		const cf::InstallAttempt a{v5, v6, false, t0, true, 4242, 1337};
 		const cf::InstallAttempt u{v5, v6, false, t0, false, 4242, 1337};
-		CHECK(cf::adminPromptDeclined(a, cf::InstallLogState::NotFinished, false));
-		CHECK(!cf::adminPromptDeclined(a, cf::InstallLogState::NotFinished, true));
-		CHECK(!cf::adminPromptDeclined(u, cf::InstallLogState::NotFinished, false));
-		CHECK(!cf::adminPromptDeclined(a, cf::InstallLogState::EndedOther, false));
-		CHECK(!cf::adminPromptDeclined(a, cf::InstallLogState::Succeeded, false));
+		CHECK(cf::adminPromptDeclined(a, cf::InstallLogState::NotFinished, false, false));
+		CHECK(!cf::adminPromptDeclined(a, cf::InstallLogState::NotFinished, true, false));
+		CHECK(!cf::adminPromptDeclined(u, cf::InstallLogState::NotFinished, false, false));
+		CHECK(!cf::adminPromptDeclined(a, cf::InstallLogState::Succeeded, false, true));
+		CHECK(!cf::adminPromptDeclined(a, cf::InstallLogState::BackupFailed, false, true));
+		// Ruling R41: the unelevated Setup may write and close the /LOG before Windows asks; a decline then reads as
+		// "ended other" with none of Setup's install steps in it. Declined, so it is not tried again at every check.
+		const std::string beforeRespawn =
+			"2026-12-13 10:00:00.000   Log opened. (Time zone: UTC+01:00)\r\n"
+			"2026-12-13 10:00:00.001   Setup version: Inno Setup version 6.7.1\r\n"
+			"2026-12-13 10:00:00.002   Original Setup EXE: C:\\x\\Setup.exe\r\n"
+			"2026-12-13 10:00:00.003   Setup command line: /VERYSILENT /ALLUSERS\r\n"
+			"2026-12-13 10:00:05.000   Log closed.\r\n";
+		CHECK(cf::parseInstallLog(beforeRespawn) == cf::InstallLogState::EndedOther);
+		CHECK(!cf::installLogProgressed(beforeRespawn));
+		CHECK(cf::adminPromptDeclined(a, cf::InstallLogState::EndedOther, false, false));
+		// Setup got going (our PrepareToInstall line, the backup, Inno's install step) and then ended otherwise: that is a
+		// real failure, reported as before, not a decline.
+		CHECK(cf::installLogProgressed(
+			"x\r\n2026-12-13 10:00:01.000   CertiFried: no process is running from C:\\a\r\n"));
+		CHECK(cf::installLogProgressed("Backing up C:\\x to C:\\y\r\n"));
+		CHECK(cf::installLogProgressed("Starting the installation process.\r\n"));
+		CHECK(!cf::adminPromptDeclined(a, cf::InstallLogState::EndedOther, false, true));
+		CHECK(!cf::adminPromptDeclined(u, cf::InstallLogState::EndedOther, false,
+					       false)); // per-user: unchanged
+
+		// Review I1: what the exit-time updater starts. Nothing during a Restart elevated hand-off (the update stays
+		// queued for a later exit); otherwise a requested rollback first, then a pending newer update.
+		CHECK(cf::exitInstall(false, true, true) == cf::ExitInstall::Rollback);
+		CHECK(cf::exitInstall(false, false, true) == cf::ExitInstall::Update);
+		CHECK(cf::exitInstall(false, false, false) == cf::ExitInstall::None);
+		CHECK(cf::exitInstall(true, true, true) == cf::ExitInstall::None);
+		CHECK(cf::exitInstall(true, false, true) == cf::ExitInstall::None);
 
 		// A declined version is not downloaded again by the automatic checks (no prompt at every exit); Check now may.
 		cf::UpdaterSettings s;

@@ -226,16 +226,20 @@ void StatusDock::setExtras(const DockExtras &extras)
 
 void StatusDock::rebuildElevation()
 {
-	const bool busy = extras_.offerElevation && outputsBusyForReset();
-	const bool enabled = extras_.offerElevation && !busy && !extras_.restartPending && extras_.restartElevated;
-	const std::string sig = std::string(extras_.offerElevation ? "1" : "0") + (busy ? "1" : "0") +
-				(enabled ? "1" : "0") + extras_.elevationMessage;
+	const bool candidate = offerElevation(extras_.priority, extras_.renderLagSeen, extras_.elevated);
+	// Asked only while the section may show (the frontend proc and the bridge's proc, both UI thread).
+	const bool busy = candidate && extras_.splitTokenAdmin && outputsBusyForReset();
+	const bool queued = candidate && extras_.splitTokenAdmin && extras_.installQueued && extras_.installQueued();
+	const ElevationOffer o = elevationOffer(extras_.priority, extras_.renderLagSeen, extras_.elevated,
+						extras_.splitTokenAdmin, busy, queued, extras_.restartPending);
+	const std::string sig = std::string(o.show ? "1" : "0") + (o.button ? "1" : "0") + (o.enabled ? "1" : "0") +
+				o.note + "|" + extras_.elevationMessage;
 	if (sig == elevationSig_) {
 		return;
 	}
 	elevationSig_ = sig;
 	clearLayout(elevation_);
-	if (!extras_.offerElevation) {
+	if (!o.show) {
 		return;
 	}
 	auto *parent = status_->parentWidget();
@@ -244,25 +248,27 @@ void StatusDock::rebuildElevation()
 	auto *rv = new QVBoxLayout(row);
 	rv->addWidget(heading(QStringLiteral("Graphics priority"), row));
 	rv->addWidget(wrapLabel(QString::fromUtf8(elevationExplanation()), row, true));
-	if (busy) {
-		rv->addWidget(wrapLabel(QString::fromUtf8(kAvailableAfterStop), row, true));
+	if (!o.note.empty()) {
+		rv->addWidget(wrapLabel(q(o.note), row, true));
 	}
 	if (!extras_.elevationMessage.empty()) {
 		rv->addWidget(wrapLabel(q(extras_.elevationMessage), row, true));
 	}
-	auto *button = new QPushButton(QStringLiteral("Restart elevated"), row);
-	button->setEnabled(enabled);
-	QObject::connect(button, &QPushButton::clicked, this, [this]() {
-		try {
-			// Checked again at the click: an output may have started since the dock was drawn.
-			if (extras_.restartElevated && !outputsBusyForReset()) {
-				extras_.restartElevated();
+	if (o.button) {
+		auto *button = new QPushButton(QStringLiteral("Restart elevated"), row);
+		button->setEnabled(o.enabled && extras_.restartElevated);
+		QObject::connect(button, &QPushButton::clicked, this, [this]() {
+			try {
+				// The plugin checks again at the click (busy, queued install, pending).
+				if (extras_.restartElevated) {
+					extras_.restartElevated();
+				}
+			} catch (...) {
+				blog(LOG_WARNING, "[performance-guard] Restart elevated failed");
 			}
-		} catch (...) {
-			blog(LOG_WARNING, "[performance-guard] Restart elevated failed");
-		}
-	});
-	rv->addWidget(button, 0, Qt::AlignLeft);
+		});
+		rv->addWidget(button, 0, Qt::AlignLeft);
+	}
 	elevation_->addWidget(row);
 }
 

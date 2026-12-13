@@ -267,11 +267,12 @@ void Updater::reportLastInstall()
 		break;
 	}
 
-	const InstallLogState logState = parseInstallLog(readInstallLogTail());
+	const std::string logTail = readInstallLogTail();
+	const InstallLogState logState = parseInstallLog(logTail);
 	// Task 3.4: a per-machine Setup that ended without a log never got going: Windows asked for administrator rights
 	// and the answer was no (or Setup could not start). Said once; this version is then not downloaded again by the
 	// automatic checks, so Windows does not ask at every exit. "Check now" tries again.
-	if (adminPromptDeclined(*attempt, logState, setupStillRunning(*attempt))) {
+	if (adminPromptDeclined(*attempt, logState, setupStillRunning(*attempt), installLogProgressed(logTail))) {
 		fs::remove(attemptJson_, ec);
 		QString message;
 		if (attempt->rollback) {
@@ -809,6 +810,16 @@ bool Updater::launchInstaller(const fs::path &exe, const CfVersion &target, bool
 	return ok;
 }
 
+bool Updater::installQueued() const
+{
+	if (rollbackTo_) {
+		return true;
+	}
+	const auto pending = loadPending(u8(pendingJson_));
+	return pending && compareVersions(pending->version, current_) > 0 &&
+	       pendingAllowed(pending->prerelease, settings_.channel);
+}
+
 void Updater::onExit()
 {
 	timer_.stop();
@@ -824,6 +835,25 @@ void Updater::onExit()
 		}
 	}
 
+	const auto pending = loadPending(u8(pendingJson_));
+	const bool pendingNewer = pending && compareVersions(pending->version, current_) > 0;
+	switch (exitInstall(handoff_, rollbackTo_.has_value(), pendingNewer)) {
+	case ExitInstall::None:
+		if (handoff_ && (rollbackTo_ || pendingNewer)) {
+			// Review I1: Restart elevated is handing over to a new elevated copy right now; an installer started now would
+			// wait for that copy, close it and start the app unelevated. The update stays queued for a later exit (a rollback
+			// request is per session and must be asked for again).
+			blog(LOG_INFO,
+			     "[certifried-bridge] Restart elevated: no installer started at this exit; the %s waits",
+			     rollbackTo_ ? "rollback" : "update");
+		}
+		return;
+	case ExitInstall::Rollback:
+		break;
+	case ExitInstall::Update:
+		break;
+	}
+
 	if (rollbackTo_) {
 		const fs::path exe = installedDir_ / fs::u8path(formatVersion(*rollbackTo_) + ".exe");
 		const std::string sha256 = installedRecordFor(u8(installedDir_), *rollbackTo_);
@@ -837,8 +867,7 @@ void Updater::onExit()
 		return;
 	}
 
-	const auto pending = loadPending(u8(pendingJson_));
-	if (!pending || compareVersions(pending->version, current_) <= 0) {
+	if (!pendingNewer) {
 		return;
 	}
 

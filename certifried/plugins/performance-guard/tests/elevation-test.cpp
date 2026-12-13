@@ -176,6 +176,42 @@ static void waits()
 	closeChild(child);
 }
 
+static int g_notified = 0;
+static void countNotify()
+{
+	++g_notified;
+}
+
+// Review I2: when the copy that asked still runs after the wait, this copy stops (main returns 0) after its own
+// notice, so OBS's "already running" box with "Launch Anyway" is never reached. Exited or not ours: it goes on, quietly.
+static void timeouts()
+{
+	const std::wstring self = ownExePath();
+	g_notified = 0;
+	PROCESS_INFORMATION child = spawn(L"\"" + self + L"\" --child-sleep=3000");
+	CHECK(child.hProcess != nullptr);
+	HandoffWait w = HandoffWait::NotOurs;
+	CHECK(!continueAfterHandoff(child.dwProcessId, 300, countNotify, &w));
+	CHECK(w == HandoffWait::TimedOut);
+	CHECK(g_notified == 1);
+	closeChild(child);
+
+	g_notified = 0;
+	child = spawn(L"\"" + self + L"\" --child-sleep=500");
+	CHECK(continueAfterHandoff(child.dwProcessId, 10000, countNotify, &w));
+	CHECK(w == HandoffWait::Exited);
+	CHECK(g_notified == 0);
+	closeChild(child);
+
+	wchar_t sys[MAX_PATH] = {};
+	GetSystemDirectoryW(sys, MAX_PATH);
+	PROCESS_INFORMATION ping = spawn(L"\"" + std::wstring(sys) + L"\\PING.EXE\" -n 3 127.0.0.1");
+	CHECK(continueAfterHandoff(ping.dwProcessId, 10000, countNotify, &w));
+	CHECK(w == HandoffWait::NotOurs);
+	CHECK(g_notified == 0);
+	closeChild(ping);
+}
+
 static void elevation()
 {
 	// Whatever this process is, the answer matches the token's own word.
@@ -186,6 +222,11 @@ static void elevation()
 	CHECK(GetTokenInformation(token, TokenElevation, &e, sizeof(e), &size));
 	CloseHandle(token);
 	CHECK(processElevated() == (e.TokenIsElevated != 0));
+	// The elevation type agrees: Full only when elevated; Limited never when elevated.
+	const TOKEN_ELEVATION_TYPE type = processElevationType();
+	CHECK(type == TokenElevationTypeDefault || type == TokenElevationTypeFull || type == TokenElevationTypeLimited);
+	CHECK(type != TokenElevationTypeFull || processElevated());
+	CHECK(type != TokenElevationTypeLimited || !processElevated());
 	std::printf("this test runs %s\n", processElevated() ? "elevated" : "not elevated");
 }
 
@@ -198,6 +239,7 @@ int main(int argc, char **argv)
 	parse();
 	shapes();
 	waits();
+	timeouts();
 	elevation();
 	return CHECK_RESULT();
 }

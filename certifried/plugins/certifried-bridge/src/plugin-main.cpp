@@ -51,6 +51,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QSignalBlocker>
+#include <QThread>
 #include <QUrl>
 
 #include <algorithm>
@@ -1036,6 +1037,28 @@ bool obs_module_load(void)
 
 	g_updater = new cf::Updater(pluginDir, configRoot, *current);
 	obs_frontend_add_tools_menu_item("CertiFried updates…", openUpdatesDialog, nullptr);
+	// Fix round 1 (Task 3.4 review I1), for the performance guard's "Restart elevated", Qt UI thread only (another thread
+	// gets queued=true and no hand-off; after EXIT, when the updater is gone, nothing is queued):
+	//   certifried_install_queued(out bool queued): an update or rollback would start at this close;
+	//   certifried_restart_handoff(): this close hands over to a new elevated copy, so no installer starts at it.
+	// The guard calls them only while the app runs (its dock, before EXIT), never after this module unloads.
+	proc_handler_add(
+		obs_get_proc_handler(), "void certifried_install_queued(out bool queued)",
+		[](void *, calldata_t *cd) {
+			const bool ui = qApp && QThread::currentThread() == qApp->thread();
+			calldata_set_bool(cd, "queued", !ui || (g_updater && g_updater->installQueued()));
+		},
+		nullptr);
+	proc_handler_add(
+		obs_get_proc_handler(), "void certifried_restart_handoff()",
+		[](void *, calldata_t *) {
+			if (qApp && QThread::currentThread() == qApp->thread() && g_updater) {
+				g_updater->setRestartHandoff();
+				blog(LOG_INFO,
+				     "[certifried-bridge] Restart elevated: no installer starts at this exit");
+			}
+		},
+		nullptr);
 	return true;
 }
 

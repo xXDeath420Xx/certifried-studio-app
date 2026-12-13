@@ -10,7 +10,10 @@
 // otherwise refuse itself as "already running". Rule E02 runs in main() before libobs, Qt or OBS's switch parser see
 // argv (and before rule D03): it takes the argument out of argv and waits, at most kHandoffWaitMs, for that process to
 // end. It waits only when the pid names a live process that runs this very exe (long paths, compared case-insensitively)
-// and is not this process; any other number is ignored and the copy starts as usual. A command line with --cf-wait-pid
+// and is not this process; any other number is ignored and the copy starts as usual. If that copy still runs after the
+// wait, this one shows its own box (OK only) and exits 0: never OBS's "already running" box with "Launch Anyway".
+// Restart elevated is offered only to a split-token administrator (processElevationType() == Limited), so a UAC "yes"
+// elevates the same user, never another account's (over-the-shoulder). A command line with --cf-wait-pid
 // in it that is not exactly "<exe> --cf-wait-pid=<1-10 digits>", the same in the wide and the narrow (best-fit ANSI)
 // argv, starts nothing (exit 0): like D03's --cf-link, nothing can be smuggled in next to it, and it never helps a crafted
 // certifried-studio:// link past D03's own check (E02 runs first and refuses such a line).
@@ -28,6 +31,7 @@
 
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "user32.lib")
 
 namespace cf_elevation {
 
@@ -199,8 +203,57 @@ inline HandoffWait waitForHandoff(DWORD pid, DWORD timeoutMs)
 	return result;
 }
 
-// Rule E02's one call. False: a malformed --cf-wait-pid command line; main() returns 0 and starts nothing. True: go on
-// (after the bounded wait when there was a valid hand-off). *waited, when given, gets the outcome for the log.
+// Review I2: the copy that asked is still running after the wait (an output started while Windows asked, or it took
+// longer than 30 s to close). This copy must never reach OBS's stock "already running" box, whose "Launch Anyway" would
+// start a second instance next to a live one: it says so in its own box (OK only) and exits 0. There is no log file
+// yet at this point (OBS makes it later), so the outcome goes to the debugger output too.
+inline void notifyHandoffTimedOut()
+{
+	OutputDebugStringW(L"CertiFried: Restart elevated: the copy that asked is still running; this copy exits\n");
+	MessageBoxW(nullptr,
+		    L"CertiFried Studio is still running, so the copy started as administrator did not open.\n\n"
+		    L"Nothing was changed. To run it as administrator, close CertiFried Studio first, then use "
+		    L"\"Restart elevated\" again.",
+		    L"CertiFried Studio", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+}
+
+// After a valid hand-off: go on (true) when the copy that asked has ended or was not ours to wait for; when it still
+// runs after timeoutMs, notify() and stop (false: main() returns 0).
+inline bool continueAfterHandoff(DWORD pid, DWORD timeoutMs, void (*notify)() = notifyHandoffTimedOut,
+				 HandoffWait *waited = nullptr)
+{
+	const HandoffWait w = waitForHandoff(pid, timeoutMs);
+	if (waited) {
+		*waited = w;
+	}
+	if (w == HandoffWait::TimedOut) {
+		if (notify) {
+			notify();
+		}
+		return false;
+	}
+	return true;
+}
+
+// The token's elevation type: TokenElevationTypeLimited is a split-token administrator running unelevated, where a UAC
+// "yes" elevates the same user. TokenElevationTypeDefault on an unelevated process is a standard account (UAC asks
+// for another account's password: over-the-shoulder) or UAC off; Full is already elevated. Default when unknown.
+inline TOKEN_ELEVATION_TYPE processElevationType()
+{
+	HANDLE token = nullptr;
+	TOKEN_ELEVATION_TYPE type = TokenElevationTypeDefault;
+	if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+		DWORD size = 0;
+		if (!GetTokenInformation(token, TokenElevationType, &type, sizeof(type), &size)) {
+			type = TokenElevationTypeDefault;
+		}
+		CloseHandle(token);
+	}
+	return type;
+}
+
+// Rule E02's one call. False: a malformed --cf-wait-pid command line, or (review I2) the copy that asked still runs
+// after kHandoffWaitMs; main() returns 0 and starts nothing. True: go on. *waited, when given, gets the outcome.
 inline bool takeHandoffAndWait(int &argc, char **argv, HandoffWait *waited = nullptr)
 {
 	std::vector<std::wstring> wargv;
@@ -218,13 +271,8 @@ inline bool takeHandoffAndWait(int &argc, char **argv, HandoffWait *waited = nul
 		return true;
 	case HandoffArgs::Refuse:
 		return false;
-	case HandoffArgs::Wait: {
-		const HandoffWait w = waitForHandoff(pid, kHandoffWaitMs);
-		if (waited) {
-			*waited = w;
-		}
-		return true;
-	}
+	case HandoffArgs::Wait:
+		return continueAfterHandoff(pid, kHandoffWaitMs, notifyHandoffTimedOut, waited);
 	}
 	return true;
 }

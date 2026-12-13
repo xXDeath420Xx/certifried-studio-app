@@ -391,9 +391,29 @@ bool installerFitsInstall(const CfVersion &installer, bool allUsers)
 	return !allUsers || compareVersions(installer, kMinAllUsersVersion) >= 0;
 }
 
-bool adminPromptDeclined(const InstallAttempt &a, InstallLogState log, bool setupStillRunning)
+bool installLogProgressed(const std::string &logText)
 {
-	return a.allUsers && log == InstallLogState::NotFinished && !setupStillRunning;
+	return logText.find("CertiFried:") != std::string::npos || logText.find("Backing up ") != std::string::npos ||
+	       logText.find("Starting the installation process.") != std::string::npos;
+}
+
+bool adminPromptDeclined(const InstallAttempt &a, InstallLogState log, bool setupStillRunning, bool logProgressed)
+{
+	if (!a.allUsers || setupStillRunning) {
+		return false;
+	}
+	return log == InstallLogState::NotFinished || (log == InstallLogState::EndedOther && !logProgressed);
+}
+
+ExitInstall exitInstall(bool restartHandoff, bool rollbackRequested, bool pendingNewerUpdate)
+{
+	if (restartHandoff) {
+		return ExitInstall::None;
+	}
+	if (rollbackRequested) {
+		return ExitInstall::Rollback;
+	}
+	return pendingNewerUpdate ? ExitInstall::Update : ExitInstall::None;
 }
 
 bool skipDeclined(const UpdaterSettings &s, const CfVersion &version, bool manualCheck)

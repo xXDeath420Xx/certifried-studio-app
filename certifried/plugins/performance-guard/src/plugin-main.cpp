@@ -86,6 +86,7 @@ uint64_t g_samplesShown = 0;
 std::filesystem::path g_configRoot; // resolved at load, while the working directory is still the exe folder
 struct ElevationView {
 	bool elevated = false;
+	bool splitTokenAdmin = false; // TokenElevationTypeLimited: a UAC yes elevates this same user (review I3)
 	GpuPriority priority = GpuPriority::Absent;
 	bool renderLagSeen = false;
 	bool pending = false;
@@ -194,10 +195,38 @@ void showPlugins()
 
 void onRestartElevated();
 
+// Fix round 1 (review I1): the bridge's word on an update or rollback queued for this close (proc of certifried-bridge;
+// absent: no updater, nothing queued). UI thread.
+bool installQueued()
+{
+	calldata_t cd;
+	calldata_init(&cd);
+	const bool found = proc_handler_call(obs_get_proc_handler(), "certifried_install_queued", &cd);
+	const bool queued = found && calldata_bool(&cd, "queued");
+	calldata_free(&cd);
+	return queued;
+}
+
+// Fix round 1 (review I1): tells the bridge that this close is a Restart elevated hand-off, so its exit-time updater
+// starts no installer now (the update stays queued for a later exit). UI thread, right before close().
+void announceHandoff()
+{
+	calldata_t cd;
+	calldata_init(&cd);
+	if (!proc_handler_call(obs_get_proc_handler(), "certifried_restart_handoff", &cd)) {
+		blog(LOG_INFO, "[performance-guard] Restart elevated: no bridge updater to tell");
+	}
+	calldata_free(&cd);
+}
+
 void pushExtras()
 {
 	DockExtras x;
-	x.offerElevation = offerElevation(g_elev.priority, g_elev.renderLagSeen, g_elev.elevated);
+	x.priority = g_elev.priority;
+	x.renderLagSeen = g_elev.renderLagSeen;
+	x.elevated = g_elev.elevated;
+	x.splitTokenAdmin = g_elev.splitTokenAdmin;
+	x.installQueued = installQueued;
 	x.restartPending = g_elev.pending;
 	x.elevationMessage = g_elev.message;
 	x.thirdPartyPlugins = g_plugins.size();
@@ -212,7 +241,7 @@ void pushExtras()
 		g_smoke->elevation.elevated = g_elev.elevated;
 		g_smoke->elevation.gpuPriority = priorityId(g_elev.priority);
 		g_smoke->elevation.renderLagSeen = g_elev.renderLagSeen;
-		g_smoke->elevation.offer = x.offerElevation;
+		g_smoke->elevation.offer = offerElevation(g_elev.priority, g_elev.renderLagSeen, g_elev.elevated);
 		g_smoke->elevation.thirdPartyPlugins = g_plugins.size();
 		g_smoke->elevation.crashFlagged = x.crashFlagged.size();
 		g_smoke->elevation.thirdPartyFiles.clear();
@@ -225,10 +254,15 @@ void pushExtras()
 }
 
 // The dock's "Restart elevated" (UI thread). Windows' answer comes back on the UI thread; only a started elevated copy
-// closes this one, and only while no output is busy.
+// closes this one, and only while no output is busy. Checked again here with the dock's own rule (review I1/I3): only a
+// split-token administrator, never while an output is busy, an update or rollback is queued, or Windows still asks.
 void onRestartElevated()
 {
-	if (g_elev.pending || outputsBusyForReset()) {
+	const ElevationOffer o = elevationOffer(g_elev.priority, g_elev.renderLagSeen, g_elev.elevated,
+						g_elev.splitTokenAdmin, outputsBusyForReset(), installQueued(),
+						g_elev.pending);
+	if (!o.button || !o.enabled) {
+		pushExtras();
 		return;
 	}
 	auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
@@ -248,8 +282,8 @@ void onRestartElevated()
 			if (outputsBusyForReset()) {
 				g_elev.message =
 					"Windows started CertiFried Studio as administrator, but a stream or recording "
-					"started in the meantime, so this copy stays open. The new copy will say that "
-					"CertiFried Studio is already running; choose Cancel there.";
+					"started in the meantime, so this copy stays open. The new copy waits for it, then "
+					"says it did not open and closes again; nothing else changes.";
 				blog(LOG_WARNING,
 				     "[performance-guard] Restart elevated: an output started meanwhile; this copy "
 				     "stays open");
@@ -261,6 +295,7 @@ void onRestartElevated()
 			     "one to close; closing");
 			g_elev.message = "Closing; CertiFried Studio starts again as administrator.";
 			pushExtras();
+			announceHandoff();
 			if (auto *w = static_cast<QMainWindow *>(obs_frontend_get_main_window())) {
 				QMetaObject::invokeMethod(w, "close", Qt::QueuedConnection);
 			}
@@ -282,6 +317,7 @@ void showStartupFacts(GpuPriority priority, const std::set<std::string> &crash);
 void readStartupFacts()
 {
 	g_elev.elevated = cf_elevation::processElevated();
+	g_elev.splitTokenAdmin = cf_elevation::processElevationType() == TokenElevationTypeLimited;
 	const std::filesystem::path root = g_configRoot;
 	try {
 		std::thread([root]() {

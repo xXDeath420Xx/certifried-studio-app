@@ -70,6 +70,12 @@ public:
 	bool allUsersInstall() const { return allUsers_; }
 	CfVersion rollbackMinimum() const;
 
+	// Fix round 1 (review I1): an update or rollback would start at this close (the guard keeps Restart elevated off
+	// meanwhile), and the guard's word that this close is a Restart elevated hand-off: onExit() then starts no installer
+	// (exitInstall()), and a pending update stays for a later exit. Qt thread.
+	bool installQueued() const;
+	void setRestartHandoff() { handoff_ = true; }
+
 	// After start(): a message for the user when the update or rollback started at the last exit
 	// did not install (R29), otherwise empty. Returned once.
 	QString takeStartupNotice();
@@ -117,6 +123,7 @@ private:
 	std::optional<CfVersion> rollbackTo_;
 	bool allUsers_ = false;
 	bool manualCheck_ = false;
+	bool handoff_ = false;
 
 	QNetworkAccessManager *network_ = nullptr;
 	QPointer<QNetworkReply> checkReply_;

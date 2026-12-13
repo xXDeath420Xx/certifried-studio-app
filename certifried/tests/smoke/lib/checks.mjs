@@ -537,6 +537,8 @@ export function guardElevationCheck(state, ownFiles = []) {
   if (typeof state.elevated !== 'boolean') return fail('elevated is not reported');
   if (!['success', 'failed', 'absent'].includes(state.gpuPriority)) return fail(`gpuPriority is ${JSON.stringify(state.gpuPriority)}`);
   if (typeof state.offer !== 'boolean' || typeof state.renderLagSeen !== 'boolean') return fail('offer / renderLagSeen not reported');
+  // Ruling R42 (spec 10.1): elevated, the official libobs-d3d11 must raise OBS's graphics priority.
+  if (state.elevated && state.gpuPriority !== 'success') return fail(`the app runs elevated but the log says ${state.gpuPriority}, not "D3D11 GPU priority setup success"`);
   if (state.offer && state.elevated) return fail('"Restart elevated" offered to a copy that is already elevated');
   if (state.offer && state.gpuPriority !== 'failed') return fail(`"Restart elevated" offered though the log says ${state.gpuPriority}`);
   if (state.offer && !state.renderLagSeen) return fail('"Restart elevated" offered without frames late to render');

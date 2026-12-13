@@ -9,6 +9,7 @@
 
 #include "fixes.hpp"
 #include "monitor.hpp"
+#include "plugin-rules.hpp"
 
 #include <QPointer>
 #include <QWidget>
@@ -27,9 +28,15 @@ namespace cf::guard {
 // offerElevation is true (elevation.hpp); its "Restart elevated" button is disabled while an output is busy
 // (outputsBusyForReset) or a request is waiting for Windows. The plugins section is a one-line summary.
 struct DockExtras {
-	bool offerElevation = false;
+	// Inputs of core/plugin-rules.hpp elevationOffer(); outputsBusyForReset() and installQueued() are asked at each
+	// refresh (fix round 1, review I1/I3).
+	GpuPriority priority = GpuPriority::Absent;
+	bool renderLagSeen = false;
+	bool elevated = false;
+	bool splitTokenAdmin = false;
 	bool restartPending = false;
-	std::string elevationMessage; // the last attempt's result ("" for none)
+	std::function<bool()> installQueued; // an update or rollback would start at this close
+	std::string elevationMessage;        // the last attempt's result ("" for none)
 	size_t thirdPartyPlugins = 0;
 	std::vector<std::string> crashFlagged; // plugins named in recent crash logs (display names)
 	std::function<void()> restartElevated;
