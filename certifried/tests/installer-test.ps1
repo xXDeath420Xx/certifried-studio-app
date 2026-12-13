@@ -153,6 +153,64 @@ function Stop-App {
     }
 }
 
+# The app's top-level windows (visible, with a title), for closing its main window and for a failure report.
+Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+namespace CfInstallerTest {
+public static class AppWindows {
+    delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
+    [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+    [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+    // "<hwnd>|<owned 0/1>|<title>" for each visible top-level window of the process that has a title.
+    public static string[] List(int pid) {
+        var o = new List<string>();
+        EnumWindows((h, l) => {
+            int id; GetWindowThreadProcessId(h, out id);
+            if (id == pid && IsWindowVisible(h)) {
+                var sb = new StringBuilder(512); GetWindowTextW(h, sb, 512);
+                if (sb.Length > 0) o.Add(h.ToInt64() + "|" + (GetWindow(h, 4) != IntPtr.Zero ? 1 : 0) + "|" + sb);
+            }
+            return true;
+        }, IntPtr.Zero);
+        return o.ToArray();
+    }
+    public static bool Close(long hwnd) { return PostMessageW(new IntPtr(hwnd), 0x0010, IntPtr.Zero, IntPtr.Zero); }
+}
+}
+'@
+
+# Closes the app as a person would: WM_CLOSE to its main window, the one titled "CertiFried Studio <v> - Profile: ...
+# - Scenes: ..." (BRANDING.md). Process.MainWindowHandle may instead name another top-level window of the app (a
+# non-modal summary box or a floating dock, also titled "CertiFried Studio"), which only closes that window. Waits up
+# to 60 s for the main window to appear; True when WM_CLOSE was posted to it.
+function Close-AppMainWindow([System.Diagnostics.Process] $App) {
+    $deadline = (Get-Date).AddSeconds(60)
+    while (-not $App.HasExited -and ((Get-Date) -lt $deadline)) {
+        $main = @([CfInstallerTest.AppWindows]::List($App.Id) | Where-Object { ($_ -split '\|', 3)[2] -match '^CertiFried Studio .* - Profile: ' })
+        if ($main.Count -gt 0) { return [CfInstallerTest.AppWindows]::Close([long](($main[0] -split '\|', 3)[0])) }
+        Start-Sleep -Milliseconds 500
+    }
+    return $false
+}
+
+# For a failed close: the app's windows and the end of its newest log.
+function Write-AppState([System.Diagnostics.Process] $App) {
+    if (-not $App.HasExited) {
+        Write-Host 'The app''s windows (hwnd|owned|title):'
+        foreach ($w in [CfInstallerTest.AppWindows]::List($App.Id)) { Write-Host "  $w" }
+    }
+    $newest = Get-ChildItem -LiteralPath (Join-Path $ConfigDir 'logs') -File -Filter '*.txt' -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime | Select-Object -Last 1
+    if ($newest) {
+        Write-Host "End of $($newest.Name):"
+        Get-Content -LiteralPath $newest.FullName -Tail 40 | ForEach-Object { Write-Host "  $_" }
+    }
+}
+
 # Runs an installer or uninstaller, waits up to $TimeoutSeconds, returns its exit code.
 function Invoke-Silently([string] $Exe, [string[]] $Arguments) {
     $p = Start-Process -FilePath $Exe -ArgumentList $Arguments -PassThru
@@ -396,11 +454,9 @@ Check (((Get-TreeHashes $ElectronConfigDir) -join "`n") -ceq $electronConfigBefo
 Check ($enginesSeen -ge 1) 'start 1: studio-engine ran from the installed folder' "$enginesSeen processes"
 
 # Close the window as a person would; the app exits, and the engine's job takes every studio-engine process with it.
-$app.Refresh()
-for ($i = 0; ($i -lt 120) -and ($app.MainWindowHandle -eq [IntPtr]::Zero) -and -not $app.HasExited; $i++) { Start-Sleep -Milliseconds 500; $app.Refresh() }
-$null = $app.CloseMainWindow()
+$closePosted = Close-AppMainWindow $app
 $exited = $app.WaitForExit(60000)
-if (-not $exited) { Stop-App }
+if (-not $exited) { Write-Host "WM_CLOSE posted to the main window: $closePosted"; Write-AppState $app; Stop-App }
 Check $exited 'start 1: the app exits when its window is closed'
 $left = @(Get-EngineProcesses)
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -701,10 +757,9 @@ Check (((Get-TreeHashes $ObsDir) -join "`n") -ceq $obsBefore) 'wizard: %APPDATA%
 Check (((Get-TreeHashes $ElectronConfigDir) -join "`n") -ceq $electronConfigBefore) 'wizard: %APPDATA%\CertiFried Studio is byte-identical'
 
 $app = @(Get-AppProcesses)[0]
-for ($i = 0; ($i -lt 120) -and ($app.MainWindowHandle -eq [IntPtr]::Zero) -and -not $app.HasExited; $i++) { Start-Sleep -Milliseconds 500; $app.Refresh() }
-$null = $app.CloseMainWindow()
+$closePosted = Close-AppMainWindow $app
 $exited = $app.WaitForExit(60000)
-if (-not $exited) { Stop-App }
+if (-not $exited) { Write-Host "WM_CLOSE posted to the main window: $closePosted"; Write-AppState $app; Stop-App }
 Check $exited 'wizard: the restarted app exits when its window is closed'
 # The restarted app's own browser makes its own cache (Chromium's data_0 is binary); OBS Studio's ('cache') never came.
 $wizCache = Join-Path $wizBrowser 'Cache\Cache_Data\data_0'
@@ -771,10 +826,9 @@ Check ($c1Log.Contains('[certifried-bridge] first run: done')) 'after Setup: the
 Check (Test-Path -LiteralPath $WizardDoneMark -PathType Leaf) 'after Setup: marked done'
 Check (((Get-TreeHashes $ObsDir) -join "`n") -ceq $obsBefore) 'after Setup: %APPDATA%\obs-studio is byte-identical'
 $app = @(Get-AppProcesses)[0]
-for ($i = 0; ($i -lt 120) -and ($app.MainWindowHandle -eq [IntPtr]::Zero) -and -not $app.HasExited; $i++) { Start-Sleep -Milliseconds 500; $app.Refresh() }
-$null = $app.CloseMainWindow()
+$closePosted = Close-AppMainWindow $app
 $exited = $app.WaitForExit(60000)
-if (-not $exited) { Stop-App }
+if (-not $exited) { Write-Host "WM_CLOSE posted to the main window: $closePosted"; Write-AppState $app; Stop-App }
 Check $exited 'after Setup: the restarted app exits when its window is closed'
 Stop-App
 Remove-Item -LiteralPath $FakeObsDir -Recurse -Force
