@@ -88,10 +88,17 @@ static void paths()
 		if (h != INVALID_HANDLE_VALUE) {
 			CloseHandle(h);
 		}
+		// The app gives its folder in long form (appFolder: GetLongPathNameW); %TEMP% itself may be short
+		// (C:\\Users\\RUNNER~1\\... on CI), so the long form of the made-up app folder, and the module's short form.
+		std::vector<wchar_t> lb(32768);
+		const DWORD ln = GetLongPathNameW(root.c_str(), lb.data(), static_cast<DWORD>(lb.size()));
+		const std::wstring longRoot = ln > 0 && ln < lb.size() ? std::wstring(lb.data(), ln) : root;
 		std::vector<wchar_t> sb(32768);
 		const DWORD sn = GetShortPathNameW(module.c_str(), sb.data(), static_cast<DWORD>(sb.size()));
 		const std::wstring shortModule = sn > 0 && sn < sb.size() ? std::wstring(sb.data(), sn) : module;
-		CHECK(!moduleIsThirdParty(shortModule, root + L"\\bin\\64bit", root));
+		CHECK(ln > 0);
+		CHECK(!moduleIsThirdParty(shortModule, longRoot + L"\\bin\\64bit", longRoot));
+		CHECK(moduleIsThirdParty(shortModule, longRoot + L"\\bin\\64bit", longRoot + L"-other"));
 		std::printf("8.3 case: %s\n",
 			    shortModule == module ? "no short names on this volume" : "short path checked");
 		DeleteFileW(module.c_str());
