@@ -242,6 +242,14 @@ jobs:
           pwsh -NoProfile -File certifried/tests/installer-test.ps1 -Installer '${{ steps.installer.outputs.setup }}' -Version '${{ steps.version.outputs.version }}'
           if ($LASTEXITCODE -ne 0) { throw "installer test failed: $LASTEXITCODE" }
 
+      # Task 2.15: Setup's bounded wait for the app's processes, on its own (a test Setup that installs nothing).
+      - name: Installer wait test
+        run: |
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          pwsh -NoProfile -File certifried/tests/app-wait-test.ps1 -Iscc $iscc
+          if ($LASTEXITCODE -ne 0) { throw "installer wait test failed: $LASTEXITCODE" }
+
       - name: SHA256SUMS.txt
         run: |
           $lines = foreach ($f in @('${{ steps.installer.outputs.setup }}', '${{ steps.portable.outputs.zip }}')) {

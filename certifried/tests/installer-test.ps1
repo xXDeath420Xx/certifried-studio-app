@@ -40,6 +40,11 @@
       logs the backup failure, leaves no backup, and starts the installed app again (R29 a, b);
     - runs it again unlocked with /RELAUNCH=1: asserts success, a second backup, the files
       reinstalled, the finished marker before the restart, and the app started again (R29 a);
+    - Task 2.15: runs it while a process (a copy of ping.exe) still runs from the app folder for a few seconds, and
+      processes of the same names run outside it ("CertiFried Studio App2", another folder): asserts Setup waits for
+      the one inside only (logged with name and pid), backs up after the wait and finishes; then with the process
+      running past the 60 s bound and /RELAUNCH=1: asserts Setup stops after 60 s without ending it, logs what still
+      runs and the updater's marker, installs and backs up nothing, and starts the app again;
     - copies OBS settings again: a collection that exists only in the app's folder is not
       rewritten, the re-copied one is (fix round M3);
     - uninstalls with /VERYSILENT and asserts the app folder is gone and the settings stay;
@@ -494,6 +499,85 @@ Check ($log4Text.IndexOf('CertiFried: setup finished') -lt $log4Text.IndexOf('Re
 Check (Wait-AppStarted 60) 'install 4: the app is running again after the update'
 Stop-App
 Assert-InstalledRecord 'install 4'
+
+# ---------------------------------------------------------------- 4b. Setup waits for the app's processes (Task 2.15)
+
+# Dummies are copies of Windows' ping.exe that end by themselves (ping -n <seconds> 127.0.0.1). One runs from the app
+# folder; the others have the same names but run from outside it: from "CertiFried Studio App2" next to it (same name
+# start) and from another folder (certifried-studio.exe). Setup waits only for the one inside.
+$Ping = Join-Path $env:SystemRoot 'System32\PING.EXE'
+$WaitDummy = Join-Path $AppDir 'bin\64bit\cf-wait-dummy.exe'
+$SiblingDir = $AppDir.TrimEnd('\') + '2'
+$SiblingDummy = Join-Path $SiblingDir 'bin\64bit\cf-wait-dummy.exe'
+$OtherDir = Join-Path $LogDir 'cf-wait-outside'
+$OtherDummy = Join-Path $OtherDir 'certifried-studio.exe'
+Check (-not (Test-Path -LiteralPath $SiblingDir)) 'precondition: no folder named like the app folder plus "2"' $SiblingDir
+foreach ($f in @($WaitDummy, $SiblingDummy, $OtherDummy)) {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $f) | Out-Null
+    Copy-Item -LiteralPath $Ping -Destination $f -Force
+}
+$script:WaitDummies = @()
+function Start-WaitDummy([string] $Exe, [int] $Seconds) {
+    $p = Start-Process -FilePath $Exe -ArgumentList @('-n', [string]($Seconds + 1), '127.0.0.1') -WindowStyle Hidden -PassThru
+    $null = $p.Handle
+    $script:WaitDummies += $p
+    return $p
+}
+
+$sibling = Start-WaitDummy $SiblingDummy 120
+$other = Start-WaitDummy $OtherDummy 120
+$inside = Start-WaitDummy $WaitDummy 8
+Start-Sleep -Milliseconds 500
+$log4b = Join-Path $LogDir 'cf-install-4b.log'
+$code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log4b`"")
+Check ($code -eq 0) 'install 4b (app still closing): exit code 0' "exit code $code"
+$log4bText = Get-Content -LiteralPath $log4b -Raw
+Check ($log4bText.Contains('CertiFried: waiting up to 60 s for 1 process(es) running from')) 'install 4b: Setup logs the start of the wait for the 1 process in the app folder'
+Check ($log4bText.Contains("CertiFried: still running from the app folder: cf-wait-dummy.exe (pid $($inside.Id))")) 'install 4b: Setup logs the running process (name and pid)'
+$m = [regex]::Match($log4bText, "CertiFried: the app's processes exited; waited (\d+)\.(\d) s")
+Check $m.Success 'install 4b: Setup logs the outcome and the time waited'
+$waited = [int]$m.Groups[1].Value + [int]$m.Groups[2].Value / 10
+Check ($waited -ge 3) 'install 4b: Setup waited for the process to exit' "$waited s"
+$backingUp = $log4bText.IndexOf('Backing up ')
+Check (($backingUp -gt $m.Index)) 'install 4b: the settings backup starts after the wait'
+Check ($log4bText.Contains("CertiFried: setup finished: installed $Version")) 'install 4b: Setup finished the install'
+Check (-not $log4bText.Contains("(pid $($sibling.Id))") -and -not $log4bText.Contains("(pid $($other.Id))")) 'install 4b: processes of the same names outside the app folder are not waited for'
+Check ((-not $sibling.HasExited) -and (-not $other.HasExited)) 'install 4b: the processes outside the app folder were still running when Setup finished'
+Check (@(Get-InstallerBackups).Count -eq 3) 'install 4b: a third backup' "$(@(Get-InstallerBackups).Count) installer backups under backups\"
+
+# ---------------------------------------------------------------- 4c. the app does not exit within 60 s (Task 2.15)
+
+# The update stops the way a failed backup does: nothing changed, the updater's marker logged, the app started again.
+(Get-Item -LiteralPath $AppExe).LastWriteTimeUtc = $sentinelTime
+$fixtureBefore = (Get-FileHash -LiteralPath $copiedFixture -Algorithm SHA256).Hash
+$stuck = Start-WaitDummy $WaitDummy 80
+Start-Sleep -Milliseconds 500
+$log4c = Join-Path $LogDir 'cf-install-4c.log'
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+$code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/RELAUNCH=1', "/LOG=`"$log4c`"")
+$sw.Stop()
+Check ($code -ne 0) 'install 4c (app does not exit): Setup stops with a non-zero exit code' "exit code $code"
+Check (-not $stuck.HasExited) 'install 4c: Setup did not end the process'
+Check ($sw.ElapsedMilliseconds -ge 59000) 'install 4c: Setup waited the full 60 s first' "$($sw.ElapsedMilliseconds) ms"
+$log4cText = Get-Content -LiteralPath $log4c -Raw
+Check ($log4cText -match "CertiFried: still running from .+ after 6\d\.\d s: cf-wait-dummy\.exe \(pid $($stuck.Id)\)") 'install 4c: Setup logs what was still running at the time-out'
+Check ($log4cText.Contains("CertiFried: update stopped: the app's processes did not exit within 60 s")) 'install 4c: Setup logs why the update stopped'
+Check ($log4cText.Contains('CertiFried: update stopped: the settings backup failed')) "install 4c: Setup logs the updater's stop marker"
+Check (-not $log4cText.Contains('CertiFried: setup finished')) 'install 4c: Setup log has no finished marker'
+Check (-not $log4cText.Contains('Backing up ')) 'install 4c: no backup was started'
+Check ((Get-Item -LiteralPath $AppExe).LastWriteTimeUtc -eq $sentinelTime) 'install 4c: nothing installed (installed files unchanged)'
+Check ((Get-FileHash -LiteralPath $copiedFixture -Algorithm SHA256).Hash -eq $fixtureBefore) 'install 4c: settings unchanged'
+Check (@(Get-InstallerBackups).Count -eq 3) 'install 4c: no new backup' "$(@(Get-InstallerBackups).Count) installer backups under backups\"
+Check ($log4cText -match 'Restarted .*certifried-studio\.exe') 'install 4c: Setup log says the app was started again'
+Check (Wait-AppStarted 60) 'install 4c: the installed app is running again (/RELAUNCH=1)'
+Stop-App
+
+# Every dummy ends by itself; then the test's files go.
+foreach ($p in $script:WaitDummies) { $null = $p.WaitForExit(120000) }
+Check (@($script:WaitDummies | Where-Object { -not $_.HasExited }).Count -eq 0) 'install 4c: every dummy process ended by itself'
+Remove-Item -LiteralPath $WaitDummy -Force
+Remove-Item -LiteralPath $SiblingDir -Recurse -Force
+Remove-Item -LiteralPath $OtherDir -Recurse -Force
 
 # ---------------------------------------------------------------- 5. copy OBS settings again (fix round M3)
 

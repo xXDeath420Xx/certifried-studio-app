@@ -6,6 +6,8 @@
 ; Relative paths in this script (PackageDir, OutputDir, LicenseFile, ...) are relative to the repo root.
 ;
 ; What it does, beyond copying the app:
+;   - before anything else, waits (at most 60 s, never ending anything) for every process running from the install
+;     folder to exit: the updater starts Setup while the app is still closing (app-wait.iss, Task 2.15);
 ;   - before installing, backs up %APPDATA%\certifried-studio-app to its backups\ folder (newest 5 kept),
 ;     without browser caches; if the backup fails, Setup stops and changes nothing (spec 10.7, R29);
 ;   - optionally copies stock OBS settings (basic\, global.ini, user.ini, plugin_config\ without browser
@@ -117,6 +119,8 @@ Type: filesandordirs; Name: "{app}\data"
 Type: filesandordirs; Name: "{app}\obs-plugins"
 Type: filesandordirs; Name: "{app}\studio-engine"
 Type: dirifempty; Name: "{app}"
+
+#include "app-wait.iss"
 
 [Code]
 const
@@ -409,6 +413,7 @@ var
   ReadmeA, CopyingA: AnsiString;
   Readme, Copying, Notice, Text: String;
 begin
+  AppWaitInitializeWizard;
   try
     ExtractTemporaryFile('README.md');
     ExtractTemporaryFile('COPYING');
@@ -445,6 +450,66 @@ begin
       end;
 end;
 
+{ R29: the certifried-bridge updater runs Setup with /VERYSILENT /RELAUNCH=1 after the app has closed, and
+  expects the app back when Setup is done. Interactive runs keep the "Launch" checkbox of [Run] instead. }
+function RelaunchRequested: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
+end;
+
+{ Starts the installed app without waiting. ExecAsOriginalUser: never elevated, even if Setup was. }
+procedure RelaunchApp;
+var
+  Exe: String;
+  ResultCode: Integer;
+begin
+  Exe := ExpandConstant('{app}\bin\64bit\certifried-studio.exe');
+  if not FileExists(Exe) then begin
+    Log('Not restarting the app: ' + Exe + ' not found');
+    Exit;
+  end;
+  if ExecAsOriginalUser(Exe, '', ExtractFileDir(Exe), SW_SHOWNORMAL, ewNoWait, ResultCode) then
+    Log('Restarted ' + Exe)
+  else
+    Log('Could not restart ' + Exe + ': ' + SysErrorMessage(ResultCode));
+end;
+
+{ Task 2.15: the updater starts Setup while the app is still closing; its browser docks and Studio's engine keep
+  running for seconds and hold files the settings backup must copy. So before the backup, and before any file is
+  replaced, Setup waits (AppWaitForExit: at most 60 s, never ending a process) for everything running from the install
+  folder to exit. '' when nothing runs from it any more. When something still does: an interactive Setup asks to close
+  CertiFried Studio (Retry/Cancel); a silent one stops the way a failed backup does (nothing changed, the updater's
+  marker logged, the app started again with /RELAUNCH=1 unless the app itself is still running). }
+function WaitForAppToExit(const AppDir: String): String;
+var
+  MainExe, StillRunning: String;
+  MainExeRunning: Boolean;
+begin
+  Result := '';
+  MainExe := AppDir + '\bin\64bit\certifried-studio.exe';
+  while not AppWaitForExit(AppDir, MainExe, StillRunning, MainExeRunning) do begin
+    if not WizardSilent then
+      if MsgBox('CertiFried Studio is still running or still closing (' + StillRunning + ').' + #13#10#13#10 +
+         'Close CertiFried Studio, then click Retry. Cancel stops Setup without changing anything.',
+         mbError, MB_RETRYCANCEL) = IDRETRY then begin
+        Log('CertiFried: the user chose to wait again');
+        Continue;
+      end;
+    Result := 'CertiFried Studio is still running (' + StillRunning + '), so Setup stopped without changing ' +
+      'anything. Close CertiFried Studio and run Setup again.';
+    Log('CertiFried: update stopped: the app''s processes did not exit within ' + IntToStr(AppWaitTimeoutMs div 1000) +
+      ' s; nothing was changed');
+    Log(BackupFailedLogMarker);
+    if RelaunchRequested then begin
+      if MainExeRunning then
+        Log('Not restarting the app: ' + MainExe + ' is still running')
+      else
+        RelaunchApp;
+    end;
+    Exit;
+  end;
+end;
+
 { Refuses install folders that belong to something else, so the uninstaller's cleanup stays inside our own files. }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
@@ -461,7 +526,9 @@ begin
       'Go back and choose another folder.'
   else if not IsDirEmptyOrMissing(AppDir) and not FileExists(AppDir + '\bin\64bit\certifried-studio.exe') then
     Result := 'The folder ' + AppDir + ' already contains other files. ' +
-      'Go back and choose an empty folder, or the folder of an existing CertiFried Studio App install.';
+      'Go back and choose an empty folder, or the folder of an existing CertiFried Studio App install.'
+  else
+    Result := WaitForAppToExit(AppDir);
   if Result <> '' then
     Log('PrepareToInstall: ' + Result);
 end;
@@ -904,30 +971,6 @@ begin
     Log('Virtual camera registration ran, but the camera is not registered');
   SuppressibleMsgBox('The virtual camera was not registered. You can register it later by running ' +
     Bat + ' as administrator.', mbInformation, MB_OK, IDOK);
-end;
-
-{ R29: the certifried-bridge updater runs Setup with /VERYSILENT /RELAUNCH=1 after the app has closed, and
-  expects the app back when Setup is done. Interactive runs keep the "Launch" checkbox of [Run] instead. }
-function RelaunchRequested: Boolean;
-begin
-  Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
-end;
-
-{ Starts the installed app without waiting. ExecAsOriginalUser: never elevated, even if Setup was. }
-procedure RelaunchApp;
-var
-  Exe: String;
-  ResultCode: Integer;
-begin
-  Exe := ExpandConstant('{app}\bin\64bit\certifried-studio.exe');
-  if not FileExists(Exe) then begin
-    Log('Not restarting the app: ' + Exe + ' not found');
-    Exit;
-  end;
-  if ExecAsOriginalUser(Exe, '', ExtractFileDir(Exe), SW_SHOWNORMAL, ewNoWait, ResultCode) then
-    Log('Restarted ' + Exe)
-  else
-    Log('Could not restart ' + Exe + ': ' + SysErrorMessage(ResultCode));
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
