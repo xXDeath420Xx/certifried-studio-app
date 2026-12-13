@@ -676,7 +676,6 @@ Check ($profileIni -match '(?m)^BaseCX=(1280|1920)\r?$') 'wizard: the tier''s ca
 Check ($wizLog.Contains('[certifried-bridge] first run: the browser dock profile was copied')) 'wizard: the browser dock profile was copied at the restart'
 $wizBrowser = Join-Path $ConfigDir 'plugin_config\obs-browser\Default'
 Check (Test-Path -LiteralPath (Join-Path $wizBrowser 'Local Storage\leveldb\000003.log') -PathType Leaf) 'wizard: obs-browser Local Storage copied'
-Check (-not (Test-Path -LiteralPath (Join-Path $wizBrowser 'Cache\Cache_Data\data_0'))) 'wizard: obs-browser cache not copied'
 Check ($wizLog.Contains('[certifried-bridge] first run: done')) 'wizard: the summary was shown once'
 Check (-not (Test-Path -LiteralPath (Join-Path $ConfigDir 'plugin_config\certifried-bridge\first-run.json'))) 'wizard: nothing is left for a later start'
 Check (((Get-TreeHashes $ObsDir) -join "`n") -ceq $obsBefore) 'wizard: %APPDATA%\obs-studio is byte-identical'
@@ -688,6 +687,10 @@ $null = $app.CloseMainWindow()
 $exited = $app.WaitForExit(60000)
 if (-not $exited) { Stop-App }
 Check $exited 'wizard: the restarted app exits when its window is closed'
+# The restarted app's own browser makes its own cache (Chromium's data_0 is binary); OBS Studio's ('cache') never came.
+$wizCache = Join-Path $wizBrowser 'Cache\Cache_Data\data_0'
+$wizCacheText = if (Test-Path -LiteralPath $wizCache -PathType Leaf) { [System.IO.File]::ReadAllText($wizCache) } else { '' }
+Check ($wizCacheText -cne 'cache') 'wizard: obs-browser cache not copied from OBS Studio'
 $left = @(Get-EngineProcesses)
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 while ($left.Count -gt 0 -and $sw.ElapsedMilliseconds -lt 10000) { Start-Sleep -Milliseconds 250; $left = @(Get-EngineProcesses) }
