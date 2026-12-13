@@ -42,8 +42,17 @@ const char *settingsUriFor(std::string_view checkId);
 WinCheck hagsCheck(std::optional<uint32_t> hwSchMode);
 // HKCU\Software\Microsoft\GameBar\AutoGameModeEnabled: 0 off, anything else on; absent = Windows' default (on).
 WinCheck gameModeCheck(std::optional<uint32_t> autoGameModeEnabled);
-// HKCU\System\GameConfigStore\GameDVR_Enabled: 0 off, anything else on; nullopt = absent/unreadable.
-WinCheck gameDvrCheck(std::optional<uint32_t> gameDvrEnabled);
+// Xbox Game Bar (ruling R36). The verdict comes only from background recording,
+// HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR\HistoricalCaptureEnabled: exactly 1 is "attention" (it records
+// the last minutes all the time, which costs GPU and encoder time while streaming); 0, any other value, absent or not a
+// DWORD (nullopt) is ok. HKCU\System\GameConfigStore\GameDVR_Enabled (captures allowed at all; 1 on most PCs) is only
+// reported in the text.
+WinCheck gameDvrCheck(std::optional<uint32_t> gameDvrEnabled, std::optional<uint32_t> historicalCaptureEnabled);
+
+// A registry value as RegGetValueW returned it (type, data, size in bytes) read as a REG_DWORD: nullopt unless the
+// type is REG_DWORD (4) and the size is exactly 4 bytes. REG_DWORD_BIG_ENDIAN, REG_QWORD, strings: nullopt.
+inline constexpr uint32_t kRegDword = 4;
+std::optional<uint32_t> registryDword(uint32_t type, const void *data, size_t size);
 
 // The active power scheme (PowerGetActiveScheme) as a lower-case GUID string without braces, and its friendly name
 // (may be empty). Power saver is the one plan that is not ok.

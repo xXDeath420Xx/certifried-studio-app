@@ -60,15 +60,18 @@ std::atomic<bool> g_diskInFlight{false};
 std::optional<uint32_t> readRegistryDword(bool localMachine, const wchar_t *subKey, const wchar_t *valueName)
 {
 	try {
-		DWORD value = 0;
-		DWORD size = sizeof(value);
+		// Any type is read (into a small buffer) and judged by registryDword(): a value of another type or size is
+		// "not a DWORD", never coerced. A larger value answers ERROR_MORE_DATA: not a DWORD either.
+		alignas(8) unsigned char data[16] = {};
+		DWORD type = REG_NONE;
+		DWORD size = sizeof(data);
 		const LSTATUS st = RegGetValueW(localMachine ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER, subKey,
-						valueName, RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY, nullptr, &value,
-						&size);
-		if (st != ERROR_SUCCESS || size != sizeof(value)) {
+						valueName, RRF_RT_ANY | RRF_NOEXPAND | RRF_SUBKEY_WOW6464KEY, &type,
+						data, &size);
+		if (st != ERROR_SUCCESS) {
 			return std::nullopt;
 		}
-		return static_cast<uint32_t>(value);
+		return registryDword(type, data, size);
 	} catch (...) {
 		return std::nullopt;
 	}
@@ -179,7 +182,10 @@ std::vector<WinCheck> systemChecks(const std::wstring &recordingPath, std::optio
 			readRegistryDword(true, L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers", L"HwSchMode")));
 		out.push_back(gameModeCheck(
 			readRegistryDword(false, L"Software\\Microsoft\\GameBar", L"AutoGameModeEnabled")));
-		out.push_back(gameDvrCheck(readRegistryDword(false, L"System\\GameConfigStore", L"GameDVR_Enabled")));
+		out.push_back(
+			gameDvrCheck(readRegistryDword(false, L"System\\GameConfigStore", L"GameDVR_Enabled"),
+				     readRegistryDword(false, L"Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR",
+						       L"HistoricalCaptureEnabled")));
 		std::string planName;
 		const auto plan = activePowerScheme(&planName);
 		out.push_back(powerPlanCheck(plan, planName));

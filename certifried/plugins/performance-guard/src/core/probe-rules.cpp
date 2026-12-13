@@ -4,6 +4,7 @@
 #include <cstdarg>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <map>
 
 namespace cf::guard {
@@ -168,18 +169,30 @@ WinCheck gameModeCheck(std::optional<uint32_t> autoGameModeEnabled)
 	return makeCheck(kCheckGameMode, true, "Game Mode is on.");
 }
 
-WinCheck gameDvrCheck(std::optional<uint32_t> gameDvrEnabled)
+WinCheck gameDvrCheck(std::optional<uint32_t> gameDvrEnabled, std::optional<uint32_t> historicalCaptureEnabled)
 {
-	if (!gameDvrEnabled) {
-		return makeCheck(kCheckGameDvr, true,
-				 "Xbox Game Bar captures: not available (the setting could not be read).");
+	std::string captures;
+	if (gameDvrEnabled) {
+		captures = *gameDvrEnabled == 0 ? " Game Bar captures are off." : " Game Bar captures are allowed.";
 	}
-	if (*gameDvrEnabled == 0) {
-		return makeCheck(kCheckGameDvr, true, "Xbox Game Bar captures are off.");
+	if (historicalCaptureEnabled == 1u) {
+		return makeCheck(
+			kCheckGameDvr, false,
+			"Xbox Game Bar background recording is on. Recording the last minutes all the time uses "
+			"GPU and encoder time while you stream." +
+				captures);
 	}
-	return makeCheck(kCheckGameDvr, false,
-			 "Xbox Game Bar captures are on. Recording game clips in the background costs GPU and encoder "
-			 "time while you stream.");
+	return makeCheck(kCheckGameDvr, true, "Xbox Game Bar background recording is off." + captures);
+}
+
+std::optional<uint32_t> registryDword(uint32_t type, const void *data, size_t size)
+{
+	if (type != kRegDword || size != sizeof(uint32_t) || !data) {
+		return std::nullopt;
+	}
+	uint32_t v = 0;
+	std::memcpy(&v, data, sizeof(v));
+	return v;
 }
 
 WinCheck powerPlanCheck(std::optional<std::string> guidLower, std::string_view friendlyName)

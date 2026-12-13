@@ -30,7 +30,8 @@ static void settingsMapping()
 	// Every check carries its own id and link, whatever the reading.
 	CHECK(hagsCheck(2).settingsUri == "ms-settings:display-advancedgraphics" && hagsCheck(2).id == "hags");
 	CHECK(gameModeCheck(std::nullopt).settingsUri == "ms-settings:gaming-gamemode");
-	CHECK(gameDvrCheck(1).settingsUri == "ms-settings:gaming-gamebar" && gameDvrCheck(1).id == "game_dvr");
+	CHECK(gameDvrCheck(1, 1).settingsUri == "ms-settings:gaming-gamebar" && gameDvrCheck(1, 1).id == "game_dvr");
+	CHECK(gameDvrCheck(std::nullopt, std::nullopt).settingsUri == "ms-settings:gaming-gamebar");
 	CHECK(powerPlanCheck(std::nullopt, "").settingsUri == "ms-settings:powersleep");
 	CHECK(diskCheck(std::nullopt, "C:\\").settingsUri == "ms-settings:storagesense");
 	CHECK(driverCheck(std::nullopt, GpuVendor::Other).settingsUri.empty());
@@ -117,9 +118,32 @@ static void registryVerdicts()
 	CHECK(!gameModeCheck(0).ok && contains(gameModeCheck(0).text, "off"));
 
 	// Game DVR: recording in the background costs GPU time.
-	CHECK(!gameDvrCheck(1).ok);
-	CHECK(gameDvrCheck(0).ok);
-	CHECK(gameDvrCheck(std::nullopt).ok && contains(gameDvrCheck(std::nullopt).text, "not available"));
+	// Game Bar (ruling R36): only background recording (HistoricalCaptureEnabled == 1) is worth a look.
+	const WinCheck rec = gameDvrCheck(1, 1);
+	CHECK(!rec.ok && contains(rec.text, "background recording is on") && contains(rec.text, "GPU"));
+	CHECK(contains(rec.text, "captures are allowed"));
+	CHECK(gameDvrCheck(1, 0).ok); // the owner's PC: captures allowed, background recording off
+	CHECK(contains(gameDvrCheck(1, 0).text, "background recording is off") &&
+	      contains(gameDvrCheck(1, 0).text, "captures are allowed"));
+	CHECK(gameDvrCheck(0, 0).ok && contains(gameDvrCheck(0, 0).text, "captures are off"));
+	CHECK(gameDvrCheck(1, std::nullopt).ok);            // value missing (or not a DWORD): ok
+	CHECK(gameDvrCheck(std::nullopt, std::nullopt).ok); // nothing readable: ok, no capture remark
+	CHECK(!contains(gameDvrCheck(std::nullopt, std::nullopt).text, "captures"));
+	CHECK(gameDvrCheck(1, 2).ok);  // only exactly 1 means on
+	CHECK(!gameDvrCheck(0, 1).ok); // background recording on decides even with captures off
+
+	// Wrong type through the registry reader's parser: never a DWORD, so the Game Bar verdict is ok.
+	const uint32_t one = 1;
+	CHECK(registryDword(kRegDword, &one, sizeof(one)) == 1u);
+	CHECK(!registryDword(1 /* REG_SZ */, L"1", 4));
+	CHECK(!registryDword(5 /* REG_DWORD_BIG_ENDIAN */, &one, sizeof(one)));
+	const uint64_t qword = 1;
+	CHECK(!registryDword(11 /* REG_QWORD */, &qword, sizeof(qword)));
+	CHECK(!registryDword(kRegDword, &qword, sizeof(qword))); // DWORD type with the wrong size
+	CHECK(!registryDword(kRegDword, &one, 2));
+	CHECK(!registryDword(kRegDword, nullptr, 4));
+	CHECK(gameDvrCheck(1, registryDword(1, L"1", 4)).ok);
+	CHECK(!gameDvrCheck(1, registryDword(kRegDword, &one, sizeof(one))).ok);
 
 	// Power plan: only Power saver is not ok; unknown custom plans are named.
 	CHECK(!powerPlanCheck(std::string(kPowerSaverGuid), "Power saver").ok);
@@ -134,7 +158,7 @@ static void registryVerdicts()
 	CHECK(!powerPlanCheck(std::string(kPowerSaverGuid), "Energiesparmodus").ok);
 
 	// Every text is a plain sentence ending with a period.
-	for (const WinCheck &c : {hagsCheck(2), hagsCheck(1), gameModeCheck(0), gameDvrCheck(1),
+	for (const WinCheck &c : {hagsCheck(2), hagsCheck(1), gameModeCheck(0), gameDvrCheck(1, 1), gameDvrCheck(1, 0),
 				  powerPlanCheck(std::string(kBalancedGuid), "Balanced"),
 				  diskCheck(std::nullopt, "C:\\"), driverCheck(std::nullopt, GpuVendor::Intel)}) {
 		CHECK(!c.text.empty() && c.text.back() == '.');
