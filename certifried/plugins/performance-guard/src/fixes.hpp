@@ -42,9 +42,13 @@ namespace cf::guard {
 
 // streaming || recording (thread-safe: the frontend keeps these as atomics).
 bool liveNow();
-// liveNow() || replay buffer || virtual camera: any output that holds the video settings. The not-live fixes need
-// this false (obs_frontend_reset_video refuses while an output runs). Thread-safe.
+// The not-live fixes need this false. Busy when the frontend runs an output (stream, recording, replay buffer, virtual
+// camera), any libobs output is active or reconnecting, or an output is starting (a stream still connecting is active
+// nowhere yet): the rule in certifried/shared/output-busy.hpp, which the frontend's certifried_reset_outputs (rule
+// G01) applies too. Thread-safe.
 bool outputsBusyNow();
+// Every frontend event goes through this (UI thread): it tracks the outputs' STARTING .. STARTED/STOPPED windows.
+void noteOutputEvent(enum obs_frontend_event event);
 
 // What the dock shows for one fix.
 struct FixView {

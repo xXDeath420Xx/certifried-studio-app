@@ -1,5 +1,5 @@
 // The probes' public functions (probes.hpp, Task 3.2): which GPU OBS renders on, PC facts, the recording folder and the
-// Windows checks. sampleStats() is in obs-stats.cpp.
+// Windows checks. sampleObsCounters() and sampleGpu() are in obs-stats.cpp.
 
 #include "probes.hpp"
 
@@ -162,8 +162,12 @@ std::string recordingPath()
 
 std::vector<WinCheck> windowsChecks(const std::string &recordingPathUtf8)
 {
+	return windowsChecks(recordingPathUtf8, obsAdapter());
+}
+
+std::vector<WinCheck> windowsChecks(const std::string &recordingPathUtf8, const ObsAdapter &a)
+{
 	try {
-		const ObsAdapter a = obsAdapter();
 		std::optional<uint64_t> umd;
 		GpuVendor vendor = GpuVendor::Other;
 		if (a.info) {

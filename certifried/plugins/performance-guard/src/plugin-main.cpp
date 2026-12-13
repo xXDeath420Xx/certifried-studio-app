@@ -4,9 +4,11 @@
 // performance_guard_latest proc handler (ruling R6; JSON schema in core/fix-rules.hpp latestJson) and the smoke
 // vendor (smoke-vendor.hpp, CF_SMOKE=1 only).
 //
-// Threads: the monitor samples on its own worker and hands each snapshot to the Qt UI thread, where everything else
-// runs (fixes, dock, notices, menus). The proc handler and the smoke vendor may be called from any thread and only
-// read data kept under a mutex or the frontend's atomics.
+// Threads: every libobs read runs on the Qt UI thread (the PC facts once, OBS's counters from a 1 s timer), serialised
+// with the frontend's video resets; the monitor's worker adds the GPU probes and the Windows checks, analyses, and hands
+// each snapshot back to the UI thread, where everything else runs (fixes, dock, notices, menus). The proc handler and
+// the smoke vendor may be called from any thread and only read data kept under a mutex, the frontend's atomics and
+// libobs's output list.
 //
 // Lifetime: the module pins itself in memory at load (GET_MODULE_HANDLE_EX_FLAG_PIN). libobs has no way to remove a
 // proc handler, and the monitor's worker may still be inside a slow driver call at unload; pinned, neither can ever run
@@ -31,6 +33,7 @@
 #include <QMetaObject>
 #include <QPointer>
 #include <QSignalBlocker>
+#include <QTimer>
 
 #include <windows.h>
 
@@ -65,6 +68,7 @@ Monitor g_monitor;
 FixManager g_fixes;
 QPointer<StatusDock> g_dock;              // owned by OBS's dock once added
 QPointer<QAction> g_autoAction;           // in OBS's Tools menu
+QPointer<QTimer> g_sampleTimer;           // UI thread: reads OBS's counters once a second for the monitor
 Notices *g_notices = nullptr;             // made at post_load, deleted at EXIT
 std::shared_ptr<GuardSmokeState> g_smoke; // CF_SMOKE=1 only
 uint64_t g_samplesShown = 0;
@@ -198,6 +202,8 @@ void addToolsMenu(QMainWindow *main)
 void onFrontendEvent(enum obs_frontend_event event, void *)
 {
 	try {
+		// The outputs' STARTING .. STARTED/STOPPED windows, for outputsBusyNow() (fix round 1, I1).
+		noteOutputEvent(event);
 		switch (event) {
 		case OBS_FRONTEND_EVENT_FINISHED_LOADING: {
 			g_fixes.attach();
@@ -209,13 +215,38 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 				g_autoAction->setChecked(autoOn);
 			}
 			setAuto(autoOn, false);
-			// The recording folder is read here, on the UI thread (the profile is not safe to read on the worker).
-			g_monitor.start(recordingPath(), []() { onUi(onSnapshotReady); });
+			// Everything that reads libobs runs here on the UI thread, serialised with the frontend's video resets
+			// (monitor.hpp): which GPU OBS renders on, the PC facts (one "[performance-guard] facts" line), the
+			// recording folder, and once a second OBS's counters. The worker only adds the GPU probes and analyses.
+			FactsLogExtra extra;
+			const ObsAdapter adapter = obsAdapter();
+			const PcFacts facts = probeFacts(&extra);
+			blog(LOG_INFO, "%s", formatFactsLine(facts, extra).c_str());
+			if (g_monitor.start(facts, adapter, recordingPath(), []() { onUi(onSnapshotReady); })) {
+				auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+				g_sampleTimer = new QTimer(main);
+				g_sampleTimer->setInterval(Monitor::kSampleMs);
+				QObject::connect(g_sampleTimer, &QTimer::timeout, g_sampleTimer, []() {
+					try {
+						if (g_uiAlive->load()) {
+							g_monitor.feed(sampleObsCounters());
+						}
+					} catch (...) {
+						blog(LOG_WARNING, "[performance-guard] reading OBS's counters failed");
+					}
+				});
+				g_sampleTimer->start();
+				g_monitor.feed(sampleObsCounters()); // the first reading primes the deltas
+			}
 			refreshDock();
 			break;
 		}
 		case OBS_FRONTEND_EVENT_EXIT:
 			g_uiAlive->store(false);
+			if (g_sampleTimer) {
+				g_sampleTimer->stop();
+				delete g_sampleTimer.data();
+			}
 			g_monitor.requestStop();
 			g_fixes.detach();
 			removeOptionalMenu();
@@ -231,6 +262,9 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 			g_fixes.onFrontendEvent(event);
 			refreshDock();
 			break;
+		case OBS_FRONTEND_EVENT_STREAMING_STARTING:
+		case OBS_FRONTEND_EVENT_RECORDING_STARTING:
+		case OBS_FRONTEND_EVENT_REPLAY_BUFFER_STARTING:
 		case OBS_FRONTEND_EVENT_STREAMING_STARTED:
 		case OBS_FRONTEND_EVENT_RECORDING_STARTED:
 		case OBS_FRONTEND_EVENT_RECORDING_STOPPED:

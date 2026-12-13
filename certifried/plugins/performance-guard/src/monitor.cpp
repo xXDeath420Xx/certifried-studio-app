@@ -44,18 +44,21 @@ std::string statsLine(const StatsSample &s)
 
 } // namespace
 
-bool Monitor::start(const std::string &recordingPath, Ready ready)
+bool Monitor::start(const PcFacts &facts, const ObsAdapter &adapter, const std::string &recordingPath, Ready ready)
 {
 	std::lock_guard<std::mutex> lock(mutex_);
 	if (started_ || stopping_) {
 		return false;
 	}
 	started_ = true;
+	facts_ = facts;
+	adapter_ = adapter;
 	recordingPath_ = recordingPath;
 	ready_ = std::move(ready);
 	latestJson_ = cf::guard::latestJson(std::nullopt, {});
 	stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-	if (!stopEvent_) {
+	fedEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+	if (!stopEvent_ || !fedEvent_) {
 		blog(LOG_WARNING, "[performance-guard] could not start the monitor (no event)");
 		return false;
 	}
@@ -64,6 +67,16 @@ bool Monitor::start(const std::string &recordingPath, Ready ready)
 		return false;
 	}
 	return true;
+}
+
+void Monitor::feed(const StatsSample &obsCounters)
+{
+	std::lock_guard<std::mutex> lock(mutex_);
+	if (!started_ || stopping_ || !fedEvent_) {
+		return;
+	}
+	fed_ = obsCounters;
+	SetEvent(fedEvent_);
 }
 
 void Monitor::setRecordingPath(const std::string &path)
@@ -111,11 +124,15 @@ bool Monitor::join(DWORD waitMs)
 		finished = WaitForSingleObject(thread, waitMs) == WAIT_OBJECT_0;
 		CloseHandle(thread);
 	}
-	// A worker still inside a probe keeps using the event: then it is left to it (the process is ending).
+	// A worker still inside a probe keeps using the events: then they are left to it (the process is ending).
 	if (finished && stopEvent) {
 		std::lock_guard<std::mutex> lock(mutex_);
 		CloseHandle(stopEvent_);
 		stopEvent_ = nullptr;
+		if (fedEvent_) {
+			CloseHandle(fedEvent_);
+			fedEvent_ = nullptr;
+		}
 	}
 	return finished;
 }
@@ -154,28 +171,28 @@ void Monitor::publish(std::shared_ptr<MonitorSnapshot> snap)
 	}
 }
 
-// The worker. Nothing here throws out of the thread: each step is wrapped, and startPinnedThread catches the rest.
+// The worker. It never calls libobs (the UI thread reads OBS's counters and hands them over through feed()). Nothing
+// here throws out of the thread: each step is wrapped, and startPinnedThread catches the rest.
 void Monitor::run()
 {
-	if (stopping()) {
-		return;
-	}
-	FactsLogExtra extra;
-	const PcFacts facts = probeFacts(&extra);
-	log(formatFactsLine(facts, extra));
-	const Recommendation rec = recommend(facts);
-
+	PcFacts facts;
+	ObsAdapter adapter;
 	std::string path;
+	HANDLE waits[2] = {};
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
+		facts = facts_;
+		adapter = adapter_;
 		path = recordingPath_;
+		waits[0] = stopEvent_;
+		waits[1] = fedEvent_;
 	}
 	if (stopping()) {
 		return;
 	}
-	std::vector<WinCheck> checks = windowsChecks(path);
+	const Recommendation rec = recommend(facts);
+	std::vector<WinCheck> checks = windowsChecks(path, adapter);
 	log("[performance-guard] windows checks: " + formatChecksLine(checks));
-
 	{
 		auto snap = std::make_shared<MonitorSnapshot>();
 		snap->monoSeconds = monoSeconds();
@@ -185,32 +202,32 @@ void Monitor::run()
 		publish(std::move(snap));
 	}
 
-	if (stopping()) {
-		return;
-	}
-	StatsSample prev = sampleStats();
+	std::optional<StatsSample> prev;
 	StatsWindow window;
 	TempHistory history;
 	uint64_t seq = 0;
 	bool warned = false;
-	auto next = Clock::now() + std::chrono::milliseconds(kSampleMs);
 	for (;;) {
-		const auto now = Clock::now();
-		const DWORD wait =
-			next > now ? static_cast<DWORD>(
-					     std::chrono::duration_cast<std::chrono::milliseconds>(next - now).count())
-				   : 0;
-		if (WaitForSingleObject(stopEvent_, wait) != WAIT_TIMEOUT || stopping()) {
+		// Woken by a reading from the UI thread's timer, or by the stop event.
+		if (WaitForMultipleObjects(2, waits, FALSE, INFINITE) != WAIT_OBJECT_0 + 1 || stopping()) {
 			return;
 		}
-		next += std::chrono::milliseconds(kSampleMs);
-		const auto after = Clock::now();
-		if (after > next + std::chrono::seconds(2)) { // fell far behind (sleep, a stuck probe): start over
-			next = after + std::chrono::milliseconds(kSampleMs);
+		std::optional<StatsSample> fed;
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			fed.swap(fed_);
+		}
+		if (!fed) {
+			continue;
 		}
 		try {
-			const StatsSample cur = sampleStats();
-			const Sample s = toSample(&prev, cur);
+			StatsSample cur = *fed;
+			sampleGpu(adapter, cur);
+			if (!prev) { // the first reading only primes the deltas (and PDH's rate)
+				prev = cur;
+				continue;
+			}
+			const Sample s = toSample(&*prev, cur);
 			prev = cur;
 			const double t = monoSeconds();
 			if (cur.gpuTempC) {
@@ -233,7 +250,7 @@ void Monitor::run()
 					std::lock_guard<std::mutex> lock(mutex_);
 					path = recordingPath_;
 				}
-				checks = windowsChecks(path);
+				checks = windowsChecks(path, adapter);
 			}
 			snap->checks = checks;
 			publish(std::move(snap));

@@ -117,9 +117,10 @@ private:
 // ---- Auto mode --------------------------------------------------------------------------------------------------------
 
 // Opt-in (Tools > Performance guard > Auto-fix while live, default off). Applies only live-safe fixes, one step per 30 s
-// while a finding persists while live, and reverts its own fixes in reverse order after 5 minutes clean. "Clean" is
-// "no finding while live": once the stream and recording stop, the 5 minutes run too. Turning it off reverts its own
-// fixes at once. It never reverts a fix it did not apply.
+// while a warning or critical finding persists while live, and reverts its own fixes in reverse order after 5 minutes
+// clean. "Clean" is "no warning or critical finding while live": info findings (many_browser_sources) never trigger a
+// step and never hold a revert back; once the stream and recording stop, the 5 minutes run too. Turning it off reverts
+// its own fixes at once. It never reverts a fix it did not apply.
 class AutoMode {
 public:
 	static constexpr double kStepSeconds = 30.0;

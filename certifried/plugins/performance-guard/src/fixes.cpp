@@ -1,5 +1,11 @@
 #include "fixes.hpp"
 
+#include "encoders.hpp"
+
+// obs-frontend-api.h (through fixes.hpp) comes first: the shared rule maps the frontend's start/stop events.
+#define CF_OUTPUT_BUSY_FRONTEND
+#include "output-busy.hpp"
+
 #include <obs-module.h>
 #include <util/config-file.h>
 #include <util/dstr.h>
@@ -11,6 +17,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 
 namespace cf::guard {
 
@@ -211,9 +218,23 @@ bool liveNow()
 	return obs_frontend_streaming_active() || obs_frontend_recording_active();
 }
 
+namespace {
+std::mutex g_busyMutex; // the frontend events come on the UI thread, the smoke vendor asks from its own
+cf::OutputBusy g_busy;  // under g_busyMutex
+} // namespace
+
+void noteOutputEvent(enum obs_frontend_event event)
+{
+	std::lock_guard<std::mutex> lock(g_busyMutex);
+	cf::noteFrontendEvent(g_busy, event, cf::OutputBusy::monotonicSeconds());
+}
+
 bool outputsBusyNow()
 {
-	return liveNow() || obs_frontend_replay_buffer_active() || obs_frontend_virtualcam_active();
+	const bool frontend = liveNow() || obs_frontend_replay_buffer_active() || obs_frontend_virtualcam_active();
+	const bool anyOutput = anyOutputActive(); // active or reconnecting, every libobs output (plugins' too)
+	std::lock_guard<std::mutex> lock(g_busyMutex);
+	return g_busy.busy(frontend, anyOutput, cf::OutputBusy::monotonicSeconds());
 }
 
 const char *buttonState(const FixView &v)
@@ -277,10 +298,18 @@ void FixManager::onFrontendEvent(enum obs_frontend_event event)
 		notify();
 		break;
 	case OBS_FRONTEND_EVENT_STREAMING_STOPPED:
-		// OBS sets the bitrate from the profile again at the next start: nothing left to revert.
+		// OBS sets the bitrate from the profile again at the next stream start. An encoder the stream shared with a
+		// recording that still runs (Advanced output, "use stream encoder") keeps going, though: put it back then.
 		if (bitrate_) {
-			bitrate_.reset();
-			blog(LOG_INFO, "[performance-guard] fix lower_bitrate_10 ended with the stream");
+			OBSEncoderAutoRelease enc = obs_weak_encoder_get_encoder(bitrate_->encoder);
+			if (enc && obs_encoder_active(enc)) {
+				revertBitrate(ignored);
+				blog(LOG_INFO,
+				     "[performance-guard] fix lower_bitrate_10 undone: the stream ended, its encoder runs on");
+			} else {
+				bitrate_.reset();
+				blog(LOG_INFO, "[performance-guard] fix lower_bitrate_10 ended with the stream");
+			}
 		}
 		auto_.forget(FixId::LowerBitrate10);
 		notify();

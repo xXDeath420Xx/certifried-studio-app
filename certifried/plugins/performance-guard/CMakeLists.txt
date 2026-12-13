@@ -11,6 +11,7 @@ target_sources(
   performance-guard-core
   PRIVATE
     src/core/findings.cpp
+    ../../shared/output-busy.hpp
     src/core/findings.hpp
     src/core/fix-rules.cpp
     src/core/fix-rules.hpp
@@ -20,7 +21,11 @@ target_sources(
     src/core/tiers.cpp
     src/core/tiers.hpp
 )
-target_include_directories(performance-guard-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/core")
+# certifried/shared/output-busy.hpp: the "outputs busy" rule shared with the frontend's rule G01 (header-only).
+target_include_directories(
+  performance-guard-core
+  PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/core" "${CMAKE_CURRENT_SOURCE_DIR}/../../shared"
+)
 target_compile_features(performance-guard-core PUBLIC cxx_std_17)
 set_target_properties(performance-guard-core PROPERTIES FOLDER certifried)
 

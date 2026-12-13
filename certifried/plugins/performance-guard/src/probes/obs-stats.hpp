@@ -1,6 +1,6 @@
 #pragma once
 
-// Internal to the probes: obs-stats.cpp owns the GPU probes behind sampleStats(); probes.cpp's shutdownProbes() ends
+// Internal to the probes: obs-stats.cpp owns the GPU probes behind sampleGpu(); probes.cpp's shutdownProbes() ends
 // them through this.
 
 namespace cf::guard {

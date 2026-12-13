@@ -133,7 +133,7 @@ std::optional<double> gpuUtilization(const std::vector<std::pair<std::wstring, d
 
 // ---- Live stats ------------------------------------------------------------------------------------------------------
 
-// One reading of OBS's counters and the GPU probes (sampleStats()). Counters are running totals as OBS keeps them; the
+// One reading of OBS's counters and the GPU probes (sampleObsCounters() + sampleGpu()). Counters are running totals as OBS keeps them; the
 // GPU values are nullopt when the probe has no reading.
 struct StatsSample {
 	uint64_t renderLagged = 0, renderTotal = 0;  // obs_get_lagged_frames, obs_get_total_frames

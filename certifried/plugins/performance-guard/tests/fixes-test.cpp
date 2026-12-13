@@ -10,6 +10,7 @@
 
 #include "check.hpp"
 #include "fix-rules.hpp"
+#include "output-busy.hpp"
 
 using namespace cf::guard;
 
@@ -34,6 +35,11 @@ static Finding encodeOverload()
 static Finding manyBrowsers()
 {
 	return finding(kFindManyBrowserSources, Severity::Info, {kFixCloseBrowserSources});
+}
+// A warning that points at browser_fps_cap only (as vram_pressure does, among others).
+static Finding vramBrowsers()
+{
+	return finding(kFindVramPressure, Severity::Warning, {kFixCloseBrowserSources});
 }
 static Finding networkDrop()
 {
@@ -283,7 +289,7 @@ static void autoOneStepPer30s()
 {
 	AutoMode a;
 	a.enable();
-	const std::vector<Finding> f{encodeOverload(), manyBrowsers()};
+	const std::vector<Finding> f{encodeOverload(), vramBrowsers()};
 	// Not-live-safe fixes (switch_encoder, lower_output_res, lower_fps) are skipped.
 	CHECK(a.tick(0, true, f, all()).empty());
 	CHECK((a.tick(30, true, f, all()) == std::vector<Action>{{Kind::Apply, FixId::LowerBitrate10}}));
@@ -310,7 +316,7 @@ static void autoRevertOrder()
 {
 	AutoMode a;
 	a.enable();
-	const std::vector<Finding> f{encodeOverload(), manyBrowsers()};
+	const std::vector<Finding> f{encodeOverload(), vramBrowsers()};
 	a.tick(0, true, f, all());
 	a.tick(30, true, f, all());
 	a.tick(60, true, f, all());
@@ -353,7 +359,7 @@ static void autoDisableReverts()
 {
 	AutoMode a;
 	a.enable();
-	const std::vector<Finding> f{encodeOverload(), manyBrowsers()};
+	const std::vector<Finding> f{encodeOverload(), vramBrowsers()};
 	a.tick(0, true, f, all());
 	a.tick(30, true, f, all());
 	a.tick(60, true, f, all());
@@ -369,7 +375,7 @@ static void autoPossibleAndForget()
 {
 	AutoMode a;
 	a.enable();
-	const std::vector<Finding> f{encodeOverload(), manyBrowsers()};
+	const std::vector<Finding> f{encodeOverload(), vramBrowsers()};
 	// lower_bitrate_10 not possible (not streaming, or no dynamic bitrate): the next live-safe fix.
 	auto noBitrate = [](FixId x) {
 		return x != FixId::LowerBitrate10;
@@ -397,7 +403,7 @@ static void autoStepSpacing()
 {
 	AutoMode a;
 	a.enable();
-	const std::vector<Finding> f{encodeOverload(), manyBrowsers()};
+	const std::vector<Finding> f{encodeOverload(), vramBrowsers()};
 	a.tick(0, true, f, all());
 	CHECK(a.tick(30, true, f, all()).size() == 1);
 	// Cleared at 40, back at 45: 30 s from 45 (75), and at least 30 s after the last step.
@@ -407,6 +413,75 @@ static void autoStepSpacing()
 	CHECK((a.tick(75, true, f, all()) == std::vector<Action>{{Kind::Apply, FixId::BrowserFpsCap}}));
 	// Junk time is ignored.
 	CHECK(a.tick(std::nan(""), true, f, all()).empty());
+}
+
+// I3 (fix round 1): an info finding (many_browser_sources) never makes auto mode step, and does not keep its fixes in
+// place either: "clean" is no warning or critical finding while live.
+static void autoIgnoresInfo()
+{
+	AutoMode a;
+	a.enable();
+	CHECK(a.tick(0, true, {manyBrowsers()}, all()).empty());
+	CHECK(a.tick(30, true, {manyBrowsers()}, all()).empty());
+	CHECK(a.tick(3600, true, {manyBrowsers()}, all()).empty());
+	CHECK(a.applied().empty());
+
+	// A warning applies browser_fps_cap; once only the info finding is left, it is clean and reverted after 5 minutes.
+	a.tick(4000, true, {vramBrowsers(), manyBrowsers()}, all());
+	CHECK((a.tick(4030, true, {vramBrowsers(), manyBrowsers()}, all()) ==
+	       std::vector<Action>{{Kind::Apply, FixId::BrowserFpsCap}}));
+	CHECK(a.tick(4100, true, {manyBrowsers()}, all()).empty());
+	CHECK(a.tick(4399, true, {manyBrowsers()}, all()).empty());
+	CHECK((a.tick(4400, true, {manyBrowsers()}, all()) ==
+	       std::vector<Action>{{Kind::Revert, FixId::BrowserFpsCap}}));
+	// Info alongside a warning does not add the info finding's fixes: render_lag's live-safe fix only.
+	AutoMode b;
+	b.enable();
+	b.tick(0, true, {manyBrowsers(), renderLag()}, all());
+	CHECK((b.tick(30, true, {manyBrowsers(), renderLag()}, all()) ==
+	       std::vector<Action>{{Kind::Apply, FixId::HideOptionalSources}}));
+	CHECK(b.tick(60, true, {manyBrowsers(), renderLag()}, all()).empty());
+}
+
+// I1 (fix round 1): an output that is starting (STREAMING_STARTING .. STARTED/STOPPED) is busy, so the not-live fixes
+// cannot be applied while a stream is still connecting; the live-safe ones still can.
+static void outputsStarting()
+{
+	cf::OutputBusy b;
+	CHECK(!b.busy(false, false, 100));
+	b.note(cf::OutputKind::Stream, cf::OutputPhase::Starting, 100);
+	CHECK(b.starting(100));
+	CHECK(b.busy(false, false, 101)); // connecting: neither the frontend nor libobs call it active yet
+	for (FixId f : {FixId::SwitchEncoder, FixId::LowerOutputRes, FixId::LowerFps}) {
+		CHECK(!canApply(f, b.busy(false, false, 101)));
+	}
+	for (FixId f : {FixId::LowerBitrate10, FixId::HideOptionalSources, FixId::BrowserFpsCap}) {
+		CHECK(canApply(f, b.busy(false, false, 101)));
+	}
+	// Connected: the frontend says active from here on.
+	b.note(cf::OutputKind::Stream, cf::OutputPhase::Started, 110);
+	CHECK(!b.starting(110));
+	CHECK(b.busy(true, false, 110));
+	b.note(cf::OutputKind::Stream, cf::OutputPhase::Stopped, 200);
+	CHECK(!b.busy(false, false, 200));
+	// A failed connect ends with STOPPED.
+	b.note(cf::OutputKind::Stream, cf::OutputPhase::Starting, 300);
+	b.note(cf::OutputKind::Stream, cf::OutputPhase::Stopped, 305);
+	CHECK(!b.busy(false, false, 306));
+	// A start that fails at once sends no STOPPED: busy for at most kStartingMaxSeconds, never for good.
+	b.note(cf::OutputKind::Record, cf::OutputPhase::Starting, 400);
+	CHECK(b.busy(false, false, 400 + cf::OutputBusy::kStartingMaxSeconds - 1));
+	CHECK(!b.busy(false, false, 400 + cf::OutputBusy::kStartingMaxSeconds));
+	// Kinds are independent: the replay buffer starting while the stream already stopped.
+	b.note(cf::OutputKind::Replay, cf::OutputPhase::Starting, 1000);
+	b.note(cf::OutputKind::Stream, cf::OutputPhase::Stopped, 1001);
+	CHECK(b.busy(false, false, 1002));
+	b.note(cf::OutputKind::Replay, cf::OutputPhase::Started, 1003);
+	CHECK(!b.starting(1003));
+	// Any active or reconnecting libobs output (a plugin's own output too), or the frontend's own state.
+	CHECK(b.busy(false, true, 1004));
+	CHECK(b.busy(true, false, 1004));
+	CHECK(!b.busy(false, false, 1004));
 }
 
 static void status()
@@ -475,6 +550,8 @@ int main()
 	autoDisableReverts();
 	autoPossibleAndForget();
 	autoStepSpacing();
+	autoIgnoresInfo();
+	outputsStarting();
 	status();
 	json();
 	return CHECK_RESULT();

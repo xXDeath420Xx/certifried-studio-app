@@ -1,6 +1,12 @@
 // Live stats (Task 3.2): OBS's frame counters (the calls the plan's "Facts" names: obs_get_lagged_frames,
 // obs_get_total_frames, obs_get_average_frame_time_ns, video_output_get_skipped_frames, obs_output_get_frames_dropped,
 // obs_output_get_congestion) plus the GPU probes, as one StatsSample.
+//
+// Two halves since Task 3.3 fix round 1 (I2): sampleObsCounters() reads libobs and runs on the Qt UI thread only.
+// obs_get_video() dereferences the main canvas's mix, which obs_reset_video() frees and rebuilds; the frontend (Settings
+// > Video, a profile switch, the guard's own lower_output_res / lower_fps) resets video on the UI thread, so reading
+// there is serialised with every such reset, as OBS's own Stats dock does. sampleGpu() (PDH, NVML, DXGI) touches no
+// libobs at all and runs on the monitor's worker.
 
 #include "probes.hpp"
 
@@ -19,7 +25,7 @@
 namespace cf::guard {
 namespace {
 
-// The GPU side of a reading, set up on the first sampleStats() and kept until shutdownProbes().
+// The GPU side of a reading, set up on the first sampleGpu() and kept until shutdownProbes().
 struct GpuProbes {
 	ObsAdapter adapter;
 	PdhGpu pdh;
@@ -100,7 +106,7 @@ void readGpu(GpuProbes &gpu, StatsSample &s)
 
 } // namespace
 
-StatsSample sampleStats()
+StatsSample sampleObsCounters()
 {
 	StatsSample s;
 	if (probesClosed()) {
@@ -111,14 +117,20 @@ StatsSample sampleStats()
 	} catch (...) {
 		s = StatsSample{};
 	}
+	return s;
+}
+
+void sampleGpu(const ObsAdapter &adapter, StatsSample &s)
+{
 	try {
 		std::unique_lock<std::timed_mutex> lock(g_mutex, std::defer_lock);
 		if (!lock.try_lock_for(kLockWait) || g_shutdown) {
-			return s;
+			return;
 		}
-		if (!g_gpu) {
+		// Set up once, from the adapter the caller found on the UI thread; retried while none was found.
+		if (!g_gpu || (!g_gpu->adapter.info && adapter.info)) {
 			auto gpu = std::make_unique<GpuProbes>();
-			gpu->adapter = obsAdapter();
+			gpu->adapter = adapter;
 			if (gpu->adapter.info) {
 				const AdapterInfo &a = *gpu->adapter.info;
 				if (vendorFromPciId(a.vendorId) == GpuVendor::Nvidia) {
@@ -135,7 +147,6 @@ StatsSample sampleStats()
 		s.vramUsedMB.reset();
 		s.vramBudgetMB.reset();
 	}
-	return s;
 }
 
 void shutdownStatsProbes()

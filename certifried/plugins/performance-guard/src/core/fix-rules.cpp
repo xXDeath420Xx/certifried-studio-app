@@ -315,7 +315,16 @@ std::vector<AutoMode::Action> AutoMode::tick(double now, bool live, const std::v
 		return out;
 	}
 
-	if (live && !findings.empty()) {
+	// Only warnings and criticals count (fix round 1, I3): an info finding such as many_browser_sources is no
+	// performance problem, so it never makes auto mode step and does not keep its fixes in place.
+	std::vector<Finding> problems;
+	for (const Finding &f : findings) {
+		if (f.severity != Severity::Info) {
+			problems.push_back(f);
+		}
+	}
+
+	if (live && !problems.empty()) {
 		cleanSince_.reset();
 		if (!problemSince_ || now < *problemSince_) {
 			problemSince_ = now;
@@ -323,7 +332,7 @@ std::vector<AutoMode::Action> AutoMode::tick(double now, bool live, const std::v
 		const bool lasted = now - *problemSince_ >= kStepSeconds;
 		const bool spaced = !lastStep_ || now < *lastStep_ || now - *lastStep_ >= kStepSeconds;
 		if (lasted && spaced) {
-			for (FixId fix : fixesFor(findings)) {
+			for (FixId fix : fixesFor(problems)) {
 				if (!isLiveSafe(fix) || contains(applied_, fix) || contains(failed_, fix)) {
 					continue;
 				}
