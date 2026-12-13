@@ -1,8 +1,10 @@
-// Rules F01 and L05 (Task 4.1) against the real upstream files of this tree (tag 33.0.3).
+// Rules F01, F02 and L05 (Task 4.1) against the real upstream files of this tree (tag 33.0.3).
 //   F01 (frontend/widgets/OBSBasic.cpp): in OBSBasic::OBSInit's first-run branch, the bridge's proc cf_first_run opens the
 //       CertiFried first-run wizard instead of OBS's auto-configuration wizard; without the bridge (no proc, or
-//       shown=false) OBS's wizard opens as before. It also registers certifried_restart_app, OBS's own restart, which the
-//       wizard asks for once it has the person's choices.
+//       shown=false) OBS's wizard opens as before.
+//   F02 (same file, fix round 2): on every start, right before that first-run code, it registers certifried_restart_app,
+//       OBS's own restart, which the wizard asks for once it has the person's choices; also when the wizard opens after
+//       Setup's copy (not OBS's first run), where F01's branch never runs.
 //   L05 (frontend/data/locale/en-US.ini): the safe-mode prompt after a crash explains Safe Mode in plain words (spec 10.3).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -54,10 +56,11 @@ function appliedText(r) {
   return readFileSync(join(root, r.file), 'utf8').replace(/\r\n/g, '\n');
 }
 
-test('F01 and L05: one-line find, exactly once upstream, pending then applied (counts pinned)', () => {
-  const rs = [rule('F01'), rule('L05')];
+test('F01, F02 and L05: one-line find, exactly once upstream, pending then applied (counts pinned)', () => {
+  const rs = [rule('F01'), rule('F02'), rule('L05')];
   assert.equal(rs[0].file, CPP);
-  assert.equal(rs[1].file, INI);
+  assert.equal(rs[1].file, CPP);
+  assert.equal(rs[2].file, INI);
   for (const r of rs) {
     assert.equal(r.count, 1, `${r.id}: count pinned to 1`);
     assert.ok(!r.find.includes('\n'), `${r.id}: a one-line find (the file is CRLF on Windows, LF elsewhere)`);
@@ -68,17 +71,20 @@ test('F01 and L05: one-line find, exactly once upstream, pending then applied (c
   const before = run(root, '--check');
   assert.equal(before.status, 0, before.stdout + before.stderr);
   assert.match(before.stdout, /^F01 frontend\/widgets\/OBSBasic\.cpp pending$/m);
+  assert.match(before.stdout, /^F02 frontend\/widgets\/OBSBasic\.cpp pending$/m);
   assert.match(before.stdout, /^L05 frontend\/data\/locale\/en-US\.ini pending$/m);
   assert.equal(run(root, '--apply').status, 0);
   const after = run(root, '--check');
   assert.equal(after.status, 0, after.stdout + after.stderr);
   assert.match(after.stdout, /^F01 frontend\/widgets\/OBSBasic\.cpp applied$/m);
+  assert.match(after.stdout, /^F02 frontend\/widgets\/OBSBasic\.cpp applied$/m);
   assert.match(after.stdout, /^L05 frontend\/data\/locale\/en-US\.ini applied$/m);
   for (const r of rs) assert.equal(count(readFileSync(join(root, r.file), 'utf8'), r.replace), 1, `${r.id}'s text is in the file exactly once`);
-  // The rule list itself: 75 rules, F01 and L05 once each (L03 stays the About text; ruling for Task 4.1).
+  // The rule list itself: 76 rules, F01, F02 and L05 once each (L03 stays the About text; ruling for Task 4.1).
   const ids = loadRules(RULES).map((x) => x.id);
-  assert.equal(ids.length, 75);
+  assert.equal(ids.length, 76);
   assert.equal(ids.filter((x) => x === 'F01').length, 1);
+  assert.equal(ids.filter((x) => x === 'F02').length, 1);
   assert.equal(ids.filter((x) => x === 'L05').length, 1);
   assert.match(rule('L03').find, /^About\.Info=/);
 });
@@ -97,12 +103,8 @@ test('F01 sits in OBSInit\'s first-run branch and falls back to OBS\'s own wizar
   assert.ok(r.replace.endsWith('\t\tif (!cfWizard)\n\t' + r.find), 'OBS\'s call is kept, behind !cfWizard');
   assert.match(r.replace, /proc_handler_call\(obs_get_proc_handler\(\), "cf_first_run", &cfFirstRun\) &&\n\t+\s*calldata_bool\(&cfFirstRun, "shown"\)/);
   assert.match(r.replace, /calldata_free\(&cfFirstRun\);/);
-  // The restart: OBS's own (restart = true, then close), only on the UI thread with nothing active or being prepared.
-  assert.match(r.replace, /"void certifried_restart_app\(out bool done\)"/);
-  assert.match(r.replace, /QThread::currentThread\(\) == cfMain->thread\(\) && !cfMain->Active\(\) &&/);
-  assert.match(r.replace, /setupStreamingGuard\.wait_for\(std::chrono::seconds\{0\}\) !=\n\t+\s*std::future_status::ready/);
-  assert.match(r.replace, /if \(cfOk\) \{\n\t+restart = true;\n\t+QMetaObject::invokeMethod\(cfMain, "close", Qt::QueuedConnection\);/);
-  assert.match(r.replace, /calldata_set_bool\(cd, "done", cfOk\);/);
+  // F01 no longer registers the restart (F02 does, on every start).
+  assert.doesNotMatch(r.replace, /proc_handler_add/);
   assert.ok(text.includes('extern bool restart;'), 'OBSBasic.cpp sees obs-main.cpp\'s restart flag');
   // The bridge registers and calls these exact names.
   const wizard = readFileSync(join(REPO, 'certifried/plugins/certifried-bridge/src/firstrun/wizard.cpp'), 'utf8');
@@ -110,6 +112,25 @@ test('F01 sits in OBSInit\'s first-run branch and falls back to OBS\'s own wizar
   assert.ok(wizard.includes('calldata_set_bool(cd, "shown", '), 'and answers shown');
   assert.ok(wizard.includes('proc_handler_call(obs_get_proc_handler(), "certifried_restart_app", &cd)'), 'the wizard asks for the restart');
   assert.ok(wizard.includes('calldata_bool(&cd, "done")'));
+});
+
+test('F02 registers OBS\'s own restart on every start, before the first-run branch (fix round 2)', () => {
+  const r = rule('F02');
+  const text = appliedText(r);
+  const at = (s, from = 0) => { const i = text.indexOf(s, from); assert.ok(i >= 0, s); return i; };
+  const init = at('void OBSBasic::OBSInit()');
+  const block = at('/* CertiFried (rule F02', init);
+  const lastVersion = at('bool has_last_version = config_has_user_value(App()->GetAppConfig(), "General", "LastVersion");', block);
+  const branch = at('if (!first_run && !has_last_version && !Active()) {', lastVersion);
+  assert.ok(init < block && block < lastVersion && lastVersion < branch, 'outside (before) the first-run branch');
+  assert.ok(r.replace.endsWith(r.find), 'the upstream line is kept after the block');
+  // OBS's own restart (restart = true, then close), only on the UI thread with nothing active or being prepared.
+  assert.match(r.replace, /"void certifried_restart_app\(out bool done\)"/);
+  assert.match(r.replace, /QThread::currentThread\(\) == cfMain->thread\(\) && !cfMain->Active\(\) &&/);
+  assert.match(r.replace, /setupStreamingGuard\.wait_for\(std::chrono::seconds\{0\}\) !=\n\t+\s*std::future_status::ready/);
+  assert.match(r.replace, /if \(cfOk\) \{\n\t+restart = true;\n\t+QMetaObject::invokeMethod\(cfMain, "close", Qt::QueuedConnection\);/);
+  assert.match(r.replace, /calldata_set_bool\(cd, "done", cfOk\);/);
+  assert.equal(text.split('"void certifried_restart_app(out bool done)"').length - 1, 1, 'registered in one place only');
 });
 
 test('L05 explains Safe Mode in plain words', () => {

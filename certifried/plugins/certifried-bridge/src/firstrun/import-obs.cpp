@@ -368,6 +368,7 @@ void ObsPage::copyElevated()
 	const std::vector<std::string> lines = elevatedCopyLines(outcome, copied, missing, s.obs.programDir.wstring(),
 								 s.plugins.target.wstring());
 	s.pluginLines.insert(s.pluginLines.end(), lines.begin(), lines.end());
+	s.pluginsCopied += copied.size();
 	s.plugins.mode = afterElevatedCopy(outcome);
 	QString text;
 	for (size_t i = 0; i < lines.size(); ++i) {

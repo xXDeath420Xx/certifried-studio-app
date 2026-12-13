@@ -193,6 +193,7 @@ void Wizard::finish()
 		}
 		blog(LOG_INFO, "[certifried-bridge] first run: %d plugin(s) copied, %d already there, %zu failed", copied,
 		     there, failed.size());
+		s.pluginsCopied += static_cast<std::size_t>(copied);
 		if (copied > 0) {
 			lines.push_back(std::to_string(copied) + " plugin(s) from OBS Studio were copied to " +
 					toUtf8(s.plugins.target.wstring()) + ".");
@@ -215,17 +216,21 @@ void Wizard::finish()
 	if (plan.applyTier) {
 		plan.recommendation = s.recommendation;
 	}
-	if (!plan.copySettings && !plan.applyTier && !plan.hybridMp4) {
+	const bool needsClose = planNeedsClose(plan);
+	if (!restartAfterFinish(plan, s.pluginsCopied)) {
 		logLines(lines);
 		if (!lines.empty()) {
 			showBox(QMessageBox::Information, joined(lines));
 		}
-		blog(LOG_INFO, "[certifried-bridge] first run: done (nothing to apply at close)");
+		blog(LOG_INFO, "[certifried-bridge] first run: done (nothing to apply, no restart)");
 		return;
 	}
 
+	// The summary (and the plan, when there is one) waits in first-run.json for the restart.
 	NextStart next;
-	next.pending = plan;
+	if (needsClose) {
+		next.pending = plan;
+	}
 	next.lines = lines;
 	if (!writeNextStart(s.ctx.configRoot, next)) {
 		blog(LOG_WARNING, "[certifried-bridge] first run: the plan could not be saved; nothing is imported");
@@ -234,17 +239,26 @@ void Wizard::finish()
 				       "folder may be read-only or full."));
 		return;
 	}
-	g_planThisSession = true;
-	blog(LOG_INFO, "[certifried-bridge] first run: plan saved (copy %s, apply tier %s, hybrid MP4 %s); restarting",
-	     plan.copySettings ? "yes" : "no", plan.applyTier ? "yes" : "no", plan.hybridMp4 ? "yes" : "no");
+	if (needsClose) {
+		g_planThisSession = true;
+		blog(LOG_INFO,
+		     "[certifried-bridge] first run: plan saved (copy %s, apply tier %s, hybrid MP4 %s); restarting",
+		     plan.copySettings ? "yes" : "no", plan.applyTier ? "yes" : "no", plan.hybridMp4 ? "yes" : "no");
+	} else {
+		blog(LOG_INFO, "[certifried-bridge] first run: %zu plugin(s) copied; restarting so they load",
+		     s.pluginsCopied);
+	}
 
+	// OBS's own restart (rule F02, registered at every start, so also after Setup's copy). Refused while an output
+	// runs: the plan then waits for this session's close.
 	calldata_t cd;
 	calldata_init(&cd);
-	const bool restarting = proc_handler_call(obs_get_proc_handler(), "certifried_restart_app", &cd) &&
-				calldata_bool(&cd, "done");
+	const bool found = proc_handler_call(obs_get_proc_handler(), "certifried_restart_app", &cd);
+	const bool restarting = found && calldata_bool(&cd, "done");
 	calldata_free(&cd);
 	if (!restarting) {
-		blog(LOG_INFO, "[certifried-bridge] first run: no restart now; the plan is applied when the app closes");
+		blog(LOG_INFO, "[certifried-bridge] first run: no restart now (%s); the plan is applied when the app closes",
+		     found ? "an output is active" : "this build has no restart proc");
 		showBox(QMessageBox::Information,
 			QStringLiteral("CertiFried Studio brings in your settings when it closes. Close it and open it "
 				       "again when you are ready (not while you are live or recording)."));

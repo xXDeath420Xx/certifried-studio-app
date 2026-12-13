@@ -493,6 +493,26 @@ void testTrigger()
 	CHECK(dropUnfinishedPlan(fine).lines == fine.lines);
 }
 
+// Fix round 2: when Finish restarts the app (the same in every mode): anything that needs the app to load it again.
+void testRestartDecision()
+{
+	PendingPlan nothing;
+	CHECK(!restartAfterFinish(nothing, 0));
+	PendingPlan copy;
+	copy.copySettings = true;
+	CHECK(restartAfterFinish(copy, 0));
+	PendingPlan tier;
+	tier.applyTier = true;
+	CHECK(restartAfterFinish(tier, 0));
+	PendingPlan mp4;
+	mp4.hybridMp4 = true;
+	CHECK(restartAfterFinish(mp4, 0));
+	CHECK(restartAfterFinish(nothing, 1)); // plugins only: they load at the next start
+	CHECK(restartAfterFinish(nothing, 3));
+	// A plan is saved only for what is applied at the close; plugins alone need no plan.
+	CHECK(planNeedsClose(copy) && planNeedsClose(tier) && planNeedsClose(mp4) && !planNeedsClose(nothing));
+}
+
 void testPeExports()
 {
 	CHECK(exportsIn(makePe("obs_module_load"), "obs_module_load"));
@@ -537,6 +557,7 @@ int main()
 	testStudioImport();
 	testNextStart();
 	testTrigger();
+	testRestartDecision();
 	testPeExports();
 	return CHECK_RESULT();
 }

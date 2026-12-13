@@ -1030,6 +1030,16 @@ WizardMode firstRunWizardMode(bool obsFirstRun, bool setupCopiedObs, bool done)
 	return setupCopiedObs ? WizardMode::AfterSetupCopy : WizardMode::None;
 }
 
+bool planNeedsClose(const PendingPlan &plan)
+{
+	return plan.copySettings || plan.applyTier || plan.hybridMp4;
+}
+
+bool restartAfterFinish(const PendingPlan &plan, std::size_t pluginsCopied)
+{
+	return planNeedsClose(plan) || pluginsCopied > 0;
+}
+
 NextStart dropUnfinishedPlan(NextStart n)
 {
 	if (!n.pending) {

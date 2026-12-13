@@ -255,6 +255,11 @@ enum class WizardMode {
 // setup-copied-obs (the installer's CopyObsSettings writes it); done: ...\first-run.done (the wizard finished or was
 // closed once for this config root).
 WizardMode firstRunWizardMode(bool obsFirstRun, bool setupCopiedObs, bool done);
+// Fix round 2: Finish restarts the app (OBS's own restart, rule F02) in every mode when something needs loading again:
+// a plan to apply at the close (OBS Studio's settings, the tier, hybrid MP4), or plugins copied in this wizard (they
+// load at the next start). Nothing of that: no restart.
+bool planNeedsClose(const PendingPlan &plan);
+bool restartAfterFinish(const PendingPlan &plan, std::size_t pluginsCopied);
 // A plan found at a start never reached the close of the session that made it (it crashed, was ended, or the power
 // went): it is dropped, never applied at a later close over what the person made since, and the summary says so and how
 // to run the wizard again. browserPending is cleared too (nothing was copied).

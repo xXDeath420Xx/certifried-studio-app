@@ -55,6 +55,7 @@ struct WizardState {
 	bool copySettings = false;
 	std::vector<std::wstring> pluginsChosen; // Copy mode: copied at Finish
 	std::vector<std::string> pluginLines;    // Elevate mode: what the elevated helper did, for the summary
+	std::size_t pluginsCopied = 0;           // by the helper or at Finish: they load at the next start
 	// page 2
 	std::vector<std::string> studioLines;
 	bool studioDone = false;
