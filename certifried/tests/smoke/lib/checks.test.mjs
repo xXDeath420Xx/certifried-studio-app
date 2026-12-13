@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import {
-  isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo,
+  isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, guardFactsCheck, parseProcessInfo,
   htmlTitle, dockCheck, secretHits, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck,
   shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck,
   wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck,
@@ -462,4 +462,28 @@ test('engineGoneCheck: no studio-engine process left within 10 s of a graceful e
   assert.equal(engineGoneCheck({ exited: false, seen: 3, left: [], ms: 0 }).pass, false);
   assert.equal(engineGoneCheck({ exited: true, seen: 0, left: [], ms: 0 }).pass, false);
   assert.equal(engineGoneCheck({}).pass, false);
+});
+
+test('guardFactsCheck: one facts line with a GPU name passes (WARP is vendor other)', () => {
+  const log = [
+    '18:01:02.003: [certifried-bridge] loaded 33.0.3-cf.90',
+    '18:01:04.100: [performance-guard] facts gpu="Microsoft Basic Render Driver" vendor=other vramMB=0 cpuCores=2 cpuThreads=4 ramMB=16383 encoders=x264 tested=0/0 adapter=device probe_ms=3',
+    '18:01:04.200: [performance-guard] windows checks: hags ok, game_mode ok',
+  ].join('\r\n');
+  const r = guardFactsCheck(log);
+  assert.equal(r.pass, true, r.detail);
+  assert.match(r.detail, /Microsoft Basic Render Driver/);
+  assert.match(r.detail, /vendor other/);
+});
+
+test('guardFactsCheck: missing, duplicated, empty name or malformed lines fail', () => {
+  assert.equal(guardFactsCheck('').pass, false);
+  assert.equal(guardFactsCheck(null).pass, false);
+  const line = '[performance-guard] facts gpu="NVIDIA GeForce RTX 5080" vendor=nvidia vramMB=15977 cpuCores=16 cpuThreads=32 ramMB=65000 encoders=nvenc_h264,x264 tested=1/1 adapter=device probe_ms=9';
+  assert.equal(guardFactsCheck(line).pass, true);
+  assert.equal(guardFactsCheck(`${line}\n${line}`).pass, false);
+  assert.equal(guardFactsCheck(line.replace('"NVIDIA GeForce RTX 5080"', '""')).pass, false);
+  assert.equal(guardFactsCheck(line.replace('"NVIDIA GeForce RTX 5080"', '"   "')).pass, false);
+  assert.equal(guardFactsCheck(line.replace('vendor=nvidia', 'vendor=matrox')).pass, false);
+  assert.equal(guardFactsCheck('[performance-guard] facts gpu=unquoted vendor=other').pass, false);
 });

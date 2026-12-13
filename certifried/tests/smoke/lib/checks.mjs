@@ -60,6 +60,21 @@ export function checkLog(text, allowedFailures = []) {
   return { bridgeLoaded, moduleFailures };
 }
 
+// Task 3.2: the performance guard's start-up facts line (performance-guard src/core/probe-rules.cpp formatFactsLine):
+//   [performance-guard] facts gpu="<name>" vendor=<nvidia|amd|intel|other> vramMB=<n> ... encoders=<ids> tested=<t> ...
+// Exactly one per run, with a GPU name (CI's runner renders on WARP: vendor other, which is fine).
+const GUARD_FACTS_RE = /\[performance-guard\] facts gpu="([^"]*)" vendor=(nvidia|amd|intel|other) vramMB=(\d+) .*encoders=(\S+) tested=(\S+)/;
+
+export function guardFactsCheck(text) {
+  const lines = String(text ?? '').split(/\r?\n/).filter((l) => l.includes('[performance-guard] facts '));
+  if (lines.length === 0) return { pass: false, detail: 'no "[performance-guard] facts" line in the log' };
+  if (lines.length > 1) return { pass: false, detail: `${lines.length} facts lines, expected one` };
+  const m = lines[0].match(GUARD_FACTS_RE);
+  if (!m) return { pass: false, detail: `facts line not in the expected shape: ${lines[0].trim().slice(0, 200)}` };
+  if (m[1].trim() === '') return { pass: false, detail: 'facts line has an empty GPU name' };
+  return { pass: true, detail: `gpu "${m[1]}" vendor ${m[2]} vram ${m[3]} MB encoders ${m[4]} tested ${m[5]}` };
+}
+
 // With a known <x.y.z>-cf.<n> version, the title must show it in full (plan Task 11 step 1, rule R14):
 // "CertiFried Studio 33.0.3-cf.32 - Profile: ...". OBS's own version string would be only "33.0.3".
 export function titleOk(title, version) {

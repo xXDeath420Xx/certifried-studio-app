@@ -1,9 +1,10 @@
 cmake_minimum_required(VERSION 3.28...3.30)
 
 # The performance guard (stage 3). Task 3.1: the pure core (tier table, recommendations, findings), which has no OBS and
-# no Qt so its unit tests build and run on their own. Task 3.2 adds the PC-facts probes and live stats, Task 3.3 the
-# live monitor, the dock and the performance_guard_latest proc handler; they consume guard-core's PcFacts,
-# Recommendation, StatsWindow, TempHistory and analyze().
+# no Qt so its unit tests build and run on their own. Task 3.2: the read-only probes (PC facts, live stats, Windows
+# checks; src/probes/probes.hpp) and their pure rules (src/core/probe-rules.hpp). Task 3.3 the live monitor, the dock
+# and the performance_guard_latest proc handler; they consume guard-core's PcFacts, Recommendation, StatsWindow,
+# TempHistory and analyze().
 add_library(performance-guard-core STATIC)
 target_sources(
   performance-guard-core
@@ -11,6 +12,8 @@ target_sources(
     src/core/findings.cpp
     src/core/findings.hpp
     src/core/pc-facts.hpp
+    src/core/probe-rules.cpp
+    src/core/probe-rules.hpp
     src/core/tiers.cpp
     src/core/tiers.hpp
 )
@@ -18,11 +21,48 @@ target_include_directories(performance-guard-core PUBLIC "${CMAKE_CURRENT_SOURCE
 target_compile_features(performance-guard-core PUBLIC cxx_std_17)
 set_target_properties(performance-guard-core PROPERTIES FOLDER certifried)
 
-# The plugin module. Nothing but the module entry yet (3.3 fills it in); it exists now so the package overlay
-# (build/ours.json lists obs-plugins/64bit/performance-guard.dll) has its file from the first stage-3 build on.
+# The read-only probes that need no OBS (Task 3.2): DXGI adapters and video memory, PDH GPU utilisation, NVML
+# temperature (nvml.dll from the NVIDIA driver, loaded at run time, never shipped), the registry/power-plan/free-space
+# readers, and the pinned worker thread they use. Separate from the module so tests/probes-live-test.cpp can run them on
+# the real machine (CI's WARP runner and a developer PC).
+add_library(performance-guard-probes STATIC)
+target_sources(
+  performance-guard-probes
+  PRIVATE
+    src/probes/dxgi-probe.cpp
+    src/probes/dxgi-probe.hpp
+    src/probes/nvml.cpp
+    src/probes/nvml.hpp
+    src/probes/pdh-gpu.cpp
+    src/probes/pdh-gpu.hpp
+    src/probes/pinned-thread.cpp
+    src/probes/pinned-thread.hpp
+    src/probes/win-util.hpp
+    src/probes/windows-checks.cpp
+    src/probes/windows-checks.hpp
+)
+target_include_directories(performance-guard-probes PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/probes")
+target_link_libraries(performance-guard-probes PUBLIC performance-guard-core PRIVATE dxgi pdh powrprof advapi32 shell32 ole32)
+set_target_properties(performance-guard-probes PROPERTIES FOLDER certifried)
+
+# The plugin module: the probes that call libobs (encoders, OBS's stats, which adapter OBS renders on, the recording
+# folder) and the module entry, which runs the start-up probe once OBS has finished loading. 3.3 adds the monitor.
 add_library(performance-guard MODULE)
-target_sources(performance-guard PRIVATE src/plugin-main.cpp)
-target_link_libraries(performance-guard PRIVATE performance-guard-core OBS::libobs)
+target_sources(
+  performance-guard
+  PRIVATE
+    src/plugin-main.cpp
+    src/probes/encoders.cpp
+    src/probes/encoders.hpp
+    src/probes/obs-stats.cpp
+    src/probes/obs-stats.hpp
+    src/probes/probes.cpp
+    src/probes/probes.hpp
+)
+target_link_libraries(
+  performance-guard
+  PRIVATE performance-guard-core performance-guard-probes OBS::libobs OBS::frontend-api d3d11 dxgi
+)
 
 configure_file(cmake/windows/obs-module.rc.in performance-guard.rc)
 target_sources(performance-guard PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/performance-guard.rc")

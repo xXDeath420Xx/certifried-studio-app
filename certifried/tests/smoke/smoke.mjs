@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from '../../tools/measure/lib/obs-client.mjs';
-import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck, wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck, parseProcessPaths, isUnder, appListenersCheck, engineGoneCheck } from './lib/checks.mjs';
+import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, guardFactsCheck, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck, wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck, parseProcessPaths, isUnder, appListenersCheck, engineGoneCheck } from './lib/checks.mjs';
 import { prepareFixture, makePassword } from './lib/fixture.mjs';
 import { parseArgs, formatReport, attachCommand, smokeFileText } from './lib/report.mjs';
 
@@ -965,6 +965,11 @@ async function run(args) {
     const res = log ? checkLog(readFileSync(log, 'utf8'), allow) : { bridgeLoaded: false, moduleFailures: ['no log'] };
     add('bridge-loaded', res.bridgeLoaded, 'no "[certifried-bridge] loaded " line in the log');
     add('modules', res.moduleFailures.length === 0, res.moduleFailures.slice(0, 5).join(' | '));
+
+    // guard-facts (Task 3.2): the performance guard logged its PC facts once, with a GPU name.
+    const facts = log ? guardFactsCheck(readFileSync(log, 'utf8')) : { pass: false, detail: 'no log' };
+    add('guard-facts', facts.pass, facts.detail);
+    console.log(`smoke: guard-facts: ${facts.detail}`);
 
     // 24 refused-electron-mutex, 25 refused-electron-process (Task 2.11; rules M01, M02), after the app has gone.
     for (const [name, blocker] of [
