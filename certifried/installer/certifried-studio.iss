@@ -1,4 +1,4 @@
-; CertiFried Studio: per-user installer (Inno Setup 6.3 or newer, including 7.x).
+; CertiFried Studio: per-user installer, optionally for all users (Inno Setup 6.3 or newer, including 7.x).
 ;
 ; Build from the repo root:
 ;   iscc /DAppVersion=33.0.3-cf.14 /DPackageDir=out\package certifried\installer\certifried-studio.iss
@@ -17,7 +17,9 @@
 ;   - keeps a copy of itself in updates\installed\<v>.exe (newest 3) and records its SHA-256 in
 ;     updates\installed\installed.json for the certifried-bridge updater's rollback check (R23);
 ;   - optionally registers the virtual camera with the packaged official .bat files (needs admin);
-;   - warns, never blocks, when the Microsoft Visual C++ x64 runtime is missing or older than 14.44 (R24).
+;   - warns, never blocks, when the Microsoft Visual C++ x64 runtime is missing or older than 14.44 (R24);
+;   - Task 3.4: installs for all users into {autopf}\CertiFried Studio App (Program Files) when chosen in its dialog or
+;     with /ALLUSERS; the updater of such an install passes /ALLUSERS and Setup asks for administrator rights.
 ; Folder copies use Windows' robocopy, which handles paths over 260 characters (the obs-browser profile
 ; goes deeper than that inside a backup).
 ; It never writes to %APPDATA%\obs-studio, %APPDATA%\CertiFried Studio or
@@ -61,7 +63,14 @@ OutputBaseFilename=CertiFried-Studio-{#AppVersion}-Setup
 SetupIconFile=certifried\branding\app.ico
 LicenseFile=COPYING
 PrivilegesRequired=lowest
-DefaultDirName={localappdata}\Programs\CertiFried Studio App
+; Task 3.4 (spec 10.1): an optional install for all users into Program Files, chosen in Setup's own dialog or with
+; /ALLUSERS (Setup then asks Windows for administrator rights itself). Without it nothing changes: per-user, no prompt,
+; %LOCALAPPDATA%\Programs\CertiFried Studio App ({autopf} is {userpf} then). The settings stay per-user
+; (%APPDATA%\certifried-studio-app) in both modes. UsePreviousPrivileges=no: a silent run (the updater) installs per-user
+; unless it says /ALLUSERS, so a PC with both installs never updates the other one.
+PrivilegesRequiredOverridesAllowed=dialog commandline
+UsePreviousPrivileges=no
+DefaultDirName={autopf}\CertiFried Studio App
 DefaultGroupName=CertiFried Studio (new)
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible

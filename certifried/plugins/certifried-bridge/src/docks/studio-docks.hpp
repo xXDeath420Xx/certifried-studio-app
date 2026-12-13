@@ -95,9 +95,10 @@ struct DockSmokeState {
 	std::set<std::string> secretHashes;  // SHA-256 (hex) of every token and dock key seen this run
 	int linksDelivered = 0;              // certifried-studio links handed to Studio (Task 2.8, plugin-main)
 	nlohmann::json shortcut;             // the last read-shortcut reply ({id, result} or {id, error}), or null
-	nlohmann::json launch; // the last launch reply ({id, result} or {id, error}), or null (Task 2.10b)
-	nlohmann::json job;    // the last job answer {pid, inJob: 1 | 0 | -1}, or null (Task 2.10b)
-	int micFrames = 0;     // mic PCM frames the link took for studio-engine (Task 2.9, plugin-main)
+	nlohmann::json launch;      // the last launch reply ({id, result} or {id, error}), or null (Task 2.10b)
+	nlohmann::json job;         // the last job answer {pid, inJob: 1 | 0 | -1}, or null (Task 2.10b)
+	nlohmann::json diagnostics; // the last diagnostics result {ok, file, error, entries}, or null (Task 3.4)
+	int micFrames = 0;          // mic PCM frames the link took for studio-engine (Task 2.9, plugin-main)
 	std::vector<std::pair<std::string, std::string>> micStates; // every mic.state sent: {state, reason}
 	struct SoundEvent {
 		std::string event; // sound.started, sound.ended or sound.error

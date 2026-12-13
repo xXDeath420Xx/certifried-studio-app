@@ -274,6 +274,32 @@ void onLaunchResult(obs_data_t *, obs_data_t *response, void *priv)
 	respond(response, j);
 }
 
+// Task 3.4: Help > Create diagnostics file, written to <config root>\diagnostics-smoke instead of the Desktop.
+void onDiagnostics(obs_data_t *, obs_data_t *response, void *priv)
+{
+	auto *v = static_cast<Vendor *>(priv);
+	const bool ok = !!v->actions.diagnostics;
+	if (ok) {
+		{
+			std::lock_guard<std::mutex> lock(v->state->mutex);
+			v->state->diagnostics = nullptr;
+		}
+		v->actions.diagnostics();
+	}
+	respond(response, nlohmann::json{{"started", ok}});
+}
+
+void onDiagnosticsResult(obs_data_t *, obs_data_t *response, void *priv)
+{
+	auto *v = static_cast<Vendor *>(priv);
+	nlohmann::json j;
+	{
+		std::lock_guard<std::mutex> lock(v->state->mutex);
+		j = {{"done", !v->state->diagnostics.is_null()}, {"result", v->state->diagnostics}};
+	}
+	respond(response, j);
+}
+
 void onSecrets(obs_data_t *, obs_data_t *response, void *priv)
 {
 	auto *v = static_cast<Vendor *>(priv);
@@ -373,7 +399,9 @@ void registerSmokeVendor(std::shared_ptr<DockSmokeState> state, SmokeActions act
 		obs_websocket_vendor_register_request(vendor, "job", onJob, g_vendor) &&
 		obs_websocket_vendor_register_request(vendor, "job-result", onJobResult, g_vendor) &&
 		obs_websocket_vendor_register_request(vendor, "launch", onLaunch, g_vendor) &&
-		obs_websocket_vendor_register_request(vendor, "launch-result", onLaunchResult, g_vendor);
+		obs_websocket_vendor_register_request(vendor, "launch-result", onLaunchResult, g_vendor) &&
+		obs_websocket_vendor_register_request(vendor, "diagnostics", onDiagnostics, g_vendor) &&
+		obs_websocket_vendor_register_request(vendor, "diagnostics-result", onDiagnosticsResult, g_vendor);
 	blog(ok ? LOG_INFO : LOG_WARNING, "[certifried-bridge] smoke: vendor certifried-smoke %s (CF_SMOKE=1)",
 	     ok ? "registered" : "could not register its requests");
 }

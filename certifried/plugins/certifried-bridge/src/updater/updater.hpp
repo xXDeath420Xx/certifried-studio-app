@@ -65,6 +65,11 @@ public:
 	QString status() const { return status_; }
 	static QString releasesPageUrl();
 
+	// Task 3.4: installed for all users (Program Files): updates ask Windows for administrator rights at exit, and
+	// rollback never goes below kMinAllUsersVersion.
+	bool allUsersInstall() const { return allUsers_; }
+	CfVersion rollbackMinimum() const;
+
 	// After start(): a message for the user when the update or rollback started at the last exit
 	// did not install (R29), otherwise empty. Returned once.
 	QString takeStartupNotice();
@@ -79,6 +84,8 @@ signals:
 
 private:
 	void checkIfDue();
+	void startCheck(bool manual);
+	QString readyText(const CfVersion &version) const;
 	void handleReleases(QNetworkReply *reply);
 	void download(const ReleaseInfo &release);
 	void finishDownload(QNetworkReply *reply);
@@ -108,6 +115,8 @@ private:
 	QString startupNotice_;
 	UpdaterSettings settings_;
 	std::optional<CfVersion> rollbackTo_;
+	bool allUsers_ = false;
+	bool manualCheck_ = false;
 
 	QNetworkAccessManager *network_ = nullptr;
 	QPointer<QNetworkReply> checkReply_;

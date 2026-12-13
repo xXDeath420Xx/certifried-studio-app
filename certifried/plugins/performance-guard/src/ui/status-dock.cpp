@@ -1,5 +1,6 @@
 #include "ui/status-dock.hpp"
 
+#include "../elevation.hpp" // the module's own (certifried/shared has one of the same name)
 #include "probe-rules.hpp"
 
 #include <obs-module.h>
@@ -109,6 +110,10 @@ StatusDock::StatusDock(FixManager *fixes, QWidget *parent) : QWidget(parent), fi
 	findings_ = new QVBoxLayout();
 	v->addLayout(findings_);
 
+	// Task 3.4: empty unless the GPU priority explanation applies.
+	elevation_ = new QVBoxLayout();
+	v->addLayout(elevation_);
+
 	v->addWidget(heading(QStringLiteral("Fixes"), body));
 	fixesBox_ = new QVBoxLayout();
 	v->addLayout(fixesBox_);
@@ -121,6 +126,10 @@ StatusDock::StatusDock(FixManager *fixes, QWidget *parent) : QWidget(parent), fi
 	v->addWidget(heading(QStringLiteral("Windows settings"), body));
 	checks_ = new QVBoxLayout();
 	v->addLayout(checks_);
+
+	v->addWidget(heading(QStringLiteral("Plugins"), body));
+	plugins_ = new QVBoxLayout();
+	v->addLayout(plugins_);
 
 	v->addWidget(heading(QStringLiteral("This PC"), body));
 	pc_ = wrapLabel(QStringLiteral("Checking this PC..."), body, true);
@@ -200,10 +209,98 @@ void StatusDock::update(const std::shared_ptr<const MonitorSnapshot> &snap)
 		}
 
 		rebuildFindings();
+		rebuildElevation();
 		rebuildFixes();
 		rebuildChecks();
+		rebuildPlugins();
 	} catch (...) {
 		blog(LOG_WARNING, "[performance-guard] the Performance dock could not be updated");
+	}
+}
+
+void StatusDock::setExtras(const DockExtras &extras)
+{
+	extras_ = extras;
+	update(nullptr);
+}
+
+void StatusDock::rebuildElevation()
+{
+	const bool busy = extras_.offerElevation && outputsBusyForReset();
+	const bool enabled = extras_.offerElevation && !busy && !extras_.restartPending && extras_.restartElevated;
+	const std::string sig = std::string(extras_.offerElevation ? "1" : "0") + (busy ? "1" : "0") +
+				(enabled ? "1" : "0") + extras_.elevationMessage;
+	if (sig == elevationSig_) {
+		return;
+	}
+	elevationSig_ = sig;
+	clearLayout(elevation_);
+	if (!extras_.offerElevation) {
+		return;
+	}
+	auto *parent = status_->parentWidget();
+	auto *row = new QFrame(parent);
+	row->setFrameShape(QFrame::StyledPanel);
+	auto *rv = new QVBoxLayout(row);
+	rv->addWidget(heading(QStringLiteral("Graphics priority"), row));
+	rv->addWidget(wrapLabel(QString::fromUtf8(elevationExplanation()), row, true));
+	if (busy) {
+		rv->addWidget(wrapLabel(QString::fromUtf8(kAvailableAfterStop), row, true));
+	}
+	if (!extras_.elevationMessage.empty()) {
+		rv->addWidget(wrapLabel(q(extras_.elevationMessage), row, true));
+	}
+	auto *button = new QPushButton(QStringLiteral("Restart elevated"), row);
+	button->setEnabled(enabled);
+	QObject::connect(button, &QPushButton::clicked, this, [this]() {
+		try {
+			// Checked again at the click: an output may have started since the dock was drawn.
+			if (extras_.restartElevated && !outputsBusyForReset()) {
+				extras_.restartElevated();
+			}
+		} catch (...) {
+			blog(LOG_WARNING, "[performance-guard] Restart elevated failed");
+		}
+	});
+	rv->addWidget(button, 0, Qt::AlignLeft);
+	elevation_->addWidget(row);
+}
+
+void StatusDock::rebuildPlugins()
+{
+	std::string sig = std::to_string(extras_.thirdPartyPlugins) + "|";
+	for (const std::string &s : extras_.crashFlagged) {
+		sig += s + "\n";
+	}
+	if (sig == pluginsSig_ && !plugins_->isEmpty()) {
+		return;
+	}
+	pluginsSig_ = sig;
+	clearLayout(plugins_);
+	auto *parent = status_->parentWidget();
+	const QString count =
+		extras_.thirdPartyPlugins == 0
+			? QStringLiteral("No third-party plugins are loaded.")
+			: QStringLiteral("%1 third-party plugin(s) loaded from outside CertiFried Studio's folder.")
+				  .arg(static_cast<qulonglong>(extras_.thirdPartyPlugins));
+	plugins_->addWidget(wrapLabel(count, parent, true));
+	for (const std::string &name : extras_.crashFlagged) {
+		plugins_->addWidget(wrapLabel(QString::fromUtf8("\xE2\x9A\xA0 ") + q(name) +
+						      QStringLiteral(" was named in a recent crash report."),
+					      parent, true));
+	}
+	if (extras_.thirdPartyPlugins > 0 && extras_.showPlugins) {
+		auto *button = new QPushButton(QStringLiteral("Show plugins"), parent);
+		QObject::connect(button, &QPushButton::clicked, this, [this]() {
+			try {
+				if (extras_.showPlugins) {
+					extras_.showPlugins();
+				}
+			} catch (...) {
+				blog(LOG_WARNING, "[performance-guard] the plugins view could not be opened");
+			}
+		});
+		plugins_->addWidget(button, 0, Qt::AlignLeft);
 	}
 }
 

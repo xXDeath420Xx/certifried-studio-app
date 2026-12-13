@@ -15,7 +15,12 @@
 #include <QThreadPool>
 #include <QUrl>
 
+#include <windows.h>
+#include <knownfolders.h>
+#include <shlobj.h>
+
 #include <memory>
+#include <vector>
 
 #ifndef CF_UPDATE_REPO
 #error "CF_UPDATE_REPO must be defined by CMake (<owner>/<repo>)"
@@ -34,9 +39,85 @@ constexpr int kDownloadStallTimeoutMs = 5 * 60 * 1000;
 constexpr qint64 kMaxReleasesJsonBytes = 8 * 1024 * 1024;
 constexpr qint64 kMaxInstallerBytes = 1024LL * 1024 * 1024;
 
-// /RELAUNCH=1: certifried-studio.iss starts the app again when it is done (R29). The installer
-// is per-user and never elevated; it starts the app as the original user either way.
-const QStringList kInstallerArgs = {"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RELAUNCH=1"};
+// The installer's arguments are update-store.hpp installerArguments(): /RELAUNCH=1 makes certifried-studio.iss start
+// the app again when it is done (R29), as the original user. Per-user installs: never elevated. Per-machine installs
+// (Task 3.4): /ALLUSERS, and Setup asks Windows for administrator rights itself (its own UAC prompt).
+
+// Inno Setup's uninstall entry of an all-users install (AppId in certifried-studio.iss + "_is1"), 64-bit view.
+constexpr const wchar_t *kUninstallKey =
+	L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{8F3C2A51-6B7D-4E2F-9A10-3C5D7E9B1F42}_is1";
+
+// <app>\bin\64bit\certifried-studio.exe -> <app>; empty when Windows cannot say.
+std::wstring appDirectory()
+{
+	std::vector<wchar_t> buf(32768);
+	const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+	if (n == 0 || n >= buf.size()) {
+		return {};
+	}
+	std::vector<wchar_t> longBuf(32768);
+	const DWORD ln = GetLongPathNameW(buf.data(), longBuf.data(), static_cast<DWORD>(longBuf.size()));
+	const fs::path exe = ln > 0 && ln < longBuf.size() ? std::wstring(longBuf.data(), ln)
+							   : std::wstring(buf.data(), n);
+	return exe.parent_path().parent_path().parent_path().wstring();
+}
+
+std::wstring knownFolder(REFKNOWNFOLDERID id)
+{
+	PWSTR raw = nullptr;
+	std::wstring out;
+	if (SUCCEEDED(SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, nullptr, &raw)) && raw) {
+		out = raw;
+	}
+	CoTaskMemFree(raw);
+	return out;
+}
+
+std::wstring hklmInstallLocation()
+{
+	wchar_t buf[2048] = {};
+	DWORD size = sizeof(buf) - sizeof(wchar_t);
+	DWORD type = 0;
+	if (RegGetValueW(HKEY_LOCAL_MACHINE, kUninstallKey, L"InstallLocation", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
+			 &type, buf, &size) != ERROR_SUCCESS) {
+		return {};
+	}
+	return buf;
+}
+
+// Process creation time as a FILETIME value; 0 when unknown.
+std::int64_t processCreated(DWORD pid)
+{
+	HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+	if (!h) {
+		return 0;
+	}
+	FILETIME created{}, exited{}, kernel{}, user{};
+	std::int64_t out = 0;
+	if (GetProcessTimes(h, &created, &exited, &kernel, &user)) {
+		out = static_cast<std::int64_t>((static_cast<std::uint64_t>(created.dwHighDateTime) << 32) |
+						created.dwLowDateTime);
+	}
+	CloseHandle(h);
+	return out;
+}
+
+// The Setup the attempt started still runs (same pid and creation time, not exited). Unknown (an older record): true,
+// so the old "wait for the log" behaviour stays.
+bool setupStillRunning(const InstallAttempt &a)
+{
+	if (a.setupPid == 0 || a.setupCreated == 0) {
+		return true;
+	}
+	HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, a.setupPid);
+	if (!h) {
+		return GetLastError() == ERROR_ACCESS_DENIED; // exists, but cannot be opened: assume it is Setup
+	}
+	DWORD code = 0;
+	const bool alive = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
+	CloseHandle(h);
+	return alive && processCreated(a.setupPid) == a.setupCreated;
+}
 
 QString qpath(const fs::path &p)
 {
@@ -116,6 +197,14 @@ Updater::Updater(const fs::path &pluginConfigDir, const fs::path &configRoot, co
 	  current_(current)
 {
 	settings_ = loadSettings(u8(settingsJson_));
+	// Task 3.4: installed for all users (Program Files, or Inno's uninstall entry in HKLM names this folder)?
+	allUsers_ = isAllUsersInstall(appDirectory(),
+				      {knownFolder(FOLDERID_ProgramFiles), knownFolder(FOLDERID_ProgramFilesX86)},
+				      hklmInstallLocation());
+	if (allUsers_) {
+		blog(LOG_INFO,
+		     "[certifried-bridge] installed for all users: updates ask Windows for administrator rights");
+	}
 	network_ = new QNetworkAccessManager(this);
 	timer_.setInterval(kDueCheckTimerMs);
 	connect(&timer_, &QTimer::timeout, this, &Updater::checkIfDue);
@@ -179,6 +268,39 @@ void Updater::reportLastInstall()
 	}
 
 	const InstallLogState logState = parseInstallLog(readInstallLogTail());
+	// Task 3.4: a per-machine Setup that ended without a log never got going: Windows asked for administrator rights
+	// and the answer was no (or Setup could not start). Said once; this version is then not downloaded again by the
+	// automatic checks, so Windows does not ask at every exit. "Check now" tries again.
+	if (adminPromptDeclined(*attempt, logState, setupStillRunning(*attempt))) {
+		fs::remove(attemptJson_, ec);
+		QString message;
+		if (attempt->rollback) {
+			message = QStringLiteral(
+					  "The rollback to %1 did not run: Windows asked for administrator permission "
+					  "and it was not given, or Setup stopped before it began. You are still on "
+					  "%2.")
+					  .arg(to, qversion(current_));
+		} else {
+			discardPending();
+			settings_.declined = attempt->to;
+			saveSettings();
+			message = QStringLiteral(
+					  "The update to %1 was not installed: CertiFried Studio is installed for all "
+					  "users, so Windows asked for administrator permission, and it was not "
+					  "given (or Setup stopped before it began). You are still on %2. It is not "
+					  "tried again by itself; choose Check now in CertiFried updates to try "
+					  "again.")
+					  .arg(to, qversion(current_));
+		}
+		blog(LOG_WARNING,
+		     "[certifried-bridge] %s %s did not start (administrator prompt declined or Setup "
+		     "failed early); still on %s",
+		     attempt->rollback ? "rollback to" : "update to", formatVersion(attempt->to).c_str(),
+		     formatVersion(current_).c_str());
+		startupNotice_ = message;
+		setStatus(message);
+		return;
+	}
 	if (logState == InstallLogState::NotFinished) {
 		// Setup may still be running; keep the record (and the download) for the next start.
 		blog(LOG_INFO, "[certifried-bridge] the installer for %s has not finished yet; nothing to report",
@@ -238,7 +360,7 @@ void Updater::checkIfDue()
 	const qint64 last = settings_.lastCheck;
 	// Never checked, 6 h passed, or the clock went backwards.
 	if (last <= 0 || now - last >= kCheckIntervalSecs || last > now) {
-		checkNow();
+		startCheck(/*manual=*/false);
 	}
 }
 
@@ -330,14 +452,25 @@ void Updater::setChannel(Channel channel)
 	if (pending && !pendingAllowed(pending->prerelease, channel)) {
 		discardPending();
 	}
-	checkNow();
+	startCheck(/*manual=*/true);
 }
 
 void Updater::checkNow()
 {
+	// The person asked: a version whose administrator prompt was declined (Task 3.4) is offered again.
+	if (settings_.declined) {
+		settings_.declined.reset();
+		saveSettings();
+	}
+	startCheck(/*manual=*/true);
+}
+
+void Updater::startCheck(bool manual)
+{
 	if (checkReply_ || downloadReply_ || hashing_ > 0) {
 		return;
 	}
+	manualCheck_ = manual;
 
 	setStatus(QStringLiteral("Checking for updates…"));
 
@@ -390,6 +523,15 @@ void Updater::handleReleases(QNetworkReply *reply)
 		return;
 	}
 
+	// Task 3.4: its administrator prompt was declined; only "Check now" downloads it again.
+	if (skipDeclined(settings_, update->version, manualCheck_)) {
+		discardPending();
+		setStatus(QStringLiteral("Update %1 is available. It was not installed because Windows' administrator "
+					 "prompt was declined; choose Check now to try again.")
+				  .arg(qversion(update->version)));
+		return;
+	}
+
 	// Already downloaded? Re-hash it off the UI thread; download again if it changed.
 	if (auto pending = loadPending(u8(pendingJson_))) {
 		const fs::path exe = pendingDir_ / fs::u8path(installerAssetName(pending->version));
@@ -399,9 +541,7 @@ void Updater::handleReleases(QNetworkReply *reply)
 			const ReleaseInfo release = *update;
 			verifyAsync(u8(exe), pending->sha256, [this, release](bool ok) {
 				if (ok) {
-					setStatus(QStringLiteral("Update %1 is ready. It installs when you close "
-								 "the app, and the app restarts.")
-							  .arg(qversion(release.version)));
+					setStatus(readyText(release.version));
 				} else {
 					download(release);
 				}
@@ -530,8 +670,24 @@ void Updater::finalizeDownload(const ReleaseInfo &release, const QString &partPa
 		return;
 	}
 
-	setStatus(QStringLiteral("Update %1 is ready. It installs when you close the app, and the app restarts.")
-			  .arg(qversion(release.version)));
+	setStatus(readyText(release.version));
+}
+
+QString Updater::readyText(const CfVersion &version) const
+{
+	QString text = QStringLiteral("Update %1 is ready. It installs when you close the app, and the app restarts.")
+			       .arg(qversion(version));
+	if (allUsers_) {
+		// Task 3.4: said before it happens, so the prompt at exit is no surprise.
+		text += QStringLiteral(" CertiFried Studio is installed for all users, so Windows will ask for "
+				       "administrator permission then.");
+	}
+	return text;
+}
+
+CfVersion Updater::rollbackMinimum() const
+{
+	return allUsers_ ? kMinAllUsersVersion : kMinRollbackVersion;
 }
 
 void Updater::discardPending()
@@ -558,13 +714,13 @@ void Updater::cleanupStalePending()
 
 std::optional<CfVersion> Updater::rollbackVersion() const
 {
-	return rollbackTarget(recordedInstalledVersions(u8(installedDir_)), current_, kMinRollbackVersion);
+	return rollbackTarget(recordedInstalledVersions(u8(installedDir_)), current_, rollbackMinimum());
 }
 
 bool Updater::rollbackOnlyBelowMinimum() const
 {
 	const auto recorded = recordedInstalledVersions(u8(installedDir_));
-	return !rollbackTarget(recorded, current_, kMinRollbackVersion) && rollbackTarget(recorded, current_);
+	return !rollbackTarget(recorded, current_, rollbackMinimum()) && rollbackTarget(recorded, current_);
 }
 
 void Updater::requestRollback()
@@ -574,7 +730,7 @@ void Updater::requestRollback()
 		setStatus(rollbackOnlyBelowMinimum()
 				  ? QStringLiteral("Can't roll back below %1: earlier installers can't back up your "
 						   "settings safely.")
-					    .arg(qversion(kMinRollbackVersion))
+					    .arg(qversion(rollbackMinimum()))
 				  : QStringLiteral("No verified earlier version to roll back to."));
 		return;
 	}
@@ -608,25 +764,45 @@ void Updater::requestRollback()
 
 bool Updater::launchInstaller(const fs::path &exe, const CfVersion &target, bool rollback)
 {
+	// Task 3.4: an all-users install never runs an installer that cannot install for all users (it would add a
+	// second, per-user copy).
+	if (!installerFitsInstall(target, allUsers_)) {
+		blog(LOG_WARNING,
+		     "[certifried-bridge] not starting the installer for %s: it cannot install for all users",
+		     formatVersion(target).c_str());
+		return false;
+	}
 	std::error_code ec;
 	fs::create_directories(installLog_.parent_path(), ec);
 	// An old log must never be read as this run's result.
 	fs::remove(installLog_, ec);
-	if (!saveInstallAttempt(u8(attemptJson_), InstallAttempt{current_, target, rollback, QDateTime::currentSecsSinceEpoch()})) {
+	InstallAttempt attempt{current_, target, rollback, QDateTime::currentSecsSinceEpoch()};
+	attempt.allUsers = allUsers_;
+	if (!saveInstallAttempt(u8(attemptJson_), attempt)) {
 		blog(LOG_WARNING, "[certifried-bridge] could not save install-attempt.json");
 	}
 
-	QStringList args = kInstallerArgs;
-	args << QStringLiteral("/LOG=%1").arg(QDir::toNativeSeparators(qpath(installLog_)));
+	QStringList args;
+	for (const std::string &a :
+	     installerArguments(allUsers_, QDir::toNativeSeparators(qpath(installLog_)).toUtf8().toStdString())) {
+		args << QString::fromUtf8(a.c_str());
+	}
 
+	// Started as this user, never elevated by us: for an all-users install Setup asks Windows for administrator
+	// rights itself and keeps this unelevated process to start the app again as this user (ExecAsOriginalUser).
 	qint64 pid = 0;
 	const bool ok = QProcess::startDetached(qpath(exe), args, qpath(exe.parent_path()), &pid);
 	if (!ok) {
 		fs::remove(attemptJson_, ec);
 	}
 	if (ok) {
-		blog(LOG_INFO, "[certifried-bridge] started installer %s (pid %lld)", u8(exe.filename()).c_str(),
-		     static_cast<long long>(pid));
+		// Setup's identity, so the next start can tell "still running" from "ended without a log" (declined).
+		attempt.setupPid = static_cast<std::uint32_t>(pid);
+		attempt.setupCreated = processCreated(static_cast<DWORD>(pid));
+		saveInstallAttempt(u8(attemptJson_), attempt);
+		blog(LOG_INFO, "[certifried-bridge] started installer %s (pid %lld)%s", u8(exe.filename()).c_str(),
+		     static_cast<long long>(pid),
+		     allUsers_ ? " for all users; Windows asks for administrator rights" : "");
 	} else {
 		blog(LOG_WARNING, "[certifried-bridge] could not start installer %s", u8(exe.filename()).c_str());
 	}

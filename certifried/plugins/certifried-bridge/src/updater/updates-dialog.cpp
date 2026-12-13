@@ -82,15 +82,20 @@ void UpdatesDialog::refreshRollback()
 		rollback_->setEnabled(!updater_->rollbackRequested());
 		return;
 	}
-	// Only installers older than kMinRollbackVersion are kept: say why there is no rollback.
+	// Only installers older than the rollback minimum are kept: say why there is no rollback.
 	const bool blocked = updater_->rollbackOnlyBelowMinimum();
 	rollback_->setVisible(blocked);
 	if (blocked) {
-		const QString min = QString::fromStdString(formatVersion(kMinRollbackVersion));
+		const QString min = QString::fromStdString(formatVersion(updater_->rollbackMinimum()));
 		rollback_->setText(QStringLiteral("Can't roll back below %1").arg(min));
-		rollback_->setToolTip(QStringLiteral("Installers older than %1 can't back up your settings "
-						     "safely, so they are not offered for rollback.")
-					      .arg(min));
+		rollback_->setToolTip(
+			updater_->allUsersInstall()
+				? QStringLiteral("Installers older than %1 can't install for all users, so "
+						 "they are not offered for rollback.")
+					  .arg(min)
+				: QStringLiteral("Installers older than %1 can't back up your settings "
+						 "safely, so they are not offered for rollback.")
+					  .arg(min));
 		rollback_->setEnabled(false);
 	}
 }

@@ -527,3 +527,57 @@ export function guardFrontendCheck({ during, after } = {}) {
   }
   return { pass: true, detail: 'while recording: certifried_frontend_busy busy, the guard\'s rule busy, certifried_reset_outputs refused; after the stop: not busy' };
 }
+
+// Task 3.4: the guard's GPU priority and plugins state (vendor certifried-guard-smoke "elevation"). "Restart elevated"
+// is offered only to a copy that is not elevated, the log verdict is one of the three, and the plugins view counted.
+export function guardElevationCheck(state) {
+  const fail = (detail) => ({ pass: false, detail });
+  if (!state || typeof state !== 'object') return fail('no answer from the guard');
+  if (typeof state.elevated !== 'boolean') return fail('elevated is not reported');
+  if (!['success', 'failed', 'absent'].includes(state.gpuPriority)) return fail(`gpuPriority is ${JSON.stringify(state.gpuPriority)}`);
+  if (typeof state.offer !== 'boolean' || typeof state.renderLagSeen !== 'boolean') return fail('offer / renderLagSeen not reported');
+  if (state.offer && state.elevated) return fail('"Restart elevated" offered to a copy that is already elevated');
+  if (state.offer && state.gpuPriority !== 'failed') return fail(`"Restart elevated" offered though the log says ${state.gpuPriority}`);
+  if (state.offer && !state.renderLagSeen) return fail('"Restart elevated" offered without frames late to render');
+  if (!Number.isInteger(state.thirdPartyPlugins) || state.thirdPartyPlugins < 0) return fail('the plugins view did not count');
+  return {
+    pass: true,
+    detail: `app ${state.elevated ? 'elevated' : 'not elevated'}; GPU priority line: ${state.gpuPriority}; render lag seen: ${state.renderLagSeen}; Restart elevated offered: ${state.offer}; third-party plugins: ${state.thirdPartyPlugins}`,
+  };
+}
+
+// Task 3.4: Help > Create diagnostics file (vendor certifried-smoke "diagnostics"). The planted crash report is in the
+// zip (its marker line survived), the fixed files are there, and none of the planted secrets is (the entries are
+// stored, so the zip's raw bytes are the scrubbed text). Secret values never appear in the detail.
+export function diagnosticsCheck({ result, zipText, secrets = [], crashName, marker } = {}) {
+  const fail = (detail) => ({ pass: false, detail });
+  if (!result || result.ok !== true) return fail(`not made: ${result?.error ?? 'no result'}`);
+  const names = vendorList(result.entries, 'name');
+  for (const n of ['README.txt', 'system.txt', 'modules.txt', 'performance-guard.json', 'performance-guard.txt']) {
+    if (!names.includes(n)) return fail(`${n} missing`);
+  }
+  if (!names.some((n) => n.startsWith('logs/obs/'))) return fail('no OBS log in it');
+  if (crashName && !names.includes(`crashes/${crashName}`)) return fail('the planted crash report is missing');
+  if (typeof zipText !== 'string' || !zipText.length) return fail('the zip could not be read');
+  if (marker && !zipText.includes(marker)) return fail('the planted crash report\'s text is not in the zip');
+  const leaked = secrets.filter((s) => typeof s === 'string' && s.length >= 6 && zipText.includes(s)).length;
+  if (leaked) return fail(`${leaked} of ${secrets.length} planted secrets are in the zip`);
+  return { pass: true, detail: `${names.length} files; the planted crash report is in it; ${secrets.length} planted secrets removed` };
+}
+
+// Task 3.4 (rules E01, E02): the "Restart elevated" hand-off. A malformed --cf-wait-pid line exits 0 at once and starts
+// nothing; a copy started with --cf-wait-pid=<pid of the running app> waits (alive, no window, no log) until that app
+// has closed, then starts normally without the "already running" box.
+export function handoffCheck({ malformed = [], waited, firstExited, title, titles = [], version } = {}) {
+  const fail = (detail) => ({ pass: false, detail });
+  for (const m of malformed) {
+    if (m.exitCode !== 0) return fail(`"${m.args}" did not exit 0 (${m.exitCode})`);
+    if (m.newLogs !== 0) return fail(`"${m.args}" started the app (a log was written)`);
+  }
+  if (!waited || waited.alive !== true) return fail('the hand-off copy did not wait (it ended at once)');
+  if (waited.newLogs !== 0 || waited.title) return fail('the hand-off copy started while the first copy still ran');
+  if (firstExited !== true) return fail('the first copy did not close');
+  if (titles.some((t) => /already running/i.test(t))) return fail('the hand-off copy showed the "already running" box');
+  if (!titleOk(title, version)) return fail(`the hand-off copy did not start after the first closed (title "${title}")`);
+  return { pass: true, detail: `${malformed.length} malformed command lines started nothing; the hand-off copy waited for the first to close, then started ("${title}")` };
+}

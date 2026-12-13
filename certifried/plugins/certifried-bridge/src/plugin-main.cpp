@@ -17,6 +17,7 @@
 #include "engine/host-shell.hpp"
 #include "engine/supervisor.hpp"
 #include "services/clipboard.hpp"
+#include "services/diagnostics.hpp"
 #include "services/dialogs.hpp"
 #include "services/hotkeys.hpp"
 #include "services/link-pipe.hpp"
@@ -33,18 +34,24 @@
 #include "updater/updates-dialog.hpp"
 #include "updater/version.hpp"
 
+#include "path-rules.hpp" // certifried/shared (Task 3.4)
+
 #include <obs-frontend-api.h>
 #include <obs-module.h>
 #include <util/config-file.h>
 
+#include <QAction>
 #include <QCoreApplication>
+#include <QDesktopServices>
 #include <QDir>
 #include <QMainWindow>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QPointer>
+#include <QPushButton>
 #include <QSignalBlocker>
+#include <QUrl>
 
 #include <algorithm>
 #include <atomic>
@@ -52,10 +59,12 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifndef CF_BRIDGE_VERSION
@@ -214,6 +223,234 @@ bool portableMode()
 	}
 	CoTaskMemFree(roaming);
 	return portable;
+}
+
+// ---------------------------------------------------------------- Task 3.4: Help > Create diagnostics file
+
+// One at a time. The worker reads, scrubs and zips (services/diagnostics.hpp); it checks `cancel` between files and
+// is joined at OBS_FRONTEND_EVENT_EXIT (and at unload, if EXIT never came), so it never outlives the module.
+struct DiagnosticsJob {
+	std::mutex mutex; // guards thread
+	std::thread thread;
+	std::atomic<bool> cancel{false};
+	std::atomic<bool> running{false};
+};
+DiagnosticsJob g_diag;
+QPointer<QAction> g_diagAction;
+
+std::wstring widenUtf8(const char *s)
+{
+	return s ? QString::fromUtf8(s).toStdWString() : std::wstring();
+}
+
+// modules.txt: every loaded module, the OBS version it declares (its obs_module_ver()), and whether its file is
+// outside the app folder (third-party, spec 10.4). UI thread (obs_enum_modules).
+std::string moduleListText()
+{
+	struct Ctx {
+		std::wstring appDir;
+		std::string text;
+		int count = 0;
+	} ctx;
+	ctx.appDir = fs::path(appExe()).parent_path().parent_path().parent_path().wstring();
+	obs_enum_modules(
+		[](void *param, obs_module_t *module) {
+			auto *c = static_cast<Ctx *>(param);
+			if (!module || c->count >= 1024) {
+				return;
+			}
+			++c->count;
+			const char *file = obs_get_module_file_name(module);
+			const char *name = obs_get_module_name(module);
+			const char *path = obs_get_module_binary_path(module);
+			uint32_t ver = 0;
+			if (HMODULE lib = static_cast<HMODULE>(obs_get_module_lib(module))) {
+				using VerFn = uint32_t (*)(void);
+				if (auto fn = reinterpret_cast<VerFn>(GetProcAddress(lib, "obs_module_ver"))) {
+					ver = fn();
+				}
+			}
+			const std::string version = ver ? std::to_string((ver >> 24) & 0xFF) + "." +
+								    std::to_string((ver >> 16) & 0xFF) + "." +
+								    std::to_string(ver & 0xFFFF)
+							: std::string("unknown");
+			const bool third = path && !cf_paths::isUnderDir(widenUtf8(path), c->appDir);
+			c->text += std::string(file ? file : "?") + " | " + (name ? name : "") + " | built for OBS " +
+				   version + " | " + (third ? "third-party (outside the app folder)" : "app folder") +
+				   " | " + (path ? path : "") + "\r\n";
+		},
+		&ctx);
+	return ctx.text;
+}
+
+std::string guardLatestJson()
+{
+	calldata_t cd;
+	calldata_init(&cd);
+	std::string out;
+	if (proc_handler_call(obs_get_proc_handler(), "performance_guard_latest", &cd)) {
+		const char *json = calldata_string(&cd, "json");
+		out = json ? json : "";
+	}
+	calldata_free(&cd);
+	return out;
+}
+
+bool processElevated()
+{
+	HANDLE token = nullptr;
+	if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+		return false;
+	}
+	TOKEN_ELEVATION e{};
+	DWORD size = 0;
+	const bool elevated = GetTokenInformation(token, TokenElevation, &e, sizeof(e), &size) && e.TokenIsElevated;
+	CloseHandle(token);
+	return elevated;
+}
+
+void joinDiagnostics()
+{
+	std::lock_guard<std::mutex> lock(g_diag.mutex);
+	if (g_diag.thread.joinable()) {
+		g_diag.cancel.store(true);
+		g_diag.thread.join();
+	}
+}
+
+void showDiagnosticsResult(const cf::DiagnosticsResult &r)
+{
+	auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+	auto *box = new QMessageBox(main);
+	box->setAttribute(Qt::WA_DeleteOnClose);
+	box->setWindowTitle(QStringLiteral("Diagnostics file"));
+	box->setTextInteractionFlags(Qt::TextSelectableByMouse);
+	if (r.ok) {
+		box->setIcon(QMessageBox::Information);
+		box->setText(
+			QStringLiteral("The diagnostics file is on your Desktop:\n%1\n\nIt holds your recent logs and "
+				       "crash reports with passwords, stream keys, tokens and your privacy words "
+				       "removed. Nothing was sent anywhere. Look through it before you share it.")
+				.arg(QString::fromStdWString(r.file.filename().wstring())));
+		QPushButton *show = box->addButton(QStringLiteral("Show in folder"), QMessageBox::ActionRole);
+		box->addButton(QMessageBox::Close);
+		const QString folder = QString::fromStdWString(r.file.parent_path().wstring());
+		QObject::connect(show, &QPushButton::clicked, box,
+				 [folder]() { QDesktopServices::openUrl(QUrl::fromLocalFile(folder)); });
+	} else {
+		box->setIcon(QMessageBox::Warning);
+		box->setText(QString::fromStdString(r.error));
+		box->addButton(QMessageBox::Close);
+	}
+	box->setModal(false);
+	box->setWindowModality(Qt::NonModal);
+	box->show();
+}
+
+// UI thread. toSmokeFolder: the smoke test's request (zip in <config root>\diagnostics-smoke, result to its state).
+void createDiagnosticsFile(bool toSmokeFolder)
+{
+	if (g_configRoot.empty() || g_diag.running.load()) {
+		return;
+	}
+	joinDiagnostics(); // the previous, finished worker
+	cf::DiagnosticsInput in;
+	in.configRoot = g_configRoot;
+	if (toSmokeFolder) {
+		in.outDir = g_configRoot / L"diagnostics-smoke";
+		std::error_code ec;
+		fs::create_directories(in.outDir, ec);
+	} else {
+		in.outDir = cf::desktopFolder();
+	}
+	in.appVersion = CF_BRIDGE_VERSION;
+	in.allUsersInstall = g_updater && g_updater->allUsersInstall();
+	in.elevated = processElevated();
+	in.portable = portableMode();
+	in.moduleList = moduleListText();
+	in.guardJson = guardLatestJson();
+	if (g_engine) {
+		const std::string token = g_engine->token();
+		if (!token.empty()) {
+			in.extraSecrets.push_back(token);
+		}
+	}
+	PWSTR profile = nullptr;
+	if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Profile, KF_FLAG_DEFAULT, nullptr, &profile)) && profile) {
+		in.profileDir = profile;
+	}
+	CoTaskMemFree(profile);
+
+	g_diag.cancel.store(false);
+	g_diag.running.store(true);
+	if (g_diagAction) {
+		g_diagAction->setEnabled(false);
+	}
+	blog(LOG_INFO, "[certifried-bridge] diagnostics: making the file");
+	auto smoke = toSmokeFolder ? g_smoke : nullptr;
+	try {
+		std::lock_guard<std::mutex> lock(g_diag.mutex);
+		g_diag.thread = std::thread([in = std::move(in), smoke]() mutable {
+			cf::DiagnosticsResult r;
+			try {
+				r = cf::createDiagnostics(in, &g_diag.cancel);
+			} catch (...) {
+				r.error = "The diagnostics file could not be made (unexpected error).";
+			}
+			cf::wipeSecrets(in.extraSecrets);
+			g_diag.running.store(false);
+			onUi([r, smoke]() {
+				blog(r.ok ? LOG_INFO : LOG_WARNING, "[certifried-bridge] diagnostics: %s",
+				     r.ok ? "file made" : "not made");
+				if (g_diagAction) {
+					g_diagAction->setEnabled(true);
+				}
+				if (smoke) {
+					nlohmann::json entries = nlohmann::json::array();
+					for (const std::string &e : r.entries) {
+						entries.push_back({{"name", e}});
+					}
+					std::lock_guard<std::mutex> lock(smoke->mutex);
+					smoke->diagnostics = {{"ok", r.ok},
+							      {"file", r.file.u8string()},
+							      {"error", r.error},
+							      {"entries", entries}};
+					return;
+				}
+				showDiagnosticsResult(r);
+			});
+		});
+	} catch (...) {
+		g_diag.running.store(false);
+		if (g_diagAction) {
+			g_diagAction->setEnabled(true);
+		}
+		blog(LOG_WARNING, "[certifried-bridge] diagnostics: the worker could not start");
+	}
+}
+
+// Help > "Create diagnostics file..." (OBS's Help menu, found by its object name so it works in every language);
+// Tools > CertiFried Studio when there is no Help menu.
+void addDiagnosticsMenu(QMainWindow *main)
+{
+	QMenu *help = main ? main->findChild<QMenu *>(QStringLiteral("menuBasic_MainMenu_Help")) : nullptr;
+	QMenu *menu = help ? help : toolsMenu();
+	if (!menu) {
+		return;
+	}
+	if (help) {
+		menu->addSeparator();
+	}
+	g_diagAction = menu->addAction(QStringLiteral("Create diagnostics file..."));
+	g_diagAction->setToolTip(QStringLiteral("Makes a zip of recent logs on your Desktop, with passwords, stream "
+						"keys and private words removed. Nothing is sent anywhere."));
+	QObject::connect(g_diagAction, &QAction::triggered, menu, []() {
+		try {
+			createDiagnosticsFile(false);
+		} catch (...) {
+			blog(LOG_WARNING, "[certifried-bridge] diagnostics: failed");
+		}
+	});
 }
 
 // Hands a certifried-studio:// link to Studio (event link {url}: Electron's second-instance), or keeps it for the
@@ -603,6 +840,8 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 		}
 		break;
 	case OBS_FRONTEND_EVENT_EXIT:
+		// Task 3.4: a diagnostics file still being made stops at its next file.
+		joinDiagnostics();
 		// After OBS saved its custom browser docks (saveAll): the CertiFried ones Studio took are taken out.
 		removeTakenDocks(true);
 		// Task 2.14: saveAll also put the dock layout (DockState) in user.ini's settings, holding the places the server
@@ -685,8 +924,9 @@ void addWebsocketMenu(const fs::path &wsFile, bool allowLan)
 			}
 			blog(LOG_INFO, "[certifried-bridge] websocket: other devices %s from the next start",
 			     on ? "allowed" : "not allowed");
-			QMessageBox::information(main, QStringLiteral("CertiFried Studio"),
-						 QStringLiteral("This takes effect after you restart CertiFried Studio."));
+			QMessageBox::information(
+				main, QStringLiteral("CertiFried Studio"),
+				QStringLiteral("This takes effect after you restart CertiFried Studio."));
 		} catch (...) {
 			blog(LOG_WARNING, "[certifried-bridge] websocket: the switch failed (unexpected error)");
 		}
@@ -821,6 +1061,8 @@ void obs_module_post_load(void)
 	// back at exit, so no save is needed here).
 	removeTakenDocks(false);
 	readImportedDocks();
+	// Task 3.4: Help > Create diagnostics file.
+	addDiagnosticsMenu(static_cast<QMainWindow *>(obs_frontend_get_main_window()));
 	if (g_smoke) {
 		cf::SmokeActions actions;
 		actions.runProbe = [](bool startHelper) {
@@ -911,6 +1153,10 @@ void obs_module_post_load(void)
 					reply);
 			});
 		};
+		// Task 3.4: the diagnostics file into <config root>\diagnostics-smoke.
+		actions.diagnostics = []() {
+			onUi([]() { createDiagnosticsFile(true); });
+		};
 		cf::registerSmokeVendor(g_smoke, std::move(actions));
 	}
 }
@@ -918,6 +1164,8 @@ void obs_module_post_load(void)
 void obs_module_unload(void)
 {
 	obs_frontend_remove_event_callback(onFrontendEvent, nullptr);
+	// Normally joined at OBS_FRONTEND_EVENT_EXIT; the worker never outlives the module.
+	joinDiagnostics();
 	// Normally gone at OBS_FRONTEND_EVENT_EXIT. If that never came, Qt may already be gone: never delete them now.
 	(void)g_docks.release();
 	(void)g_tray.release();

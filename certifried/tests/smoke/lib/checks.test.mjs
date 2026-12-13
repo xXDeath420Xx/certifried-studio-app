@@ -8,6 +8,7 @@ import {
   wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck,
   parseProcessPaths, isUnder, isLoopbackAddress, appListenersCheck, engineGoneCheck,
   guardDockCheck, guardLiveSafetyCheck, guardLatestCheck, guardFrontendCheck,
+  guardElevationCheck, diagnosticsCheck, handoffCheck,
 } from './checks.mjs';
 
 test('isHybridMp4Header: ftyp at bytes 4-7', () => {
@@ -574,4 +575,53 @@ test('guardFrontendCheck: while recording the frontend says busy and certifried_
   assert.equal(guardFrontendCheck({ during, after: { ...after, resetAsked: true } }).pass, false);
   assert.equal(guardFrontendCheck({}).pass, false);
   assert.equal(guardFrontendCheck().pass, false);
+});
+
+
+test('guardElevationCheck: Restart elevated only for a copy that is not elevated, after render lag, when the log says failed', () => {
+  const base = { elevated: false, gpuPriority: 'failed', renderLagSeen: true, offer: true, thirdPartyPlugins: 0, crashFlagged: 0 };
+  assert.equal(guardElevationCheck(base).pass, true);
+  assert.equal(guardElevationCheck({ ...base, offer: false, renderLagSeen: false }).pass, true);
+  assert.equal(guardElevationCheck({ ...base, elevated: true, gpuPriority: 'success', offer: false }).pass, true);
+  assert.match(guardElevationCheck({ ...base, elevated: true }).detail, /already elevated/);
+  assert.match(guardElevationCheck({ ...base, gpuPriority: 'absent' }).detail, /log says absent/);
+  assert.match(guardElevationCheck({ ...base, renderLagSeen: false }).detail, /without frames late/);
+  assert.match(guardElevationCheck({ ...base, gpuPriority: 'maybe' }).detail, /gpuPriority/);
+  assert.equal(guardElevationCheck({ ...base, thirdPartyPlugins: -1 }).pass, false);
+  assert.equal(guardElevationCheck(null).pass, false);
+});
+
+test('diagnosticsCheck: the fixed files and the planted crash report are in the zip, no planted secret is', () => {
+  const secrets = [randomBytes(16).toString('hex'), randomBytes(16).toString('hex')];
+  const entries = ['README.txt', 'system.txt', 'modules.txt', 'performance-guard.json', 'performance-guard.txt',
+    'logs/obs/2026-12-12 10-00-00.txt', 'crashes/Crash 2099-12-31 23-59-59.txt'].map((name) => ({ name }));
+  const result = { ok: true, file: 'x.zip', error: '', entries };
+  const args = { result, zipText: 'PK... smoke-marker [removed] ...', secrets, crashName: 'Crash 2099-12-31 23-59-59.txt', marker: 'smoke-marker' };
+  const ok = diagnosticsCheck(args);
+  assert.equal(ok.pass, true, ok.detail);
+  assert.ok(!secrets.some((s) => ok.detail.includes(s)));
+  const leak = diagnosticsCheck({ ...args, zipText: `PK smoke-marker ${secrets[1]}` });
+  assert.match(leak.detail, /1 of 2 planted secrets/);
+  assert.ok(!leak.detail.includes(secrets[1]), 'a secret is never printed');
+  assert.match(diagnosticsCheck({ ...args, result: { ok: false, error: 'boom' } }).detail, /not made: boom/);
+  assert.match(diagnosticsCheck({ ...args, result: { ...result, entries: entries.slice(1) } }).detail, /README\.txt missing/);
+  assert.match(diagnosticsCheck({ ...args, result: { ...result, entries: entries.slice(0, 6) } }).detail, /crash report is missing/);
+  assert.match(diagnosticsCheck({ ...args, zipText: 'PK nothing' }).detail, /text is not in the zip/);
+});
+
+test('handoffCheck: malformed lines start nothing; the hand-off copy waits, then starts without the already-running box', () => {
+  const version = '33.0.3-cf.96';
+  const title = `CertiFried Studio ${version} - Profile: Smoke - Scenes: Smoke`;
+  const good = {
+    malformed: [{ args: '--cf-wait-pid=12x', exitCode: 0, newLogs: 0 }, { args: '--cf-wait-pid=4 --startrecording', exitCode: 0, newLogs: 0 }],
+    waited: { alive: true, newLogs: 0, title: '' }, firstExited: true, title, titles: [title], version,
+  };
+  assert.equal(handoffCheck(good).pass, true);
+  assert.match(handoffCheck({ ...good, malformed: [{ args: 'x', exitCode: null, newLogs: 0 }] }).detail, /did not exit 0/);
+  assert.match(handoffCheck({ ...good, malformed: [{ args: 'x', exitCode: 0, newLogs: 1 }] }).detail, /started the app/);
+  assert.match(handoffCheck({ ...good, waited: { alive: false, newLogs: 0, title: '' } }).detail, /did not wait/);
+  assert.match(handoffCheck({ ...good, waited: { alive: true, newLogs: 1, title: '' } }).detail, /started while the first/);
+  assert.match(handoffCheck({ ...good, titles: ['Already running', title] }).detail, /already running/);
+  assert.match(handoffCheck({ ...good, title: '' }).detail, /did not start after/);
+  assert.match(handoffCheck({ ...good, firstExited: false }).detail, /did not close/);
 });

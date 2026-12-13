@@ -14,13 +14,17 @@
 // proc handler, and the monitor's worker may still be inside a slow driver call at unload; pinned, neither can ever run
 // into unloaded code. Unload stops the worker (waiting at most kUnloadWaitMs) and closes the probes.
 
+#include "elevation.hpp"
 #include "fixes.hpp"
 #include "monitor.hpp"
 #include "optional-sources.hpp"
+#include "plugins-view.hpp"
 #include "probes.hpp"
 #include "smoke-vendor.hpp"
 #include "ui/notices.hpp"
 #include "ui/status-dock.hpp"
+
+#include "../../../shared/elevation.hpp"
 
 #include <obs-frontend-api.h>
 #include <obs-module.h>
@@ -38,8 +42,14 @@
 #include <windows.h>
 
 #include <atomic>
+#include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
 
 OBS_DECLARE_MODULE()
 
@@ -72,6 +82,16 @@ QPointer<QTimer> g_sampleTimer;           // UI thread: reads OBS's counters onc
 Notices *g_notices = nullptr;             // made at post_load, deleted at EXIT
 std::shared_ptr<GuardSmokeState> g_smoke; // CF_SMOKE=1 only
 uint64_t g_samplesShown = 0;
+// Task 3.4: GPU priority explanation and the plugins view (UI thread only).
+std::filesystem::path g_configRoot; // resolved at load, while the working directory is still the exe folder
+struct ElevationView {
+	bool elevated = false;
+	GpuPriority priority = GpuPriority::Absent;
+	bool renderLagSeen = false;
+	bool pending = false;
+	std::string message;
+} g_elev;
+std::vector<PluginEntry> g_plugins;
 // False from OBS_FRONTEND_EVENT_EXIT on: snapshots posted by the worker after that are dropped.
 const auto g_uiAlive = std::make_shared<std::atomic<bool>>(true);
 std::atomic<bool> g_unloaded{false};
@@ -141,6 +161,162 @@ void refreshDock()
 	updateSmoke();
 }
 
+// ---------------------------------------------------------------- Task 3.4: GPU priority, plugins
+
+const char *priorityId(GpuPriority p)
+{
+	switch (p) {
+	case GpuPriority::Success:
+		return "success";
+	case GpuPriority::FailedNoAdmin:
+		return "failed";
+	case GpuPriority::Absent:
+		return "absent";
+	}
+	return "absent";
+}
+
+std::vector<std::string> crashFlagged()
+{
+	std::vector<std::string> out;
+	for (const PluginEntry &p : g_plugins) {
+		if (p.inCrashLog) {
+			out.push_back(p.name.empty() ? p.file : p.name + " (" + p.file + ")");
+		}
+	}
+	return out;
+}
+
+void showPlugins()
+{
+	showPluginsDialog(static_cast<QWidget *>(obs_frontend_get_main_window()), g_plugins);
+}
+
+void onRestartElevated();
+
+void pushExtras()
+{
+	DockExtras x;
+	x.offerElevation = offerElevation(g_elev.priority, g_elev.renderLagSeen, g_elev.elevated);
+	x.restartPending = g_elev.pending;
+	x.elevationMessage = g_elev.message;
+	x.thirdPartyPlugins = g_plugins.size();
+	x.crashFlagged = crashFlagged();
+	x.restartElevated = onRestartElevated;
+	x.showPlugins = showPlugins;
+	if (g_dock) {
+		g_dock->setExtras(x);
+	}
+	if (g_smoke) {
+		std::lock_guard<std::mutex> lock(g_smoke->mutex);
+		g_smoke->elevation.elevated = g_elev.elevated;
+		g_smoke->elevation.gpuPriority = priorityId(g_elev.priority);
+		g_smoke->elevation.renderLagSeen = g_elev.renderLagSeen;
+		g_smoke->elevation.offer = x.offerElevation;
+		g_smoke->elevation.thirdPartyPlugins = g_plugins.size();
+		g_smoke->elevation.crashFlagged = x.crashFlagged.size();
+	}
+}
+
+// The dock's "Restart elevated" (UI thread). Windows' answer comes back on the UI thread; only a started elevated copy
+// closes this one, and only while no output is busy.
+void onRestartElevated()
+{
+	if (g_elev.pending || outputsBusyForReset()) {
+		return;
+	}
+	auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+	const HWND parent = main ? reinterpret_cast<HWND>(main->winId()) : nullptr;
+	const bool started = restartElevated(
+		parent, [](std::function<void()> fn) { onUi(std::move(fn)); },
+		[](DWORD error) {
+			g_elev.pending = false;
+			if (error != ERROR_SUCCESS) {
+				g_elev.message = restartErrorText(error);
+				blog(LOG_INFO,
+				     "[performance-guard] Restart elevated: not started (%lu); this copy keeps running",
+				     error);
+				pushExtras();
+				return;
+			}
+			if (outputsBusyForReset()) {
+				g_elev.message =
+					"Windows started CertiFried Studio as administrator, but a stream or recording "
+					"started in the meantime, so this copy stays open. The new copy will say that "
+					"CertiFried Studio is already running; choose Cancel there.";
+				blog(LOG_WARNING,
+				     "[performance-guard] Restart elevated: an output started meanwhile; this copy "
+				     "stays open");
+				pushExtras();
+				return;
+			}
+			blog(LOG_INFO,
+			     "[performance-guard] Restart elevated: the elevated copy started and waits for this "
+			     "one to close; closing");
+			g_elev.message = "Closing; CertiFried Studio starts again as administrator.";
+			pushExtras();
+			if (auto *w = static_cast<QMainWindow *>(obs_frontend_get_main_window())) {
+				QMetaObject::invokeMethod(w, "close", Qt::QueuedConnection);
+			}
+		});
+	if (started) {
+		g_elev.pending = true;
+		g_elev.message = "Windows is asking for permission...";
+		blog(LOG_INFO, "[performance-guard] Restart elevated: asking Windows (UAC)");
+	}
+	pushExtras();
+}
+
+void showStartupFacts(GpuPriority priority, const std::set<std::string> &crash);
+
+// FINISHED_LOADING (UI thread): whether this copy is elevated; then, on a worker (file reads only: this run's OBS log,
+// at most 1 MiB, and the last 3 crash reports, at most 2 MiB each), the GPU priority line and the modules the crash
+// reports name; back on the UI thread, the third-party plugins (obs_enum_modules). The module is pinned, so the detached
+// worker can never run into unloaded code; its result is dropped after EXIT (onUi).
+void readStartupFacts()
+{
+	g_elev.elevated = cf_elevation::processElevated();
+	const std::filesystem::path root = g_configRoot;
+	try {
+		std::thread([root]() {
+			GpuPriority priority = GpuPriority::Absent;
+			std::set<std::string> crash;
+			try {
+				if (!root.empty()) {
+					priority = readGpuPriority(root / L"logs");
+					crash = recentCrashModules(root / L"crashes");
+				}
+			} catch (...) {
+			}
+			onUi([priority, crash]() { showStartupFacts(priority, crash); });
+		}).detach();
+	} catch (...) {
+		blog(LOG_WARNING, "[performance-guard] the startup checks could not run");
+	}
+}
+
+void showStartupFacts(GpuPriority priority, const std::set<std::string> &crash)
+{
+	g_elev.priority = priority;
+	blog(LOG_INFO, "[performance-guard] graphics priority: %s; running elevated: %s", priorityId(g_elev.priority),
+	     g_elev.elevated ? "yes" : "no");
+	g_plugins = thirdPartyModules(appFolder(), crash);
+	std::string list;
+	size_t flagged = 0;
+	size_t listed = 0;
+	for (const PluginEntry &p : g_plugins) {
+		// File names only (a full path holds the Windows user name); the log line stays short.
+		if (listed++ < 32) {
+			list += (list.empty() ? "" : ", ") + p.file + " (OBS " + p.version +
+				(p.inCrashLog ? ", in a crash" : "") + ")";
+		}
+		flagged += p.inCrashLog ? 1 : 0;
+	}
+	blog(LOG_INFO, "[performance-guard] third-party plugins: %zu, %zu named in recent crash reports%s%s",
+	     g_plugins.size(), flagged, list.empty() ? "" : ": ", list.c_str());
+	pushExtras();
+}
+
 // UI thread: the monitor has a new snapshot.
 void onSnapshotReady()
 {
@@ -149,6 +325,16 @@ void onSnapshotReady()
 		return;
 	}
 	g_fixes.onSnapshot(*snap);
+	// Task 3.4: frames late to render this run (latched), one condition of the GPU priority explanation.
+	if (!g_elev.renderLagSeen) {
+		for (const Finding &f : snap->findings) {
+			if (f.id == kFindRenderLag) {
+				g_elev.renderLagSeen = true;
+				pushExtras();
+				break;
+			}
+		}
+	}
 	if (snap->seq > 0) {
 		g_samplesShown = snap->seq;
 		if (g_notices) {
@@ -197,6 +383,15 @@ void addToolsMenu(QMainWindow *main)
 			blog(LOG_WARNING, "[performance-guard] changing auto-fix failed");
 		}
 	});
+	// Task 3.4: the plugins view (spec 10.4).
+	QAction *plugins = menu->addAction(QStringLiteral("Third-party plugins..."));
+	QObject::connect(plugins, &QAction::triggered, menu, []() {
+		try {
+			showPlugins();
+		} catch (...) {
+			blog(LOG_WARNING, "[performance-guard] the plugins view could not be opened");
+		}
+	});
 }
 
 void onFrontendEvent(enum obs_frontend_event event, void *)
@@ -240,6 +435,7 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 				g_monitor.feed(sampleObsCounters()); // the first reading primes the deltas
 				refreshOutputWatch();
 			}
+			readStartupFacts();
 			refreshDock();
 			break;
 		}
@@ -290,6 +486,7 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 bool obs_module_load(void)
 {
 	pinModule();
+	g_configRoot = guardConfigRoot();
 	proc_handler_add(obs_get_proc_handler(), "void performance_guard_latest(out string json)", procLatest, nullptr);
 	obs_frontend_add_event_callback(onFrontendEvent, nullptr);
 	g_fixes.addSaveCallback();

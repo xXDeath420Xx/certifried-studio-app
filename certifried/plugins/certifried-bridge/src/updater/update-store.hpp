@@ -31,7 +31,7 @@ inline constexpr CfVersion kMinRollbackVersion{33, 0, 3, 37};
 
 // The highest installed version below current, and not below minimum when one is given.
 std::optional<CfVersion> rollbackTarget(const std::vector<CfVersion> &installed, const CfVersion &current,
-					 const std::optional<CfVersion> &minimum = std::nullopt);
+					const std::optional<CfVersion> &minimum = std::nullopt);
 
 // True only if the file exists, can be read completely, and its SHA-256 equals expectedHex
 // (64 hex digits, case-insensitive). Anything else, including an empty or malformed
@@ -46,6 +46,9 @@ struct UpdaterSettings {
 	// Set by a rollback: releases up to and including this version are not offered again,
 	// so the next check does not reinstall the version the user rolled back from.
 	std::optional<CfVersion> skipThrough;
+	// Task 3.4: a per-machine update whose administrator prompt was declined. The automatic checks do not download it
+	// again (so Windows does not ask at every exit); "Check now" does, and clears it.
+	std::optional<CfVersion> declined;
 };
 
 UpdaterSettings loadSettings(const std::string &updaterJsonPath); // defaults when missing or malformed
@@ -82,6 +85,11 @@ struct InstallAttempt {
 	CfVersion to;
 	bool rollback = false;
 	std::int64_t startedAt = 0; // unix seconds when the installer was started
+	// Task 3.4: a per-machine install's Setup (it asks Windows for administrator rights), and Setup's process (pid and
+	// creation time, a FILETIME value), so the next start can tell "still running" from "ended without a log".
+	bool allUsers = false;
+	std::uint32_t setupPid = 0;
+	std::int64_t setupCreated = 0;
 };
 
 // nullopt when missing or malformed, including a record without startedAt.
@@ -117,5 +125,31 @@ enum class InstallLogState {
 
 // Reads the end of a Setup log (pass the tail; the markers are near the end).
 InstallLogState parseInstallLog(const std::string &logText);
+
+// ---------------------------------------------------------------- Task 3.4: per-machine (all users) installs
+
+// The first version whose installer installs for all users on /ALLUSERS (PrivilegesRequiredOverridesAllowed). A
+// per-machine install never runs an older installer: that one would install a second, per-user copy.
+inline constexpr CfVersion kMinAllUsersVersion{33, 0, 3, 96};
+
+// True when the app folder is inside a Program Files folder, or is the InstallLocation of Inno Setup's uninstall
+// entry in HKLM (an all-users install elsewhere).
+bool isAllUsersInstall(const std::wstring &appDir, const std::vector<std::wstring> &programFilesDirs,
+		       const std::wstring &hklmInstallLocation);
+
+// The silent installer's arguments. Per-user: exactly as before (/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RELAUNCH=1
+// /LOG=<path>). Per-machine: /ALLUSERS too; Setup then asks Windows for administrator rights itself (its own UAC
+// prompt), and starts the app again as the original user (ExecAsOriginalUser), never elevated.
+std::vector<std::string> installerArguments(bool allUsers, const std::string &logPath);
+
+// Whether an installer of this version may run for this install (per-machine: not below kMinAllUsersVersion).
+bool installerFitsInstall(const CfVersion &installer, bool allUsers);
+
+// At the next start: a per-machine Setup that ended without writing its log never got going. Windows asked for
+// administrator rights and the answer was no (or Setup could not start). Not when Setup still runs.
+bool adminPromptDeclined(const InstallAttempt &a, InstallLogState log, bool setupStillRunning);
+
+// The automatic checks skip a version whose administrator prompt was declined; a manual check does not.
+bool skipDeclined(const UpdaterSettings &s, const CfVersion &version, bool manualCheck);
 
 } // namespace cf

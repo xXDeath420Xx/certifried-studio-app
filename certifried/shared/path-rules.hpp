@@ -1,0 +1,67 @@
+#pragma once
+
+// "Is this file inside that folder" for Windows paths (Task 3.4), header-only, no Qt, no libobs. Shared by the
+// performance guard's plugins view (third-party = outside the app folder), the bridge's diagnostics module list and
+// the bridge's updater (a per-machine install lives inside Program Files), so all three compare paths the same way:
+// '/' and '\' alike, \\?\ prefixes dropped, case-insensitive (ordinal, as NTFS compares names), and with a trailing
+// separator, so "...\CertiFried Studio App2\x.dll" is not inside "...\CertiFried Studio App".
+
+#include <windows.h>
+
+#include <algorithm>
+#include <string>
+
+namespace cf_paths {
+
+// '/' -> '\', a leading \\?\ (or \\?\UNC\) dropped, trailing separators removed (a drive root keeps its "X:\").
+inline std::wstring normalizePath(const std::wstring &path)
+{
+	std::wstring p = path;
+	std::replace(p.begin(), p.end(), L'/', L'\\');
+	if (p.rfind(L"\\\\?\\UNC\\", 0) == 0) {
+		p = L"\\\\" + p.substr(8);
+	} else if (p.rfind(L"\\\\?\\", 0) == 0) {
+		p = p.substr(4);
+	}
+	while (p.size() > 3 && p.back() == L'\\') {
+		p.pop_back();
+	}
+	if (p.size() == 2 && p[1] == L':') {
+		p += L'\\';
+	}
+	return p;
+}
+
+// "X:\..." or "\\server\share...".
+inline bool isAbsolutePath(const std::wstring &p)
+{
+	return (p.size() >= 3 && p[1] == L':' && p[2] == L'\\') || (p.size() >= 2 && p[0] == L'\\' && p[1] == L'\\');
+}
+
+// True when path is inside dir (not dir itself). An empty or relative dir contains nothing.
+inline bool isUnderDir(const std::wstring &path, const std::wstring &dir)
+{
+	std::wstring d = normalizePath(dir);
+	if (d.empty() || !isAbsolutePath(d)) {
+		return false;
+	}
+	if (d.back() != L'\\') {
+		d += L'\\';
+	}
+	const std::wstring p = normalizePath(path);
+	if (p.size() <= d.size()) {
+		return false;
+	}
+	return CompareStringOrdinal(p.c_str(), static_cast<int>(d.size()), d.c_str(), static_cast<int>(d.size()),
+				    TRUE) == CSTR_EQUAL;
+}
+
+// True when both name the same folder or file (same rules, no trailing-separator difference).
+inline bool samePath(const std::wstring &a, const std::wstring &b)
+{
+	const std::wstring x = normalizePath(a), y = normalizePath(b);
+	return !x.empty() && CompareStringOrdinal(x.c_str(), static_cast<int>(x.size()), y.c_str(),
+						  static_cast<int>(y.size()), TRUE) == CSTR_EQUAL;
+}
+
+} // namespace cf_paths

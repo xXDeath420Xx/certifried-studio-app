@@ -10,13 +10,13 @@
 // certifried-studio.exe may still list "OBS Virtual Camera" as an input. Deliberately not checked here.
 import { spawn, execFile } from 'node:child_process';
 import { createServer } from 'node:http';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, openSync, readSync, closeSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from '../../tools/measure/lib/obs-client.mjs';
-import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, guardFactsCheck, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck, wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck, parseProcessPaths, isUnder, appListenersCheck, engineGoneCheck, guardDockCheck, guardLiveSafetyCheck, guardLatestCheck, guardFrontendCheck } from './lib/checks.mjs';
+import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, guardFactsCheck, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck, wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck, parseProcessPaths, isUnder, appListenersCheck, engineGoneCheck, guardDockCheck, guardLiveSafetyCheck, guardLatestCheck, guardFrontendCheck, guardElevationCheck, diagnosticsCheck, handoffCheck } from './lib/checks.mjs';
 import { prepareFixture, makePassword } from './lib/fixture.mjs';
 import { parseArgs, formatReport, attachCommand, smokeFileText } from './lib/report.mjs';
 
@@ -746,6 +746,114 @@ async function refusedStart(exe, binDir, configRoot, blocker) {
   });
 }
 
+// Task 3.4: Help > Create diagnostics file (bridge vendor "diagnostics": the zip goes to <config root>\diagnostics-smoke).
+// Planted first, all made up for this run: a Studio secret sealed with DPAPI into studio\secrets.json (untagged, the form
+// studio-engine reads as DPAPI), and a crash report that leaks it, the websocket password, a stream key in an rtmp URL and
+// an oauth token. The zip must hold the fixed files and the crash report and none of those values. Both plants are
+// removed again afterwards.
+async function diagnosticsSmoke(client, configRoot, wsPassword) {
+  const alnum = (n) => {
+    const abc = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+    return [...randomBytes(n)].map((b) => abc[b % abc.length]).join('');
+  };
+  const studioSecret = alnum(28);
+  const streamKey = `live_${100000000 + (randomBytes(4).readUInt32LE() % 899999999)}_${alnum(30)}`;
+  const oauth = alnum(30);
+  const marker = `smoke-diagnostics-${alnum(8)}`;
+  const crashName = 'Crash 2099-12-31 23-59-59.txt';
+  const crash = join(configRoot, 'crashes', crashName);
+  const secretsFile = join(configRoot, 'studio', 'secrets.json');
+  const hadSecrets = existsSync(secretsFile);
+  const plantedKey = 'cf-smoke-diagnostics';
+  try {
+    const sealed = (await ps(`Add-Type -AssemblyName System.Security; [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes('${studioSecret}'), $null, 'CurrentUser'))`)).trim();
+    let secrets = {};
+    try { secrets = JSON.parse(readFileSync(secretsFile, 'utf8')); } catch { secrets = {}; }
+    secrets[plantedKey] = sealed;
+    mkdirSync(dirname(secretsFile), { recursive: true });
+    writeFileSync(secretsFile, JSON.stringify(secrets, null, 2));
+    mkdirSync(dirname(crash), { recursive: true });
+    writeFileSync(crash, `Unhandled exception: c0000005\r\n${marker}\r\nws ${wsPassword}\r\nstudio ${studioSecret}\r\n` +
+      `rtmp://live.twitch.tv/app/${streamKey}\r\nPASS oauth:${oauth}\r\n`);
+
+    const started = await smokeVendor(client, 'diagnostics');
+    if (!started.started) return { pass: false, detail: 'the diagnostics request did not start' };
+    let res = null;
+    for (let i = 0; i < 120 && !res?.done; i++) {
+      await sleep(250);
+      res = await smokeVendor(client, 'diagnostics-result');
+    }
+    const result = res?.done ? res.result : null;
+    let zipText = '';
+    try { if (result?.file) zipText = readFileSync(result.file).toString('latin1'); } catch { zipText = ''; }
+    return diagnosticsCheck({ result, zipText, secrets: [wsPassword, studioSecret, streamKey, oauth], crashName, marker });
+  } finally {
+    try { rmSync(crash, { force: true }); } catch { /* gone */ }
+    try {
+      if (!hadSecrets) rmSync(secretsFile, { force: true });
+      else {
+        const secrets = JSON.parse(readFileSync(secretsFile, 'utf8'));
+        delete secrets[plantedKey];
+        writeFileSync(secretsFile, JSON.stringify(secrets, null, 2));
+      }
+    } catch { /* leave it */ }
+  }
+}
+
+// Task 3.4 (rules E01, E02): the hand-off "Restart elevated" relies on. Malformed --cf-wait-pid command lines start
+// nothing and exit 0. Then the app runs (first copy) and a second copy is started as "<exe> --cf-wait-pid=<its pid>",
+// exactly as the guard starts the elevated one (here not elevated: no UAC on CI either way): it waits with no window and
+// no log; the first copy is closed like a person would; the second then starts, never showing "already running".
+async function handoffSmoke(exe, binDir, configRoot, version) {
+  const logsDir = join(configRoot, 'logs');
+  const countLogs = () => (existsSync(logsDir) ? readdirSync(logsDir).filter((f) => f.endsWith('.txt')).length : 0);
+  const titleOf = async (pid) => {
+    try { return (await ps(`(Get-Process -Id ${pid} -ErrorAction SilentlyContinue).MainWindowTitle`)).trim(); } catch { return ''; }
+  };
+  const exitOf = (p) => new Promise((r) => { if (p.exitCode !== null) r(p.exitCode); p.once('exit', (code) => r(code)); p.once('error', () => r(-1)); });
+  const malformed = [];
+  for (const argv of [['--cf-wait-pid=12x'], ['--cf-wait-pid=4', '--startrecording']]) {
+    const before = countLogs();
+    const p = spawn(exe, argv, { cwd: binDir, stdio: 'ignore', windowsHide: false });
+    const exitCode = await Promise.race([exitOf(p), sleep(15000).then(() => null)]);
+    if (exitCode === null && p.pid) await killTree(p.pid);
+    malformed.push({ args: argv.join(' '), exitCode, newLogs: countLogs() - before });
+  }
+
+  const first = spawn(exe, ['--profile', 'Smoke', '--collection', 'Smoke'], { cwd: binDir, stdio: 'ignore', windowsHide: false });
+  const firstExit = exitOf(first);
+  let second = null;
+  const titles = [];
+  let title = '';
+  let waited = null;
+  let firstExited = false;
+  try {
+    if (!titleOk(await waitForTitle(first, version, 60000), version)) return { pass: false, detail: 'the first copy did not start' };
+    await sleep(3000); // its plugins and engine settle
+    const before = countLogs();
+    second = spawn(exe, [`--cf-wait-pid=${first.pid}`], { cwd: binDir, stdio: 'ignore', windowsHide: false });
+    await sleep(4000);
+    waited = { alive: second.exitCode === null, newLogs: countLogs() - before, title: await titleOf(second.pid) };
+    try { await ps(`(Get-Process -Id ${first.pid}).CloseMainWindow() | Out-Null`); } catch { /* gone */ }
+    firstExited = await Promise.race([firstExit.then(() => true), sleep(30000).then(() => false)]);
+    const deadline = Date.now() + 60000;
+    while (Date.now() < deadline && second.exitCode === null) {
+      const t = await titleOf(second.pid);
+      if (t) titles.push(t);
+      if (titleOk(t, version)) { title = t; break; }
+      await sleep(500);
+    }
+  } finally {
+    for (const p of [second, first]) {
+      if (!p || p.exitCode !== null || !p.pid) continue;
+      try { await ps(`(Get-Process -Id ${p.pid}).CloseMainWindow() | Out-Null`); } catch { /* gone */ }
+      const ended = await Promise.race([exitOf(p).then(() => true), sleep(30000).then(() => false)]);
+      if (!ended) { await screenshotForCi('handoff-still-running.png'); await killTree(p.pid); }
+    }
+  }
+  return handoffCheck({ malformed, waited, firstExited, title, titles, version });
+}
+
 async function run(args) {
   const checks = [];
   const add = (name, pass, detail) => checks.push({ name, pass: !!pass, detail });
@@ -862,6 +970,12 @@ async function run(args) {
           add('guard-latest', r.pass, r.detail);
           console.log(`smoke: guard-latest: ${r.detail}`);
         } catch (e) { add('guard-latest', false, e.message); }
+        // guard-elevation (Task 3.4): the GPU priority line, Restart elevated offered only when it would help, the plugins view.
+        try {
+          const r = guardElevationCheck(await guardVendor(client, 'elevation'));
+          add('guard-elevation', r.pass, r.detail);
+          console.log(`smoke: guard-elevation: ${r.detail}`);
+        } catch (e) { add('guard-elevation', false, e.message); }
 
         // 11 studio-dock (Task 2.7)
         try {
@@ -939,6 +1053,12 @@ async function run(args) {
           add('engine-job', r.pass, r.detail);
           console.log(`smoke: engine-job: ${r.detail}`);
         } catch (e) { add('engine-job', false, e.message); }
+        // diagnostics (Task 3.4): Help > Create diagnostics file, with planted secrets that must not be in the zip.
+        try {
+          const r = await diagnosticsSmoke(client, configRoot, wsConfig?.password ?? '');
+          add('diagnostics', r.pass, r.detail);
+          console.log(`smoke: diagnostics: ${r.detail}`);
+        } catch (e) { add('diagnostics', false, e.message); }
         // 26 listeners-loopback (Task 2.12): the samples above, and one now (mic, sound and the helper have run)
         await sampleListeners('before exit');
         {
@@ -952,7 +1072,7 @@ async function run(args) {
         await sleep(2000);
       } else {
         add('record', false, 'no websocket'); add('stats', false, 'no websocket');
-        add('guard-live-safety', false, 'no websocket'); add('guard-dock', false, 'no websocket'); add('guard-latest', false, 'no websocket'); add('guard-frontend', false, 'no websocket');
+        add('guard-live-safety', false, 'no websocket'); add('guard-dock', false, 'no websocket'); add('guard-latest', false, 'no websocket'); add('guard-frontend', false, 'no websocket'); add('guard-elevation', false, 'no websocket'); add('diagnostics', false, 'no websocket');
         add('studio-dock', false, 'no websocket');
         add('tray-items', false, 'no websocket'); add('server-docks', false, 'no websocket');
         add('engine-crash-while-output-active', false, 'no websocket');
@@ -1041,6 +1161,12 @@ async function run(args) {
         console.log(`smoke: ${name}: ${r.detail}`);
       } catch (e) { add(name, false, e.message); }
     }
+    // handoff (Task 3.4; rules E01, E02): Restart elevated's hand-off, after everything else (it starts the app twice).
+    try {
+      const r = await handoffSmoke(exe, binDir, configRoot, version);
+      add('handoff', r.pass, r.detail);
+      console.log(`smoke: handoff: ${r.detail}`);
+    } catch (e) { add('handoff', false, e.message); }
     return { checks, version, exeSha256 };
   } finally {
     removeScratch(scratchRoot);

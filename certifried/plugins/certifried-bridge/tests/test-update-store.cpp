@@ -42,8 +42,8 @@ int main()
 	const auto v38 = *parseVersion("33.0.3-cf.38");
 	const auto v39 = *parseVersion("33.0.3-cf.39");
 	CHECK(isVersion(std::optional<cf::CfVersion>(cf::kMinRollbackVersion), "33.0.3-cf.37"));
-	CHECK(!rollbackTarget({v30, v31}, v37, cf::kMinRollbackVersion)); // only pre-R29 installers kept
-	CHECK(isVersion(rollbackTarget({v30, v31}, v37), "33.0.3-cf.31"));  // what the minimum blocks
+	CHECK(!rollbackTarget({v30, v31}, v37, cf::kMinRollbackVersion));  // only pre-R29 installers kept
+	CHECK(isVersion(rollbackTarget({v30, v31}, v37), "33.0.3-cf.31")); // what the minimum blocks
 	CHECK(!rollbackTarget({v30, v31, v37}, v37, cf::kMinRollbackVersion));
 	CHECK(isVersion(rollbackTarget({v30, v31, v37}, v38, cf::kMinRollbackVersion), "33.0.3-cf.37"));
 	CHECK(isVersion(rollbackTarget({v31, v37, v38}, v39, cf::kMinRollbackVersion), "33.0.3-cf.38"));
@@ -206,6 +206,75 @@ int main()
 					    "33.0.3-cf.38\r\n") == cf::InstallLogState::Succeeded);
 	CHECK(cf::parseInstallLog(running + "2026-12-11 12:00:09.000   Log closed.\r\n") ==
 	      cf::InstallLogState::EndedOther);
+
+	// Task 3.4: per-machine (all users) installs.
+	{
+		const std::vector<std::wstring> pf = {L"C:\\Program Files", L"C:\\Program Files (x86)"};
+		CHECK(cf::isAllUsersInstall(L"C:\\Program Files\\CertiFried Studio App", pf, L""));
+		CHECK(cf::isAllUsersInstall(L"c:/program files/certifried studio app/", pf, L""));
+		CHECK(cf::isAllUsersInstall(L"D:\\Apps\\CertiFried Studio App", pf,
+					    L"D:\\Apps\\CertiFried Studio App\\"));
+		CHECK(!cf::isAllUsersInstall(L"C:\\Users\\me\\AppData\\Local\\Programs\\CertiFried Studio App", pf,
+					     L""));
+		CHECK(!cf::isAllUsersInstall(L"C:\\Users\\me\\AppData\\Local\\Programs\\CertiFried Studio App", pf,
+					     L"D:\\Apps\\CertiFried Studio App"));
+		CHECK(!cf::isAllUsersInstall(L"C:\\Program Files2\\CertiFried Studio App", pf, L""));
+		CHECK(!cf::isAllUsersInstall(L"", pf, L""));
+
+		// Per-user: exactly today's arguments; per-machine: /ALLUSERS added (Setup asks Windows for administrator).
+		const auto user = cf::installerArguments(false, "C:\\x\\last-install.log");
+		const std::vector<std::string> wantUser = {"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+							   "/RELAUNCH=1", "/LOG=C:\\x\\last-install.log"};
+		CHECK(user == wantUser);
+		const auto all = cf::installerArguments(true, "C:\\x\\last-install.log");
+		CHECK(all.size() == wantUser.size() + 1 && std::find(all.begin(), all.end(), "/ALLUSERS") != all.end());
+		CHECK(std::find(all.begin(), all.end(), "/CURRENTUSER") == all.end());
+
+		// Never an installer older than the first one that can install for all users.
+		CHECK(!cf::installerFitsInstall(*parseVersion("33.0.3-cf.95"), true));
+		CHECK(cf::installerFitsInstall(cf::kMinAllUsersVersion, true));
+		CHECK(cf::installerFitsInstall(*parseVersion("33.0.3-cf.95"), false));
+
+		// The attempt record keeps the mode and Setup's process identity; an old record reads as per-user.
+		const fs::path attemptAll = dir / "attempt-all.json";
+		CHECK(cf::saveInstallAttempt(attemptAll.u8string(),
+					     cf::InstallAttempt{v5, v6, false, t0, true, 4242, 1337}));
+		const auto loadedAll = cf::loadInstallAttempt(attemptAll.u8string());
+		CHECK(loadedAll && loadedAll->allUsers && loadedAll->setupPid == 4242 &&
+		      loadedAll->setupCreated == 1337);
+		writeFile(attemptAll,
+			  "{\"from\":\"33.0.3-cf.5\",\"to\":\"33.0.3-cf.6\",\"kind\":\"update\",\"startedAt\":" +
+				  std::to_string(t0) + "}");
+		const auto old = cf::loadInstallAttempt(attemptAll.u8string());
+		CHECK(old && !old->allUsers && old->setupPid == 0);
+		writeFile(attemptAll,
+			  "{\"from\":\"33.0.3-cf.5\",\"to\":\"33.0.3-cf.6\",\"kind\":\"update\",\"startedAt\":" +
+				  std::to_string(t0) + ",\"allUsers\":\"yes\",\"setupPid\":-1}");
+		const auto junk = cf::loadInstallAttempt(attemptAll.u8string());
+		CHECK(junk && !junk->allUsers && junk->setupPid == 0); // wrong types: ignored
+
+		// A per-machine Setup that ended without writing its log: the administrator prompt was declined (or Setup could
+		// not start). Still running, per-user, or a log with an end: not that.
+		const cf::InstallAttempt a{v5, v6, false, t0, true, 4242, 1337};
+		const cf::InstallAttempt u{v5, v6, false, t0, false, 4242, 1337};
+		CHECK(cf::adminPromptDeclined(a, cf::InstallLogState::NotFinished, false));
+		CHECK(!cf::adminPromptDeclined(a, cf::InstallLogState::NotFinished, true));
+		CHECK(!cf::adminPromptDeclined(u, cf::InstallLogState::NotFinished, false));
+		CHECK(!cf::adminPromptDeclined(a, cf::InstallLogState::EndedOther, false));
+		CHECK(!cf::adminPromptDeclined(a, cf::InstallLogState::Succeeded, false));
+
+		// A declined version is not downloaded again by the automatic checks (no prompt at every exit); Check now may.
+		cf::UpdaterSettings s;
+		s.declined = v6;
+		CHECK(cf::skipDeclined(s, v6, /*manual=*/false));
+		CHECK(!cf::skipDeclined(s, v6, /*manual=*/true));
+		CHECK(!cf::skipDeclined(s, *parseVersion("33.0.3-cf.7"), false));
+		CHECK(!cf::skipDeclined(cf::UpdaterSettings{}, v6, false));
+		const fs::path settingsPath = dir / "updater-declined.json";
+		CHECK(cf::saveSettings(settingsPath.u8string(), s));
+		const auto back = cf::loadSettings(settingsPath.u8string());
+		CHECK(back.declined && cf::compareVersions(*back.declined, v6) == 0);
+	}
 
 	std::error_code ec;
 	fs::remove_all(dir, ec);

@@ -43,10 +43,16 @@ target_sources(
     src/engine/shell-rules.hpp
     src/services/accelerator.cpp
     src/services/accelerator.hpp
+    src/services/diagnostics.cpp
+    src/services/diagnostics.hpp
+    src/services/scrub.cpp
+    src/services/scrub.hpp
     src/services/service-rules.cpp
     src/services/service-rules.hpp
     src/services/ws-config.cpp
     src/services/ws-config.hpp
+    src/services/zip-writer.cpp
+    src/services/zip-writer.hpp
     src/tray/tray-rules.cpp
     src/tray/tray-rules.hpp
     src/updater/releases.cpp
@@ -57,6 +63,8 @@ target_sources(
     src/updater/version.hpp
 )
 target_include_directories(certifried-bridge-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+# certifried/shared: path-rules.hpp (Task 3.4), shared with the performance guard.
+target_include_directories(certifried-bridge-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../../shared")
 # The docks' page guard is plain JavaScript (src/docks/page-guard.js, tested in node by tests/page-guard.test.mjs),
 # compiled in as text: generated/docks/page-guard.hpp, made again whenever the .js changes.
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/docks/page-guard.js" CF_PAGE_GUARD_JS)
@@ -67,8 +75,9 @@ configure_file(src/docks/page-guard.hpp.in "${CMAKE_CURRENT_BINARY_DIR}/generate
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/docks/page-guard.js")
 target_include_directories(certifried-bridge-core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(certifried-bridge-core PUBLIC Qt::Core nlohmann_json::nlohmann_json)
-# ws-config's password generator (BCryptGenRandom).
-target_link_libraries(certifried-bridge-core PRIVATE bcrypt)
+# ws-config's password generator (BCryptGenRandom); the diagnostics file (Task 3.4): Studio's secrets opened only to be
+# removed (crypt32 DPAPI, bcrypt AES-GCM), the graphics cards (dxgi), the Desktop folder (shell32, ole32).
+target_link_libraries(certifried-bridge-core PRIVATE bcrypt crypt32 dxgi shell32 ole32 advapi32)
 set_target_properties(certifried-bridge-core PROPERTIES FOLDER certifried)
 
 # The plugin itself.

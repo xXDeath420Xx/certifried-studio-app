@@ -34,6 +34,9 @@
 //   launch        -> {started}   shell.launch through the bridge's own handler of Windows' own PING.EXE -n 600
 //                 127.0.0.1, hidden (a harmless program that runs for ten minutes and touches nothing but the loopback);
 //                 launch-result -> {done, reply} ({id, result:{pid}} or {id, error})
+//   diagnostics   -> {started}   Help > Create diagnostics file (Task 3.4), the same code, but the zip goes to
+//                 <config root>\diagnostics-smoke (made if missing) instead of the Desktop; diagnostics-result ->
+//                 {done, result: {ok, file, error, entries:[{name}]}}
 //
 // The probe answers through the page title (dock-rules.hpp smokeProbeScript): obs-browser panels have no other way
 // back from a page. Nothing here takes a script or an address from the request (docks-set-local takes only a port
@@ -62,6 +65,7 @@ struct SmokeActions {
 	std::function<int()> soundsDecoded;              // any thread
 	std::function<void(std::uint32_t pid)> jobHolds; // Task 2.10b: the answer goes to DockSmokeState::job
 	std::function<void()> launch;                    // Task 2.10b: the reply goes to DockSmokeState::launch
+	std::function<void()> diagnostics;               // Task 3.4: the result goes to DockSmokeState::diagnostics
 };
 
 // Made-up dock keys, random for each run (sbk_ + 22 base64url characters, as real ones): the local one is only ever

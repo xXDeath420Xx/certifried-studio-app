@@ -130,6 +130,22 @@ void onFrontendProbeResult(obs_data_t *, obs_data_t *response, void *priv)
 	}
 }
 
+void onElevation(obs_data_t *, obs_data_t *response, void *priv)
+{
+	try {
+		auto *v = static_cast<Vendor *>(priv);
+		std::lock_guard<std::mutex> lock(v->state->mutex);
+		const GuardSmokeState::Elevation &e = v->state->elevation;
+		obs_data_set_bool(response, "elevated", e.elevated);
+		obs_data_set_string(response, "gpuPriority", e.gpuPriority.c_str());
+		obs_data_set_bool(response, "renderLagSeen", e.renderLagSeen);
+		obs_data_set_bool(response, "offer", e.offer);
+		obs_data_set_int(response, "thirdPartyPlugins", static_cast<long long>(e.thirdPartyPlugins));
+		obs_data_set_int(response, "crashFlagged", static_cast<long long>(e.crashFlagged));
+	} catch (...) {
+	}
+}
+
 } // namespace
 
 bool smokeMode()
@@ -148,11 +164,12 @@ void registerGuardSmokeVendor(std::shared_ptr<GuardSmokeState> state)
 		return;
 	}
 	g_vendor = new Vendor{std::move(state)};
-	const bool ok =
-		obs_websocket_vendor_register_request(vendor, "state", onState, g_vendor) &&
-		obs_websocket_vendor_register_request(vendor, "latest", onLatest, g_vendor) &&
-		obs_websocket_vendor_register_request(vendor, "frontend-probe", onFrontendProbe, g_vendor) &&
-		obs_websocket_vendor_register_request(vendor, "frontend-probe-result", onFrontendProbeResult, g_vendor);
+	const bool ok = obs_websocket_vendor_register_request(vendor, "state", onState, g_vendor) &&
+			obs_websocket_vendor_register_request(vendor, "latest", onLatest, g_vendor) &&
+			obs_websocket_vendor_register_request(vendor, "frontend-probe", onFrontendProbe, g_vendor) &&
+			obs_websocket_vendor_register_request(vendor, "frontend-probe-result", onFrontendProbeResult,
+							      g_vendor) &&
+			obs_websocket_vendor_register_request(vendor, "elevation", onElevation, g_vendor);
 	blog(ok ? LOG_INFO : LOG_WARNING, "[performance-guard] smoke: vendor certifried-guard-smoke %s (CF_SMOKE=1)",
 	     ok ? "registered" : "could not register its requests");
 }

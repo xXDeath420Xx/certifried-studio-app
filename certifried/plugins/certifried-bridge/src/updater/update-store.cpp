@@ -6,6 +6,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "path-rules.hpp" // certifried/shared (Task 3.4)
+
 #include <cctype>
 #include <filesystem>
 #include <fstream>
@@ -98,7 +100,7 @@ std::string stringField(const json &obj, const char *key)
 } // namespace
 
 std::optional<CfVersion> rollbackTarget(const std::vector<CfVersion> &installed, const CfVersion &current,
-					 const std::optional<CfVersion> &minimum)
+					const std::optional<CfVersion> &minimum)
 {
 	std::optional<CfVersion> best;
 	for (const CfVersion &v : installed) {
@@ -158,6 +160,7 @@ UpdaterSettings loadSettings(const std::string &updaterJsonPath)
 	}
 
 	s.skipThrough = parseVersion(stringField(*j, "skipThrough"));
+	s.declined = parseVersion(stringField(*j, "declined"));
 	return s;
 }
 
@@ -166,6 +169,9 @@ bool saveSettings(const std::string &updaterJsonPath, const UpdaterSettings &s)
 	json j = {{"channel", channelName(s.channel)}, {"lastCheck", s.lastCheck}};
 	if (s.skipThrough) {
 		j["skipThrough"] = formatVersion(*s.skipThrough);
+	}
+	if (s.declined) {
+		j["declined"] = formatVersion(*s.declined);
 	}
 	return writeJsonFile(updaterJsonPath, j);
 }
@@ -296,7 +302,20 @@ std::optional<InstallAttempt> loadInstallAttempt(const std::string &path)
 	    !startedAt->is_number_integer() || startedAt->get<std::int64_t>() <= 0) {
 		return std::nullopt;
 	}
-	return InstallAttempt{*from, *to, kind == "rollback", startedAt->get<std::int64_t>()};
+	InstallAttempt a{*from, *to, kind == "rollback", startedAt->get<std::int64_t>()};
+	// Task 3.4; absent or of the wrong type in older records: per-user, no process known.
+	if (auto it = j->find("allUsers"); it != j->end() && it->is_boolean()) {
+		a.allUsers = it->get<bool>();
+	}
+	if (auto it = j->find("setupPid");
+	    it != j->end() && it->is_number_unsigned() && it->get<std::uint64_t>() <= 0xFFFFFFFFull) {
+		a.setupPid = static_cast<std::uint32_t>(it->get<std::uint64_t>());
+	}
+	if (auto it = j->find("setupCreated");
+	    it != j->end() && it->is_number_integer() && it->get<std::int64_t>() > 0) {
+		a.setupCreated = it->get<std::int64_t>();
+	}
+	return a;
 }
 
 bool saveInstallAttempt(const std::string &path, const InstallAttempt &a)
@@ -304,7 +323,10 @@ bool saveInstallAttempt(const std::string &path, const InstallAttempt &a)
 	return writeJsonFile(path, json{{"from", formatVersion(a.from)},
 					{"to", formatVersion(a.to)},
 					{"kind", a.rollback ? "rollback" : "update"},
-					{"startedAt", a.startedAt}});
+					{"startedAt", a.startedAt},
+					{"allUsers", a.allUsers},
+					{"setupPid", a.setupPid},
+					{"setupCreated", a.setupCreated}});
 }
 
 bool attemptIsFresh(const InstallAttempt &a, std::int64_t now)
@@ -335,6 +357,48 @@ InstallLogState parseInstallLog(const std::string &logText)
 		return InstallLogState::EndedOther;
 	}
 	return InstallLogState::NotFinished;
+}
+
+bool isAllUsersInstall(const std::wstring &appDir, const std::vector<std::wstring> &programFilesDirs,
+		       const std::wstring &hklmInstallLocation)
+{
+	if (appDir.empty()) {
+		return false;
+	}
+	if (!hklmInstallLocation.empty() && cf_paths::samePath(appDir, hklmInstallLocation)) {
+		return true;
+	}
+	for (const std::wstring &pf : programFilesDirs) {
+		if (cf_paths::isUnderDir(appDir, pf)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+std::vector<std::string> installerArguments(bool allUsers, const std::string &logPath)
+{
+	std::vector<std::string> args = {"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RELAUNCH=1"};
+	if (allUsers) {
+		args.push_back("/ALLUSERS");
+	}
+	args.push_back("/LOG=" + logPath);
+	return args;
+}
+
+bool installerFitsInstall(const CfVersion &installer, bool allUsers)
+{
+	return !allUsers || compareVersions(installer, kMinAllUsersVersion) >= 0;
+}
+
+bool adminPromptDeclined(const InstallAttempt &a, InstallLogState log, bool setupStillRunning)
+{
+	return a.allUsers && log == InstallLogState::NotFinished && !setupStillRunning;
+}
+
+bool skipDeclined(const UpdaterSettings &s, const CfVersion &version, bool manualCheck)
+{
+	return !manualCheck && s.declined && compareVersions(*s.declined, version) == 0;
 }
 
 } // namespace cf

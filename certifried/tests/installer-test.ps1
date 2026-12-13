@@ -48,6 +48,10 @@
     - copies OBS settings again: a collection that exists only in the app's folder is not
       rewritten, the re-copied one is (fix round M3);
     - uninstalls with /VERYSILENT and asserts the app folder is gone and the settings stay;
+    - Task 3.4, elevated only (CI's runner is; there it must run): installs with /ALLUSERS and asserts Program Files,
+      Inno's uninstall entry in HKLM naming that folder, no per-user entry or folder, the all-users Start menu group,
+      the settings and kept installer still per-user; Setup's wait matches a process in the Program Files folder;
+      the uninstall removes the folder, the HKLM entry and the group and keeps the settings;
     - asserts %APPDATA%\obs-studio and the Electron Studio folders are byte-identical
       before and after (Review Focus 4).
 
@@ -609,6 +613,76 @@ while ((Test-Path -LiteralPath $AppDir) -and ((Get-Date) -lt $deadline)) { Start
 Check (-not (Test-Path -LiteralPath $AppDir)) 'uninstall: app folder removed' $AppDir
 Check (-not (Test-Path -LiteralPath $StartMenuGroup)) 'uninstall: Start menu group removed' $StartMenuGroup
 Check (Test-Path -LiteralPath (Join-Path $ConfigDir 'basic') -PathType Container) 'uninstall: settings kept (silent uninstall answers No)'
+
+# ---------------------------------------------------------------- 6b. install for all users (Task 3.4)
+
+# /ALLUSERS on an elevated runner: Program Files, Inno's uninstall entry in HKLM, the Start menu group for all users,
+# the settings still in the user's own %APPDATA%\certifried-studio-app; Setup's wait (Task 2.15) matches the
+# per-machine {app}; a clean uninstall. CI's runner is elevated, so there it must run; elsewhere it runs only elevated.
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator)
+if ($env:GITHUB_ACTIONS -eq 'true') {
+    Check $isAdmin 'all users: the CI runner is elevated (the /ALLUSERS case is not skipped)'
+}
+if (-not $isAdmin) {
+    Write-Host 'skip: all-users install (needs an elevated, disposable machine)'
+} else {
+    $PmDir = Join-Path $env:ProgramFiles 'CertiFried Studio App'
+    $PmExe = Join-Path $PmDir 'bin\64bit\certifried-studio.exe'
+    $UninstallKeyName = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{8F3C2A51-6B7D-4E2F-9A10-3C5D7E9B1F42}_is1'
+    $PmKey = 'HKLM:\' + $UninstallKeyName
+    $UserKey = 'HKCU:\' + $UninstallKeyName
+    $PmGroup = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\CertiFried Studio (new)'
+    Check (-not (Test-Path -LiteralPath $PmDir)) 'precondition: no all-users install yet' $PmDir
+    Check (-not (Test-Path -LiteralPath $PmKey)) 'precondition: no all-users uninstall entry yet'
+    Check (-not (Test-Path -LiteralPath $UserKey)) 'precondition: the per-user uninstall entry is gone (step 6)'
+    # The kept installer from the per-user steps goes, so its return below is this install's doing.
+    Remove-Item -LiteralPath $InstalledExe -Force
+
+    $logPm = Join-Path $LogDir 'cf-install-allusers.log'
+    $code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ALLUSERS', "/LOG=`"$logPm`"")
+    Check ($code -eq 0) 'all users (/ALLUSERS): exit code 0' "exit code $code"
+    Check (Test-Path -LiteralPath $PmExe -PathType Leaf) 'all users: installed under Program Files' $PmExe
+    Check ((Get-Item -LiteralPath $PmDir).FullName.StartsWith($env:ProgramFiles.TrimEnd('\') + '\', [System.StringComparison]::OrdinalIgnoreCase)) 'all users: the folder is inside Program Files'
+    Check (Test-Path -LiteralPath $PmKey) 'all users: the uninstall entry is in HKLM'
+    $location = (Get-ItemProperty -LiteralPath $PmKey).InstallLocation
+    Check ($location.TrimEnd('\') -ieq $PmDir) 'all users: the HKLM entry names the Program Files folder (the updater reads it)' $location
+    Check (-not (Test-Path -LiteralPath $UserKey)) 'all users: no per-user uninstall entry'
+    Check (-not (Test-Path -LiteralPath $AppDir)) 'all users: nothing installed into the per-user folder' $AppDir
+    Check (Test-Path -LiteralPath $PmGroup) 'all users: the Start menu group is the all-users one' $PmGroup
+    Check (-not (Test-Path -LiteralPath (Join-Path $env:ProgramData 'certifried-studio-app'))) 'all users: no settings folder for all users (the settings stay per-user)'
+    Check (Test-Path -LiteralPath $InstalledExe -PathType Leaf) 'all users: the kept installer is in the per-user settings folder' $InstalledExe
+    $logPmText = Get-Content -LiteralPath $logPm -Raw
+    Check ($logPmText.Contains("Backing up $ConfigDir")) 'all users: the per-user settings folder is backed up first'
+    Check ($logPmText.Contains("CertiFried: setup finished: installed $Version")) 'all users: Setup finished'
+
+    # Task 2.15's wait with the per-machine {app}: a process running from Program Files\CertiFried Studio App.
+    $pmDummy = Join-Path $PmDir 'bin\64bit\cf-wait-dummy.exe'
+    Copy-Item -LiteralPath $Ping -Destination $pmDummy -Force
+    $pmInside = Start-WaitDummy $pmDummy 8
+    Start-Sleep -Milliseconds 500
+    $logPm2 = Join-Path $LogDir 'cf-install-allusers-2.log'
+    $code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ALLUSERS', "/LOG=`"$logPm2`"")
+    Check ($code -eq 0) 'all users, app still closing: exit code 0' "exit code $code"
+    $logPm2Text = Get-Content -LiteralPath $logPm2 -Raw
+    Check ($logPm2Text.Contains("CertiFried: waiting up to 60 s for 1 process(es) running from $PmDir")) 'all users: Setup waits for the process in the Program Files folder'
+    Check ($logPm2Text.Contains("CertiFried: still running from the app folder: cf-wait-dummy.exe (pid $($pmInside.Id))")) 'all users: Setup logs the running process (name and pid)'
+    Check ($logPm2Text.Contains("CertiFried: setup finished: installed $Version")) 'all users: Setup finished after the wait'
+    $null = $pmInside.WaitForExit(60000)
+    Remove-Item -LiteralPath $pmDummy -Force
+
+    # A clean uninstall: the folder, the HKLM entry and the all-users Start menu group go; the settings stay.
+    $pmUninstaller = @(Get-ChildItem -LiteralPath $PmDir -File -Filter 'unins*.exe' | Sort-Object Name)
+    Check ($pmUninstaller.Count -ge 1) 'all users, uninstall: uninstaller exists' $PmDir
+    $code = Invoke-Silently $pmUninstaller[0].FullName @('/VERYSILENT', '/NORESTART', "/LOG=`"$(Join-Path $LogDir 'cf-uninstall-allusers.log')`"")
+    Check ($code -eq 0) 'all users, uninstall: exit code 0' "exit code $code"
+    $deadline = (Get-Date).AddSeconds(120)
+    while ((Test-Path -LiteralPath $PmDir) -and ((Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 500 }
+    Check (-not (Test-Path -LiteralPath $PmDir)) 'all users, uninstall: the Program Files folder is removed' $PmDir
+    Check (-not (Test-Path -LiteralPath $PmKey)) 'all users, uninstall: the HKLM entry is removed'
+    Check (-not (Test-Path -LiteralPath $PmGroup)) 'all users, uninstall: the all-users Start menu group is removed' $PmGroup
+    Check (Test-Path -LiteralPath (Join-Path $ConfigDir 'basic') -PathType Container) 'all users, uninstall: the per-user settings are kept'
+}
 
 # ---------------------------------------------------------------- 7. untouched folders (Review Focus 4)
 

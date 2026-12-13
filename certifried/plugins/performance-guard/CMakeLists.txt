@@ -16,12 +16,17 @@ target_sources(
     src/core/fix-rules.cpp
     src/core/fix-rules.hpp
     src/core/pc-facts.hpp
+    src/core/plugin-rules.cpp
+    src/core/plugin-rules.hpp
     src/core/probe-rules.cpp
     src/core/probe-rules.hpp
     src/core/tiers.cpp
     src/core/tiers.hpp
+    ../../shared/elevation.hpp
+    ../../shared/path-rules.hpp
 )
 # certifried/shared/output-busy.hpp: the "outputs busy" rule shared with the frontend's rule G01 (header-only).
+# certifried/shared/elevation.hpp (Task 3.4): the "Restart elevated" hand-off shared with the frontend's rules E01/E02.
 target_include_directories(
   performance-guard-core
   PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/core" "${CMAKE_CURRENT_SOURCE_DIR}/../../shared"
@@ -56,12 +61,15 @@ set_target_properties(performance-guard-probes PROPERTIES FOLDER certifried)
 # The plugin module: the probes that call libobs (encoders, OBS's stats, which adapter OBS renders on, the recording
 # folder), and (Task 3.3) the live monitor, the fixes and auto mode, optional sources, the "Performance" dock and
 # notices (Qt widgets), the performance_guard_latest proc handler and the CF_SMOKE vendor (obs-websocket's
-# header-only API, as the bridge uses it).
+# header-only API, as the bridge uses it); (Task 3.4) the GPU priority explanation with "Restart elevated"
+# (ShellExecuteExW runas) and the third-party plugins view.
 find_package(Qt6 REQUIRED Core Widgets)
 add_library(performance-guard MODULE)
 target_sources(
   performance-guard
   PRIVATE
+    src/elevation.cpp
+    src/elevation.hpp
     src/fixes.cpp
     src/fixes.hpp
     src/monitor.cpp
@@ -69,6 +77,8 @@ target_sources(
     src/optional-sources.cpp
     src/optional-sources.hpp
     src/plugin-main.cpp
+    src/plugins-view.cpp
+    src/plugins-view.hpp
     src/probes/encoders.cpp
     src/probes/encoders.hpp
     src/probes/obs-stats.cpp
@@ -88,7 +98,17 @@ target_include_directories(
 )
 target_link_libraries(
   performance-guard
-  PRIVATE performance-guard-core performance-guard-probes OBS::libobs OBS::frontend-api Qt::Core Qt::Widgets d3d11 dxgi
+  PRIVATE
+    performance-guard-core
+    performance-guard-probes
+    OBS::libobs
+    OBS::frontend-api
+    Qt::Core
+    Qt::Widgets
+    d3d11
+    dxgi
+    ole32
+    shell32
 )
 
 configure_file(cmake/windows/obs-module.rc.in performance-guard.rc)
