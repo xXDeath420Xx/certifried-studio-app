@@ -650,6 +650,8 @@ Check (Wait-AppStarted 60) 'wizard: the app started again (OBS restart)'
 $deadline = (Get-Date).AddSeconds(120)
 while ((Get-Date) -lt $deadline -and -not (Get-WizardLog).Contains('[certifried-bridge] first run: done')) { Start-Sleep -Milliseconds 500 }
 $wizLog = Get-WizardLog
+# For the CI log: what the bridge said about the first run (fixed texts and counts only).
+Write-Host (($wizLog -split "`n" | Where-Object { $_ -match '\[certifried-bridge\] first run' }) -join "`n")
 Check ($wizLog.Contains('[certifried-bridge] first run: the wizard opened (OBS Studio settings found, 1 plugin(s) offered')) 'wizard: it opened on the first run, with OBS Studio found and the fixture plugin offered'
 Check ($wizLog -match '\[certifried-bridge\] first run: backup \d{4}-\d{2}-\d{2}_\d{6}-before-first-run made') 'wizard: a backup <stamp>-before-first-run was made first'
 $fwBackups = @(Get-ChildItem -LiteralPath $BackupsDir -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d{4}-\d{2}-\d{2}_\d{6}-before-first-run(-\d+)?$' })

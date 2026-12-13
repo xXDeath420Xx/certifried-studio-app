@@ -237,7 +237,7 @@ struct PendingPlan {
 struct NextStart {
 	std::optional<PendingPlan> pending; // still to do at a close
 	bool browserPending = false;        // copy OBS Studio's browser dock profile at the next start, before the browser runs
-	std::vector<std::string> lines;     // the summary shown once (at most 64 lines of at most 1000 bytes)
+	std::vector<std::string> lines;     // the summary shown once (at most 64 lines of at most 8000 bytes)
 };
 std::string nextStartJson(const NextStart &n);
 // {"v":1, "pending": null | {...}, "browserPending": bool, "lines": [...]}; anything else (also a plan with applyTier and

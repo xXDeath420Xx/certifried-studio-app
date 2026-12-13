@@ -594,7 +594,7 @@ fs::path nextStartFile(const fs::path &configRoot)
 
 std::optional<NextStart> readNextStart(const fs::path &configRoot)
 {
-	const auto text = readFileCapped(nextStartFile(configRoot), 256 * 1024);
+	const auto text = readFileCapped(nextStartFile(configRoot), 1024 * 1024);
 	if (!text) {
 		return std::nullopt;
 	}

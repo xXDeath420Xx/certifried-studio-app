@@ -22,7 +22,8 @@ constexpr std::size_t kMaxReasonBytes = 400;
 constexpr std::size_t kMaxListItems = 64;
 constexpr std::size_t kMaxListItemBytes = 300;
 constexpr std::size_t kMaxSummaryLines = 64;
-constexpr std::size_t kMaxSummaryLineBytes = 1000;
+constexpr std::size_t kMaxSummaryLineBytes = 8000; // the manual steps for several plugins are one line
+constexpr std::size_t kMaxStateBytes = 1024 * 1024;
 
 // Cut to at most `max` bytes without splitting a UTF-8 sequence.
 std::string cutUtf8(const std::string &s, std::size_t max)
@@ -976,7 +977,7 @@ std::string nextStartJson(const NextStart &n)
 
 std::optional<NextStart> parseNextStart(std::string_view text)
 {
-	if (text.size() > kMaxJsonBytes * 2) {
+	if (text.size() > kMaxStateBytes) {
 		return std::nullopt;
 	}
 	const json j = json::parse(text.begin(), text.end(), nullptr, false);

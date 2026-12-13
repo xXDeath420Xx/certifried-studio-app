@@ -103,6 +103,12 @@ public:
 
 	void accept() override
 	{
+		// Once: a second Finish (a double click, or CI's driver before the wizard is gone) must not back up, copy or
+		// ask for the restart again.
+		if (finished_) {
+			return;
+		}
+		finished_ = true;
 		try {
 			finish();
 		} catch (...) {
@@ -121,6 +127,7 @@ private:
 	void finish();
 
 	std::shared_ptr<WizardState> state_;
+	bool finished_ = false;
 };
 
 void Wizard::finish()
@@ -152,7 +159,8 @@ void Wizard::finish()
 		     backup.browserPartial ? ", without some browser files that were in use" : "", backup.pruned.size());
 	}
 
-	// Plugins: now (they do not depend on the app being closed). Never elevated.
+	// Plugins a user can write: now, as this user (they do not depend on the app being closed). The elevated helper, if
+	// any, ran on page 1 on the person's click.
 	if (s.plugins.mode == PluginCopyMode::Copy && !s.pluginsChosen.empty()) {
 		std::vector<std::wstring> failed;
 		int copied = 0, there = 0;
@@ -258,8 +266,9 @@ void openWizard()
 		auto *driver = new QTimer(wizard);
 		driver->setInterval(500);
 		QPointer<QWizard> w = wizard;
-		QObject::connect(driver, &QTimer::timeout, wizard, [w, state]() {
-			if (!w) {
+		QObject::connect(driver, &QTimer::timeout, wizard, [w, state, driver]() {
+			if (!w || !w->isVisible()) {
+				driver->stop();
 				return;
 			}
 			if (w->currentId() == kPageStudio && !state->studioDone) {
@@ -276,6 +285,7 @@ void openWizard()
 			if (w->nextId() != -1) {
 				w->next(); // validates the page first, as the Next button does
 			} else if (w->validateCurrentPage()) {
+				driver->stop();
 				w->accept(); // as the Finish button does
 			}
 		});

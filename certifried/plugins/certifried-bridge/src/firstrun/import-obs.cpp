@@ -321,6 +321,10 @@ void ObsPage::copyElevated()
 	if ((s.acceptAll && !s.plugins.smokeElevate) || s.plugins.mode != PluginCopyMode::Elevate) {
 		return;
 	}
+	// Once: Windows' prompt may run a message loop, and a second click (or CI's driver) must not start a second helper.
+	if (!elevate_ || !elevate_->isEnabled()) {
+		return;
+	}
 	const std::vector<std::wstring> names = checkedPlugins();
 	if (names.empty()) {
 		return;
