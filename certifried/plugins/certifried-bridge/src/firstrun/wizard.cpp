@@ -30,6 +30,10 @@ namespace {
 
 Context g_ctx;
 QPointer<QWizard> g_wizard;
+// A plan saved by Finish in this session: only such a plan is applied at this session's close (fix round 1, I1). A plan
+// found at the start was left by a session that never closed and is dropped (dropUnfinishedPlan).
+bool g_planThisSession = false;
+bool g_openedThisSession = false;
 
 bool acceptAllMode()
 {
@@ -114,17 +118,27 @@ public:
 		} catch (...) {
 			blog(LOG_WARNING, "[certifried-bridge] first run: finishing the wizard failed");
 		}
+		markDone();
 		QWizard::accept();
 	}
 
 	void reject() override
 	{
-		blog(LOG_INFO, "[certifried-bridge] first run: the wizard was closed without changes");
+		blog(LOG_INFO, "[certifried-bridge] first run: the wizard was closed%s",
+		     state_->pluginLines.empty() ? " without changes" : " (only the plugins were copied)");
+		markDone();
 		QWizard::reject();
 	}
 
 private:
 	void finish();
+	// Shown once per config root (finished or closed): it does not open by itself again; the Tools menu still opens it.
+	void markDone()
+	{
+		if (!markFirstRunDone(state_->ctx.configRoot)) {
+			blog(LOG_WARNING, "[certifried-bridge] first run: the done mark could not be saved");
+		}
+	}
 
 	std::shared_ptr<WizardState> state_;
 	bool finished_ = false;
@@ -220,6 +234,7 @@ void Wizard::finish()
 				       "folder may be read-only or full."));
 		return;
 	}
+	g_planThisSession = true;
 	blog(LOG_INFO, "[certifried-bridge] first run: plan saved (copy %s, apply tier %s, hybrid MP4 %s); restarting",
 	     plan.copySettings ? "yes" : "no", plan.applyTier ? "yes" : "no", plan.hybridMp4 ? "yes" : "no");
 
@@ -236,13 +251,23 @@ void Wizard::finish()
 	}
 }
 
-void openWizard()
+const char *modeName(WizardMode mode, bool menu)
 {
-	if (g_wizard || g_ctx.configRoot.empty()) {
+	if (menu) {
+		return "from the Tools menu";
+	}
+	return mode == WizardMode::AfterSetupCopy ? "after Setup copied OBS Studio's settings" : "first run";
+}
+
+void openWizard(WizardMode mode, bool menu)
+{
+	if (g_wizard || g_ctx.configRoot.empty() || mode == WizardMode::None) {
 		return;
 	}
+	g_openedThisSession = true;
 	auto state = std::make_shared<WizardState>();
 	state->ctx = g_ctx;
+	state->mode = mode;
 	state->acceptAll = acceptAllMode();
 	state->obs = findObsSource(state->acceptAll);
 	state->plugins = findPlugins(state->obs, g_ctx, state->acceptAll);
@@ -254,9 +279,9 @@ void openWizard()
 	g_wizard = wizard;
 	wizard->show();
 	blog(LOG_INFO,
-	     "[certifried-bridge] first run: the wizard opened (OBS Studio settings %s, %zu plugin(s) offered, plugin "
+	     "[certifried-bridge] first run: the wizard opened (%s; OBS Studio settings %s, %zu plugin(s) offered, plugin "
 	     "folder %s)",
-	     state->obs.settingsFound ? "found" : "not found", state->plugins.offered().size(),
+	     modeName(mode, menu), state->obs.settingsFound ? "found" : "not found", state->plugins.offered().size(),
 	     state->plugins.mode == PluginCopyMode::Manual    ? "needs an administrator (manual steps)"
 	     : state->plugins.mode == PluginCopyMode::Elevate ? "needs an administrator (copy offered with Windows' permission)"
 							      : "writable or not needed");
@@ -298,10 +323,14 @@ void procFirstRun(void *, calldata_t *cd)
 	bool shown = false;
 	try {
 		const bool ui = qApp && QThread::currentThread() == qApp->thread();
-		if (ui && !g_ctx.configRoot.empty() && !g_wizard) {
+		// A config root the wizard already ran for (OBS's first-run flag reset by hand): OBS's own wizard instead.
+		if (ui && !g_ctx.configRoot.empty() && !g_wizard &&
+		    firstRunWizardMode(true, setupCopiedObs(g_ctx.configRoot), firstRunDone(g_ctx.configRoot)) ==
+			    WizardMode::Full) {
+			g_openedThisSession = true;
 			QTimer::singleShot(0, qApp, []() {
 				try {
-					openWizard();
+					openWizard(WizardMode::Full, false);
 				} catch (...) {
 					blog(LOG_WARNING, "[certifried-bridge] first run: the wizard could not open");
 				}
@@ -329,8 +358,13 @@ void onModuleLoad(Context ctx)
 			return;
 		}
 		if (next->pending) {
-			blog(LOG_INFO, "[certifried-bridge] first run: a plan from the last run waits; it is applied when "
-				       "the app closes");
+			// The session that made it never reached its close: dropped, never applied over what was made since.
+			*next = dropUnfinishedPlan(*next);
+			blog(LOG_WARNING, "[certifried-bridge] first run: a plan from a session that did not close normally was "
+					  "dropped; nothing was applied");
+			if (!writeNextStart(g_ctx.configRoot, *next)) {
+				blog(LOG_WARNING, "[certifried-bridge] first run: the summary could not be saved");
+			}
 			return;
 		}
 		if (next->browserPending) {
@@ -359,17 +393,44 @@ void onFinishedLoading()
 	}
 	try {
 		const auto next = readNextStart(g_ctx.configRoot);
-		if (!next || next->pending || next->browserPending) {
-			return;
+		if (next && !next->pending && !next->browserPending) {
+			logLines(next->lines);
+			if (!next->lines.empty()) {
+				showBox(QMessageBox::Information,
+					QStringLiteral("Your first-run setup is done.\n\n") + joined(next->lines));
+			}
+			removeNextStart(g_ctx.configRoot);
+			blog(LOG_INFO, "[certifried-bridge] first run: done");
 		}
-		logLines(next->lines);
-		if (!next->lines.empty()) {
-			showBox(QMessageBox::Information, QStringLiteral("Your first-run setup is done.\n\n") + joined(next->lines));
+		// Ruling C1: Setup copied OBS Studio's settings, so OBS saw no first run; the wizard opens once without the copy.
+		if (!g_openedThisSession && !g_wizard &&
+		    firstRunWizardMode(false, setupCopiedObs(g_ctx.configRoot), firstRunDone(g_ctx.configRoot)) ==
+			    WizardMode::AfterSetupCopy) {
+			g_openedThisSession = true;
+			QTimer::singleShot(0, qApp, []() {
+				try {
+					openWizard(WizardMode::AfterSetupCopy, false);
+				} catch (...) {
+					blog(LOG_WARNING, "[certifried-bridge] first run: the wizard could not open");
+				}
+			});
 		}
-		removeNextStart(g_ctx.configRoot);
-		blog(LOG_INFO, "[certifried-bridge] first run: done");
 	} catch (...) {
 		blog(LOG_WARNING, "[certifried-bridge] first run: the summary could not be shown");
+	}
+}
+
+void openFromMenu()
+{
+	try {
+		if (g_wizard) {
+			g_wizard->raise();
+			g_wizard->activateWindow();
+			return;
+		}
+		openWizard(WizardMode::Full, true);
+	} catch (...) {
+		blog(LOG_WARNING, "[certifried-bridge] first run: the wizard could not open");
 	}
 }
 
@@ -379,10 +440,14 @@ void onExit()
 		return;
 	}
 	try {
+		if (!g_planThisSession) {
+			return; // a plan from an earlier session was dropped at this start (onModuleLoad)
+		}
 		const auto next = readNextStart(g_ctx.configRoot);
 		if (!next || !next->pending) {
 			return;
 		}
+		g_planThisSession = false;
 		const PendingPlan plan = *next->pending;
 		// Marked as taken before anything is copied: a plan is never applied twice (a second copy would overwrite
 		// what the person changed since). If the mark cannot be written, nothing happens now; the next close tries.
@@ -404,6 +469,10 @@ void onExit()
 		}
 		blog(LOG_INFO, "[certifried-bridge] first run: applying the plan");
 		const CloseResult r = applyPlanAtClose(plan, stockSettingsDir(), g_ctx.configRoot, encoders);
+		if (r.copied && g_ctx.settingsCopied) {
+			// OBS Studio's user.ini (and its dock layout) replaced the app's: the CertiFried docks are placed again.
+			g_ctx.settingsCopied();
+		}
 		NextStart done = *next;
 		done.pending.reset();
 		done.browserPending = r.browserPending;

@@ -835,6 +835,12 @@ begin
     Ok := CopyBrowserProfile(Src + '\plugin_config\obs-browser', Dst + '\plugin_config\obs-browser') and Ok;
   if ScriptsOk and BasicOk then
     PointScriptsAtCopy(Src + '\basic\scenes', Dst + '\basic\scenes', LeftAlone);
+  { Task 4.1 (ruling C1): with OBS Studio's user.ini copied, the app's first start is not OBS's first run, so the app's
+    first-run wizard reads this mark and opens once without its own OBS copy (the PC tier and hybrid MP4 offers). }
+  if not ForceDirectories(Dst + '\plugin_config\certifried-bridge') or
+     not SaveStringToFile(Dst + '\plugin_config\certifried-bridge\setup-copied-obs',
+       'OBS Studio settings copied by Setup {#AppVersion}' + #13#10, False) then
+    Log('Could not mark the OBS Studio copy for the first-run wizard');
   if not Ok then begin
     Log('Some OBS Studio settings could not be copied');
     SuppressibleMsgBox('Some OBS Studio settings could not be copied. The details are in the Setup log.',

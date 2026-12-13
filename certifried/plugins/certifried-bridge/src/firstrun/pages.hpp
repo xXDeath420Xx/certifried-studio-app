@@ -47,6 +47,7 @@ struct PluginOffer {
 // What the pages found and what the person chose. Owned by the wizard.
 struct WizardState {
 	Context ctx;
+	WizardMode mode = WizardMode::Full; // AfterSetupCopy: no OBS settings copy (Setup did it)
 	bool acceptAll = false; // CF_SMOKE_WIZARD=accept-all
 	ObsSource obs;
 	PluginOffer plugins;
@@ -69,6 +70,8 @@ ObsSource findObsSource(bool acceptAll);
 PluginOffer findPlugins(const ObsSource &obs, const Context &ctx, bool acceptAll);
 // The profile of OBS Studio's settings that the copy would make current (its basic.ini text), or nullopt.
 std::optional<std::string> stockCurrentProfileIni(const ObsSource &obs);
+// The app's own current profile (its config root's user.ini, else global.ini), as on disk now.
+std::optional<std::string> ownCurrentProfileIni(const std::filesystem::path &configRoot);
 
 enum PageId { kPageObs = 0, kPageStudio, kPageTier, kPageRecording };
 

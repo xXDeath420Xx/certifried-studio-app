@@ -587,6 +587,22 @@ CloseResult applyPlanAtClose(const PendingPlan &plan, const fs::path &stockDir, 
 
 // ---------------------------------------------------------------- first-run.json
 
+bool setupCopiedObs(const fs::path &configRoot)
+{
+	return isRegularFile(configRoot / L"plugin_config" / L"certifried-bridge" / L"setup-copied-obs");
+}
+
+bool firstRunDone(const fs::path &configRoot)
+{
+	return isRegularFile(configRoot / L"plugin_config" / L"certifried-bridge" / L"first-run.done");
+}
+
+bool markFirstRunDone(const fs::path &configRoot)
+{
+	return writeFileAtomically(configRoot / L"plugin_config" / L"certifried-bridge" / L"first-run.done",
+				   "The first-run wizard ran for this settings folder.\r\n");
+}
+
 fs::path nextStartFile(const fs::path &configRoot)
 {
 	return configRoot / L"plugin_config" / L"certifried-bridge" / L"first-run.json";

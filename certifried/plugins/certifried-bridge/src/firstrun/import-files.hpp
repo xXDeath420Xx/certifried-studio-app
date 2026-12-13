@@ -126,6 +126,12 @@ struct CloseResult {
 CloseResult applyPlanAtClose(const PendingPlan &plan, const std::filesystem::path &stockDir,
 			     const std::filesystem::path &configRoot, const std::vector<std::string> &registeredEncoders);
 
+// ---- The trigger's markers (fix round 1): Setup copied OBS Studio's settings (written by the installer's
+// CopyObsSettings), and the wizard done for this config root (written when it finishes or is closed).
+bool setupCopiedObs(const std::filesystem::path &configRoot);
+bool firstRunDone(const std::filesystem::path &configRoot);
+bool markFirstRunDone(const std::filesystem::path &configRoot);
+
 // ---- <config root>\plugin_config\certifried-bridge\first-run.json
 
 std::filesystem::path nextStartFile(const std::filesystem::path &configRoot);

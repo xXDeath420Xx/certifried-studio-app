@@ -460,6 +460,39 @@ bool exportsIn(const std::vector<unsigned char> &image, const char *symbol)
 	return peExportsSymbol(read, image.size(), symbol);
 }
 
+// Fix round 1: when the wizard opens, and what a plan left by a session that never closed becomes.
+void testTrigger()
+{
+	// OBS's own first run (rule F01 calls cf_first_run): the whole wizard, unless it already ran for this config root.
+	CHECK(firstRunWizardMode(true, false, false) == WizardMode::Full);
+	CHECK(firstRunWizardMode(true, true, false) == WizardMode::Full);
+	// Setup copied OBS Studio's settings (so it is not OBS's first run): once, without the OBS copy.
+	CHECK(firstRunWizardMode(false, true, false) == WizardMode::AfterSetupCopy);
+	// Neither (an install from before the wizard, a later start): nothing.
+	CHECK(firstRunWizardMode(false, false, false) == WizardMode::None);
+	// Already done (finished or closed once): never again by itself (the Tools menu still opens it).
+	CHECK(firstRunWizardMode(true, false, true) == WizardMode::None);
+	CHECK(firstRunWizardMode(false, true, true) == WizardMode::None);
+	CHECK(firstRunWizardMode(true, true, true) == WizardMode::None);
+
+	// A plan found at the start was never applied (the session that made it did not reach its close): it is dropped,
+	// never carried to a later close, and the summary says so and how to run the wizard again.
+	NextStart left;
+	left.pending = PendingPlan{true, true, false, parseRecommendation(
+		R"({"tier":1,"encoder":"x264","canvas":[1280,720],"output":[1280,720],"fps":30,"downscaleFilter":"bicubic","bitrateKbps":3000,"reasons":[]})")};
+	left.lines = {"Copied 1 plugin(s) to X."};
+	const NextStart dropped = dropUnfinishedPlan(left);
+	CHECK(!dropped.pending.has_value());
+	CHECK(!dropped.browserPending);
+	CHECK(dropped.lines.size() == 2 && dropped.lines[0] == "Copied 1 plugin(s) to X.");
+	CHECK(dropped.lines[1].find("did not close normally") != std::string::npos);
+	CHECK(dropped.lines[1].find("Run the first-run wizard again") != std::string::npos);
+	// Nothing pending: unchanged.
+	NextStart fine;
+	fine.lines = {"a"};
+	CHECK(dropUnfinishedPlan(fine).lines == fine.lines);
+}
+
 void testPeExports()
 {
 	CHECK(exportsIn(makePe("obs_module_load"), "obs_module_load"));
@@ -503,6 +536,7 @@ int main()
 	testRecommendation();
 	testStudioImport();
 	testNextStart();
+	testTrigger();
 	testPeExports();
 	return CHECK_RESULT();
 }

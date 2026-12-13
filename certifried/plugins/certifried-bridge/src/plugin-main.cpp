@@ -17,6 +17,7 @@
 #include "engine/host-methods.hpp"
 #include "engine/host-shell.hpp"
 #include "engine/supervisor.hpp"
+#include "firstrun/import-files.hpp"
 #include "firstrun/wizard.hpp"
 #include "services/clipboard.hpp"
 #include "services/diagnostics.hpp"
@@ -1013,7 +1014,33 @@ bool obs_module_load(void)
 				return g_engine && g_engine->request(method, params, std::move(done));
 			};
 		}
+		// Fix round 1: the copy replaced user.ini and its dock layout, which has none of the CertiFried docks. At this
+		// close the docks are already gone (EXIT closed them before the plan runs): their memory forgets the places, so
+		// the next start places them as on a first start.
+		fr.settingsCopied = []() {
+			if (g_pluginDir.empty()) {
+				return;
+			}
+			const fs::path file = g_pluginDir / L"docks.json";
+			const auto text = cf::firstrun::readFileCapped(file, 64 * 1024);
+			if (!text) {
+				return;
+			}
+			cf::DockMemory memory = cf::parseDockMemory(*text);
+			cf::forgetDockPlaces(memory);
+			if (!cf::writeFileAtomically(file, cf::dockMemoryText(memory))) {
+				blog(LOG_WARNING, "[certifried-bridge] first run: docks.json could not be saved");
+			} else {
+				blog(LOG_INFO, "[certifried-bridge] first run: the CertiFried docks are placed again at the next start");
+			}
+		};
 		cf::firstrun::onModuleLoad(std::move(fr));
+		if (!g_configRoot.empty()) {
+			if (QMenu *menu = toolsMenu()) {
+				QAction *again = menu->addAction(QStringLiteral("Run the first-run wizard again…"));
+				QObject::connect(again, &QAction::triggered, again, []() { cf::firstrun::openFromMenu(); });
+			}
+		}
 	}
 
 	// Task 2.11: obs-websocket's config.json gets the server on, auth on and a password (the person's own port and

@@ -1019,4 +1019,29 @@ std::optional<NextStart> parseNextStart(std::string_view text)
 	return n;
 }
 
+WizardMode firstRunWizardMode(bool obsFirstRun, bool setupCopiedObs, bool done)
+{
+	if (done) {
+		return WizardMode::None;
+	}
+	if (obsFirstRun) {
+		return WizardMode::Full;
+	}
+	return setupCopiedObs ? WizardMode::AfterSetupCopy : WizardMode::None;
+}
+
+NextStart dropUnfinishedPlan(NextStart n)
+{
+	if (!n.pending) {
+		return n;
+	}
+	n.pending.reset();
+	n.browserPending = false;
+	n.lines.push_back("CertiFried Studio did not close normally after the first-run wizard, so your choices there "
+			  "(OBS Studio's settings, the best settings for this PC, the recording format) were not applied "
+			  "and nothing was changed. To apply them, use Tools > CertiFried Studio > Run the first-run wizard "
+			  "again.");
+	return n;
+}
+
 } // namespace cf::firstrun

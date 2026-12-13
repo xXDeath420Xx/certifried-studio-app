@@ -1,4 +1,5 @@
-// Page 4, "Recordings" (Task 4.1, spec 10.3): only when the profile copied from OBS Studio records to plain MP4. A plain
+// Page 4, "Recordings" (Task 4.1, spec 10.3): only when the profile the app opens next (the one copied from OBS Studio,
+// or its own after Setup's copy) records to plain MP4. A plain
 // MP4 is unreadable after a crash, a black screen or a forced restart; hybrid MP4 (OBS 33's own default for new
 // profiles) survives them. Offered, never switched silently: the change is written when the app closes, to the copied
 // profile, and only if it still records to plain MP4 then (import-files.hpp applyPlanAtClose).
@@ -19,7 +20,7 @@ RecordingPage::RecordingPage(std::shared_ptr<WizardState> state, QWidget *parent
 	setTitle(QStringLiteral("Recordings"));
 	auto *layout = new QVBoxLayout(this);
 	auto *text = new QLabel(
-		QStringLiteral("Your OBS Studio profile records to plain MP4. If the app crashes, the PC freezes or "
+		QStringLiteral("Your profile records to plain MP4. If the app crashes, the PC freezes or "
 			       "Windows restarts while it records, a plain MP4 file cannot be opened afterwards.\n\n"
 			       "Hybrid MP4 files can: they play everywhere MP4 does and survive a crash or a forced "
 			       "restart."),

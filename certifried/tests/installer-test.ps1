@@ -55,6 +55,9 @@
       elevates without a prompt), the tier's settings and hybrid MP4 in the copied profile; the app restarts itself,
       the OBS settings and scripts are copied, the browser dock profile follows at the restart, and the summary shows
       once; then the settings folder is put back;
+    - Task 4.1 fix round 1 (ruling C1, review I2): with the wizard not done in the folder Setup filled, the app opens it
+      once by itself without the OBS copy; the plain accept-all run copies the plugin as the user (never the elevated
+      helper) and applies the tier and hybrid MP4 to the app's profile;
     - uninstalls with /VERYSILENT and asserts the app folder is gone and the settings stay;
     - Task 3.4, elevated only (CI's runner is; there it must run): installs with /ALLUSERS and asserts Program Files,
       Inno's uninstall entry in HKLM naming that folder, no per-user entry or folder, the all-users Start menu group,
@@ -330,6 +333,12 @@ $updaterJson = Join-Path $ConfigDir 'plugin_config\certifried-bridge\updater.jso
 Write-Utf8 $updaterJson ('{"channel":"stable","lastCheck":' + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + '}')
 
 $StudioDir = Join-Path $ConfigDir 'studio'
+# Task 4.1 (ruling C1): Setup marks its OBS copy, so the app's first-run wizard opens once without its own copy. That run
+# is step 5c; here the wizard is marked done, so this start is the plain first start Task 2.12 tests.
+$SetupCopiedMark = Join-Path $ConfigDir 'plugin_config\certifried-bridge\setup-copied-obs'
+$WizardDoneMark = Join-Path $ConfigDir 'plugin_config\certifried-bridge\first-run.done'
+Check (Test-Path -LiteralPath $SetupCopiedMark -PathType Leaf) 'install 1: Setup marked its OBS copy for the first-run wizard (ruling C1)'
+Write-Utf8 $WizardDoneMark 'done'
 $EngineDir = Join-Path $AppDir 'studio-engine'
 Check (-not (Test-Path -LiteralPath $StudioDir)) 'start 1: no studio\ folder before the first start' $StudioDir
 Check (Test-Path -LiteralPath (Join-Path $EngineDir 'node.exe') -PathType Leaf) 'install 1: studio-engine\node.exe installed'
@@ -652,7 +661,7 @@ while ((Get-Date) -lt $deadline -and -not (Get-WizardLog).Contains('[certifried-
 $wizLog = Get-WizardLog
 # For the CI log: what the bridge said about the first run (fixed texts and counts only).
 Write-Host (($wizLog -split "`n" | Where-Object { $_ -match '\[certifried-bridge\] first run' }) -join "`n")
-Check ($wizLog.Contains('[certifried-bridge] first run: the wizard opened (OBS Studio settings found, 1 plugin(s) offered')) 'wizard: it opened on the first run, with OBS Studio found and the fixture plugin offered'
+Check ($wizLog.Contains('[certifried-bridge] first run: the wizard opened (first run; OBS Studio settings found, 1 plugin(s) offered')) 'wizard: it opened on the first run, with OBS Studio found and the fixture plugin offered'
 Check ($wizLog -match '\[certifried-bridge\] first run: backup \d{4}-\d{2}-\d{2}_\d{6}-before-first-run made') 'wizard: a backup <stamp>-before-first-run was made first'
 $fwBackups = @(Get-ChildItem -LiteralPath $BackupsDir -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d{4}-\d{2}-\d{2}_\d{6}-before-first-run(-\d+)?$' })
 Check ($fwBackups.Count -eq 1) 'wizard: one <stamp>-before-first-run backup' "$($fwBackups.Count) found"
@@ -677,6 +686,12 @@ Check ($wizLog.Contains('[certifried-bridge] first run: the browser dock profile
 $wizBrowser = Join-Path $ConfigDir 'plugin_config\obs-browser\Default'
 Check (Test-Path -LiteralPath (Join-Path $wizBrowser 'Local Storage\leveldb\000003.log') -PathType Leaf) 'wizard: obs-browser Local Storage copied'
 Check ($wizLog.Contains('[certifried-bridge] first run: done')) 'wizard: the summary was shown once'
+Check (Test-Path -LiteralPath $WizardDoneMark -PathType Leaf) 'wizard: marked done, so it does not open by itself again'
+# Fix round 1: OBS Studio's user.ini (its dock layout has no CertiFried docks) replaced the app's, so the restart places
+# the Studio dock again as on a first start: shown, floating over the main window (once per session here: 2).
+Check ($wizLog.Contains('[certifried-bridge] first run: the CertiFried docks are placed again at the next start')) 'wizard: the docks'' places were forgotten with the copied dock layout'
+$studioDockShown = ([regex]::Matches($wizLog, [regex]::Escape('first start with the Studio dock: shown as a window over the main window'))).Count
+Check ($studioDockShown -eq 2) 'wizard: the Studio dock is shown again after the restart' "$studioDockShown time(s)"
 Check (-not (Test-Path -LiteralPath (Join-Path $ConfigDir 'plugin_config\certifried-bridge\first-run.json'))) 'wizard: nothing is left for a later start'
 Check (((Get-TreeHashes $ObsDir) -join "`n") -ceq $obsBefore) 'wizard: %APPDATA%\obs-studio is byte-identical'
 Check (((Get-TreeHashes $ElectronConfigDir) -join "`n") -ceq $electronConfigBefore) 'wizard: %APPDATA%\CertiFried Studio is byte-identical'
@@ -697,8 +712,64 @@ while ($left.Count -gt 0 -and $sw.ElapsedMilliseconds -lt 10000) { Start-Sleep -
 Stop-App
 Remove-Item -LiteralPath $ConfigDir -Recurse -Force
 Rename-Item -LiteralPath $SavedConfigDir -NewName (Split-Path -Leaf $ConfigDir)
-Remove-Item -LiteralPath $FakeObsDir -Recurse -Force
 Remove-Item -LiteralPath $PluginTarget -Recurse -Force
+
+# ---------------------------------------------------------------- 5c. after Setup's OBS copy: the wizard once (ruling C1)
+
+# The settings folder Setup filled (step 1, again in step 5) with the wizard not done: it opens by itself once, without
+# the OBS copy. The plain accept-all run (review I2): the plugin folder is writable, so the plugin is copied as the
+# user at Finish and the elevated helper is never offered.
+Check (Test-Path -LiteralPath $SetupCopiedMark -PathType Leaf) 'after Setup: the settings folder has Setup''s mark'
+Remove-Item -LiteralPath $WizardDoneMark -Force
+$PluginTarget2 = Join-Path $LogDir 'cf-plugin-target-2'
+if (Test-Path -LiteralPath $PluginTarget2) { Remove-Item -LiteralPath $PluginTarget2 -Recurse -Force }
+$fixtureProfile = Join-Path $ConfigDir 'basic\profiles\Fixture\basic.ini'
+Check ([System.IO.File]::ReadAllText($fixtureProfile) -match '(?m)^RecFormat2=mp4\r?$') 'after Setup: the app''s profile records to plain MP4 before the wizard'
+$logsBefore = @(Get-ChildItem -LiteralPath (Join-Path $ConfigDir 'logs') -File -Filter '*.txt' -ErrorAction SilentlyContinue | ForEach-Object Name)
+function Get-NewLog {
+    return ((Get-ChildItem -LiteralPath (Join-Path $ConfigDir 'logs') -File -Filter '*.txt' -ErrorAction SilentlyContinue |
+        Where-Object { $logsBefore -notcontains $_.Name } | Sort-Object Name | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n")
+}
+$env:CF_SMOKE_WIZARD = 'accept-all'
+$env:CF_SMOKE_OBS_PROGRAM_DIR = $FakeObsDir
+$env:CF_SMOKE_PLUGIN_TARGET = $PluginTarget2
+try {
+    $first = Start-Process -FilePath $AppExe -WorkingDirectory (Split-Path -Parent $AppExe) -PassThru
+    $null = $first.Handle
+} finally {
+    foreach ($n in @('CF_SMOKE_WIZARD', 'CF_SMOKE_OBS_PROGRAM_DIR', 'CF_SMOKE_PLUGIN_TARGET')) {
+        Remove-Item -Path "Env:$n" -ErrorAction SilentlyContinue
+    }
+}
+$restarted = $first.WaitForExit(300000)
+Check $restarted 'after Setup: the app closes by itself after the wizard (OBS restart)' (Get-NewLog | Select-String -Pattern 'first run' | Out-String)
+Check (Wait-AppStarted 60) 'after Setup: the app started again'
+$deadline = (Get-Date).AddSeconds(120)
+while ((Get-Date) -lt $deadline -and -not (Get-NewLog).Contains('[certifried-bridge] first run: done')) { Start-Sleep -Milliseconds 500 }
+$c1Log = Get-NewLog
+Write-Host (($c1Log -split "`n" | Where-Object { $_ -match '\[certifried-bridge\] first run' }) -join "`n")
+Check ($c1Log.Contains("[certifried-bridge] first run: the wizard opened (after Setup copied OBS Studio's settings; OBS Studio settings found, 1 plugin(s) offered, plugin folder writable or not needed)")) 'after Setup: the wizard opened once by itself, plugin folder writable'
+Check (-not $c1Log.Contains('elevated plugin copy') -and -not $c1Log.Contains('test switch')) 'after Setup: accept-all never takes the elevated helper'
+Check ($c1Log.Contains('[certifried-bridge] first run: 1 plugin(s) copied, 0 already there, 0 failed')) 'after Setup: the plugin was copied as the user at Finish'
+$copiedPlugin2 = Join-Path $PluginTarget2 'cf-fixture\bin\64bit\cf-fixture.dll'
+Check ((Test-Path -LiteralPath $copiedPlugin2 -PathType Leaf) -and ((Get-FileHash -LiteralPath $copiedPlugin2).Hash -eq (Get-FileHash -LiteralPath $fixturePlugin).Hash)) 'after Setup: the plugin is in <plugins>\cf-fixture\bin\64bit' $copiedPlugin2
+Check ($c1Log.Contains('[certifried-bridge] first run: plan saved (copy no, apply tier yes, hybrid MP4 yes); restarting')) 'after Setup: no OBS copy, the tier and hybrid MP4 offered and taken'
+Check ($c1Log.Contains('[certifried-bridge] first run: the plan was applied (OBS Studio settings not copied)')) 'after Setup: the plan was applied at the close'
+$c1Profile = [System.IO.File]::ReadAllText($fixtureProfile)
+Check ($c1Profile -match '(?m)^RecFormat2=hybrid_mp4\r?$') 'after Setup: the app''s profile now records to hybrid MP4' $c1Profile
+Check ($c1Profile -match '(?m)^StreamEncoder=(x264|nvenc|amd|qsv)\r?$') 'after Setup: the tier''s stream encoder is in the profile' $c1Profile
+Check ($c1Log.Contains('[certifried-bridge] first run: done')) 'after Setup: the summary was shown once'
+Check (Test-Path -LiteralPath $WizardDoneMark -PathType Leaf) 'after Setup: marked done'
+Check (((Get-TreeHashes $ObsDir) -join "`n") -ceq $obsBefore) 'after Setup: %APPDATA%\obs-studio is byte-identical'
+$app = @(Get-AppProcesses)[0]
+for ($i = 0; ($i -lt 120) -and ($app.MainWindowHandle -eq [IntPtr]::Zero) -and -not $app.HasExited; $i++) { Start-Sleep -Milliseconds 500; $app.Refresh() }
+$null = $app.CloseMainWindow()
+$exited = $app.WaitForExit(60000)
+if (-not $exited) { Stop-App }
+Check $exited 'after Setup: the restarted app exits when its window is closed'
+Stop-App
+Remove-Item -LiteralPath $FakeObsDir -Recurse -Force
+Remove-Item -LiteralPath $PluginTarget2 -Recurse -Force
 
 # ---------------------------------------------------------------- 6. uninstall
 

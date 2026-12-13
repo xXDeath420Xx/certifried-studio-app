@@ -368,6 +368,17 @@ int main()
 	writeFile(root / L"plugin_config" / L"certifried-bridge" / L"first-run.json", "{broken");
 	CHECK(!readNextStart(root).has_value());
 
+	// ---- 7. fix round 1: the markers the trigger reads (Setup's copy, the wizard done)
+	{
+		const fs::path r = base / L"markers";
+		CHECK(!setupCopiedObs(r) && !firstRunDone(r));
+		writeFile(r / L"plugin_config" / L"certifried-bridge" / L"setup-copied-obs", "copied by Setup\r\n");
+		CHECK(setupCopiedObs(r));
+		CHECK(markFirstRunDone(r));
+		CHECK(firstRunDone(r));
+		CHECK(fs::is_regular_file(r / L"plugin_config" / L"certifried-bridge" / L"first-run.done"));
+	}
+
 	std::error_code ec;
 	fs::remove_all(base, ec);
 	return CHECK_RESULT();

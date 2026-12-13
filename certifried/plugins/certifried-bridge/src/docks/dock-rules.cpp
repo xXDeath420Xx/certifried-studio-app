@@ -534,6 +534,13 @@ bool isSettled(const DockMemory &memory, const std::vector<std::string> &pending
 	return isPlaced(memory, id) || std::find(pending.begin(), pending.end(), id) != pending.end();
 }
 
+void forgetDockPlaces(DockMemory &memory)
+{
+	memory.studioPlaced = false;
+	memory.serverDocks.clear();
+	memory.placed.clear();
+}
+
 void commitPlaced(DockMemory &memory, std::vector<std::string> &pending)
 {
 	for (const std::string &id : pending) {

@@ -244,6 +244,22 @@ std::string nextStartJson(const NextStart &n);
 // no valid recommendation) is nullopt.
 std::optional<NextStart> parseNextStart(std::string_view json);
 
+// ---- When the wizard opens (fix round 1, controller ruling C1)
+
+enum class WizardMode {
+	None,           // not by itself (the Tools menu "Run the first-run wizard again" still opens it, as Full)
+	Full,           // OBS's own first run (rule F01): every page
+	AfterSetupCopy, // Setup copied OBS Studio's settings, so OBS saw no first run: once, without the OBS settings copy
+};
+// obsFirstRun: rule F01 asked (cf_first_run); setupCopiedObs: <config root>\plugin_config\certifried-bridge\
+// setup-copied-obs (the installer's CopyObsSettings writes it); done: ...\first-run.done (the wizard finished or was
+// closed once for this config root).
+WizardMode firstRunWizardMode(bool obsFirstRun, bool setupCopiedObs, bool done);
+// A plan found at a start never reached the close of the session that made it (it crashed, was ended, or the power
+// went): it is dropped, never applied at a later close over what the person made since, and the summary says so and how
+// to run the wizard again. browserPending is cleared too (nothing was copied).
+NextStart dropUnfinishedPlan(NextStart n);
+
 // UTF-8 <-> UTF-16 for paths and names (invalid input gives an empty string).
 std::string toUtf8(std::wstring_view s);
 std::wstring fromUtf8(std::string_view s);

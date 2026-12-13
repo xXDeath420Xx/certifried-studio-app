@@ -2,7 +2,8 @@
 
 // The first-run wizard (Task 4.1, spec 10.3 and 10.4). Rule F01 makes OBSBasic::OBSInit call the proc
 // cf_first_run(out bool shown) on the first run, where OBS would open its auto-configuration wizard; the bridge then opens
-// this wizard instead:
+// this wizard instead. After Setup copied OBS Studio's settings (not a first run for OBS) it opens once at
+// FINISHED_LOADING without the OBS copy (firstRunWizardMode); Tools > CertiFried Studio opens it again at any time:
 //   1. "Bring over your OBS Studio setup": copy (never move) OBS Studio's settings, with the installer's lists
 //      (certifried/shared/obs-import-list.h), and offer the third-party plugins in its program folder.
 //   2. "Bring over CertiFried Studio": what Task 2.4's import brought over, through studio-engine's import.electron.
@@ -37,6 +38,9 @@ struct Context {
 	std::function<bool(const std::string &method, const nlohmann::json &params,
 			   std::function<void(bool ok, const nlohmann::json &value)> done)>
 		engineRequest;
+	// Called at the close when OBS Studio's settings (and so its user.ini dock layout) were copied: the bridge forgets
+	// where its docks were placed, so the next start places them as on a first start (fix round 1).
+	std::function<void()> settingsCopied;
 };
 
 // obs_module_load: registers cf_first_run, and does what the last run left for this start before the browser runs
@@ -44,7 +48,9 @@ struct Context {
 void onModuleLoad(Context ctx);
 // OBS_FRONTEND_EVENT_FINISHED_LOADING: the summary of the last run's import, once.
 void onFinishedLoading();
-// OBS_FRONTEND_EVENT_EXIT, after the bridge's own saves: the plan, if one waits. Blocks while it copies.
+// OBS_FRONTEND_EVENT_EXIT, after the bridge's own saves: the plan made in this session, if any. Blocks while it copies.
 void onExit();
+// Tools > CertiFried Studio > "Run the first-run wizard again": the whole wizard, at any time (fix round 1).
+void openFromMenu();
 
 } // namespace cf::firstrun

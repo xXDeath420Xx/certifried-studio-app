@@ -505,6 +505,25 @@ int main()
 		CHECK(g.find("var MAX = 2048;") != std::string::npos);
 	}
 
+	// Task 4.1 fix round 1: the first-run wizard copied OBS Studio's user.ini, whose dock layout (DockState) has none of
+	// the CertiFried docks; the next start places them again as on a first start. The inherit list (custom docks the
+	// server docks replace) and the user.ini entries still to remove are kept.
+	{
+		cf::DockMemory m;
+		m.studioPlaced = true;
+		m.ukmCleaned = true;
+		m.serverDocks = {{"chat", "CertiFried Chat", ""}, {"activity", "CertiFried Activity", ""}};
+		m.placed = {"chat", "activity"};
+		m.removeFromUserIni = {"abc"};
+		cf::rememberInherit(m, "controls", "CertiFried Controls");
+		cf::forgetDockPlaces(m);
+		CHECK(!m.studioPlaced);
+		CHECK(m.serverDocks.empty() && m.placed.empty());
+		CHECK(m.ukmCleaned && m.removeFromUserIni.size() == 1 && m.inherit.size() == 1);
+		const cf::DockMemory back = cf::parseDockMemory(cf::dockMemoryText(m));
+		CHECK(!back.studioPlaced && back.serverDocks.empty() && back.placed.empty() && back.inherit.size() == 1);
+	}
+
 	// a server dock page whose key was replaced or removed (the server's 401 "denied" page)
 	CHECK(std::string(cf::kDockDeniedTitle) == "CertiFried · CertiFried");
 	CHECK(cf::deniedProbeScript().find("replaced or removed") != std::string::npos);

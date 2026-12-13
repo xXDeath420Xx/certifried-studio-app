@@ -165,6 +165,11 @@ bool isSettled(const DockMemory &memory, const std::vector<std::string> &pending
 // markPlaced for each pending id, then `pending` is empty.
 void commitPlaced(DockMemory &memory, std::vector<std::string> &pending);
 
+// Task 4.1 fix round 1: the first-run wizard replaced user.ini (and its DockState) with OBS Studio's, which has none of
+// the CertiFried docks: forget where they were placed, so the next start places them as on a first start (the Studio dock
+// floating over the main window, the server docks docked on the right). The inherit list is kept.
+void forgetDockPlaces(DockMemory &memory);
+
 std::string dockMemoryText(const DockMemory &memory);
 // Anything unreadable gives an empty memory; never throws.
 DockMemory parseDockMemory(const std::string &text);

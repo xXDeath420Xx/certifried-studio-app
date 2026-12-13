@@ -173,18 +173,29 @@ PluginOffer findPlugins(const ObsSource &obs, const Context &ctx, bool acceptAll
 	return p;
 }
 
-std::optional<std::string> stockCurrentProfileIni(const ObsSource &obs)
+namespace {
+
+std::optional<std::string> currentProfileIniIn(const fs::path &root)
 {
-	if (!obs.settingsFound) {
-		return std::nullopt;
-	}
-	const std::string userIni = readFileCapped(obs.settingsDir / L"user.ini", 1024 * 1024).value_or("");
-	const std::string globalIni = readFileCapped(obs.settingsDir / L"global.ini", 1024 * 1024).value_or("");
+	const std::string userIni = readFileCapped(root / L"user.ini", 1024 * 1024).value_or("");
+	const std::string globalIni = readFileCapped(root / L"global.ini", 1024 * 1024).value_or("");
 	const auto dir = currentProfileDir(userIni, globalIni);
 	if (!dir) {
 		return std::nullopt;
 	}
-	return readFileCapped(obs.settingsDir / L"basic" / L"profiles" / fromUtf8(*dir) / L"basic.ini", 1024 * 1024);
+	return readFileCapped(root / L"basic" / L"profiles" / fromUtf8(*dir) / L"basic.ini", 1024 * 1024);
+}
+
+} // namespace
+
+std::optional<std::string> stockCurrentProfileIni(const ObsSource &obs)
+{
+	return obs.settingsFound ? currentProfileIniIn(obs.settingsDir) : std::nullopt;
+}
+
+std::optional<std::string> ownCurrentProfileIni(const fs::path &configRoot)
+{
+	return currentProfileIniIn(configRoot);
 }
 
 // ---------------------------------------------------------------- the page
@@ -194,7 +205,14 @@ ObsPage::ObsPage(std::shared_ptr<WizardState> state, QWidget *parent) : QWizardP
 	setTitle(QStringLiteral("Bring over your OBS Studio setup"));
 	auto *layout = new QVBoxLayout(this);
 	const WizardState &s = *state_;
-	if (s.obs.settingsFound) {
+	if (s.mode == WizardMode::AfterSetupCopy) {
+		auto *done = new QLabel(QStringLiteral("CertiFried Studio's Setup already copied your OBS Studio scenes, "
+						       "profiles, plugin settings and scripts, so they are not copied again "
+						       "here. OBS Studio itself was not changed."),
+					this);
+		done->setWordWrap(true);
+		layout->addWidget(done);
+	} else if (s.obs.settingsFound) {
 		copy_ = new QCheckBox(QStringLiteral("Copy my OBS Studio scenes, profiles, plugin settings and scripts"), this);
 		copy_->setChecked(true);
 		layout->addWidget(copy_);
@@ -373,12 +391,9 @@ bool ObsPage::validatePage()
 	if (s.plugins.mode == PluginCopyMode::Copy) {
 		s.pluginsChosen = checkedPlugins();
 	}
-	s.offerHybrid = false;
-	if (s.copySettings) {
-		if (const auto ini = stockCurrentProfileIni(s.obs)) {
-			s.offerHybrid = plainMp4RecordingKey(*ini).has_value();
-		}
-	}
+	// The profile the app opens after the plan: the copied one, else its own (after Setup's copy: the copied one too).
+	const auto ini = s.copySettings ? stockCurrentProfileIni(s.obs) : ownCurrentProfileIni(s.ctx.configRoot);
+	s.offerHybrid = ini && plainMp4RecordingKey(*ini).has_value();
 	return true;
 }
 
