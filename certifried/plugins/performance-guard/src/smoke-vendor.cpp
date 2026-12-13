@@ -142,6 +142,13 @@ void onElevation(obs_data_t *, obs_data_t *response, void *priv)
 		obs_data_set_bool(response, "offer", e.offer);
 		obs_data_set_int(response, "thirdPartyPlugins", static_cast<long long>(e.thirdPartyPlugins));
 		obs_data_set_int(response, "crashFlagged", static_cast<long long>(e.crashFlagged));
+		OBSDataArrayAutoRelease files = obs_data_array_create();
+		for (const std::string &file : e.thirdPartyFiles) {
+			OBSDataAutoRelease o = obs_data_create();
+			obs_data_set_string(o, "file", file.c_str());
+			obs_data_array_push_back(files, o);
+		}
+		obs_data_set_array(response, "thirdParty", files);
 	} catch (...) {
 	}
 }

@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <string>
+#include <vector>
 
 namespace cf_paths {
 
@@ -54,6 +55,27 @@ inline bool isUnderDir(const std::wstring &path, const std::wstring &dir)
 	}
 	return CompareStringOrdinal(p.c_str(), static_cast<int>(d.size()), d.c_str(), static_cast<int>(d.size()),
 				    TRUE) == CSTR_EQUAL;
+}
+
+// path made absolute: libobs gives module paths relative to the exe folder ("../../obs-plugins/64bit/x.dll"), so a
+// relative path is joined to base and ".." / "." are resolved (GetFullPathNameW, no file access). An absolute path is
+// only normalised. Empty when it cannot be resolved.
+inline std::wstring absoluteFrom(const std::wstring &path, const std::wstring &base)
+{
+	if (path.empty()) {
+		return {};
+	}
+	std::wstring p = normalizePath(path);
+	if (!isAbsolutePath(p)) {
+		const std::wstring b = normalizePath(base);
+		if (b.empty() || !isAbsolutePath(b)) {
+			return {};
+		}
+		p = (b.back() == L'\\' ? b : b + L'\\') + p;
+	}
+	std::vector<wchar_t> buf(32768);
+	const DWORD n = GetFullPathNameW(p.c_str(), static_cast<DWORD>(buf.size()), buf.data(), nullptr);
+	return n > 0 && n < buf.size() ? normalizePath(std::wstring(buf.data(), n)) : std::wstring();
 }
 
 // True when both name the same folder or file (same rules, no trailing-separator difference).

@@ -529,8 +529,9 @@ export function guardFrontendCheck({ during, after } = {}) {
 }
 
 // Task 3.4: the guard's GPU priority and plugins state (vendor certifried-guard-smoke "elevation"). "Restart elevated"
-// is offered only to a copy that is not elevated, the log verdict is one of the three, and the plugins view counted.
-export function guardElevationCheck(state) {
+// is offered only to a copy that is not elevated, the log verdict is one of the three, and the plugins view counted
+// without taking any of the app's own modules (ownFiles: the DLL names in the package) for third-party ones.
+export function guardElevationCheck(state, ownFiles = []) {
   const fail = (detail) => ({ pass: false, detail });
   if (!state || typeof state !== 'object') return fail('no answer from the guard');
   if (typeof state.elevated !== 'boolean') return fail('elevated is not reported');
@@ -540,6 +541,9 @@ export function guardElevationCheck(state) {
   if (state.offer && state.gpuPriority !== 'failed') return fail(`"Restart elevated" offered though the log says ${state.gpuPriority}`);
   if (state.offer && !state.renderLagSeen) return fail('"Restart elevated" offered without frames late to render');
   if (!Number.isInteger(state.thirdPartyPlugins) || state.thirdPartyPlugins < 0) return fail('the plugins view did not count');
+  const own = new Set(ownFiles.map((f) => String(f).toLowerCase()));
+  const mistaken = vendorList(state.thirdParty, 'file').filter((f) => own.has(String(f).toLowerCase()));
+  if (mistaken.length) return fail(`the app's own modules listed as third-party: ${mistaken.slice(0, 5).join(', ')}`);
   return {
     pass: true,
     detail: `app ${state.elevated ? 'elevated' : 'not elevated'}; GPU priority line: ${state.gpuPriority}; render lag seen: ${state.renderLagSeen}; Restart elevated offered: ${state.offer}; third-party plugins: ${state.thirdPartyPlugins}`,

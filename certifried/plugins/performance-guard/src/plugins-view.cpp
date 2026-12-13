@@ -66,6 +66,7 @@ std::string readHead(const std::filesystem::path &file, DWORD maxBytes)
 
 struct EnumCtx {
 	std::wstring appDir;
+	std::wstring exeDir; // libobs's module paths are relative to it
 	const std::set<std::string> *crash = nullptr;
 	std::vector<PluginEntry> out;
 };
@@ -77,7 +78,7 @@ void enumModule(void *param, obs_module_t *module)
 		return;
 	}
 	const char *path = obs_get_module_binary_path(module);
-	if (!path || isUnderDir(widen(path), ctx->appDir)) {
+	if (!path || !moduleIsThirdParty(widen(path), ctx->exeDir, ctx->appDir)) {
 		return;
 	}
 	PluginEntry e;
@@ -100,9 +101,8 @@ void enumModule(void *param, obs_module_t *module)
 
 QPointer<QDialog> g_dialog;
 
-} // namespace
-
-std::wstring appFolder()
+// This exe, long form; empty when Windows cannot say.
+std::filesystem::path exePath()
 {
 	std::vector<wchar_t> buf(32768);
 	const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
@@ -111,10 +111,21 @@ std::wstring appFolder()
 	}
 	std::vector<wchar_t> longBuf(32768);
 	const DWORD ln = GetLongPathNameW(buf.data(), longBuf.data(), static_cast<DWORD>(longBuf.size()));
-	const std::filesystem::path exe = ln > 0 && ln < longBuf.size() ? std::wstring(longBuf.data(), ln)
-									: std::wstring(buf.data(), n);
+	return ln > 0 && ln < longBuf.size() ? std::wstring(longBuf.data(), ln) : std::wstring(buf.data(), n);
+}
+
+// The exe's folder: the base of libobs's relative module paths ("../../obs-plugins/64bit/x.dll").
+std::wstring exeFolder()
+{
+	return exePath().parent_path().wstring();
+}
+
+} // namespace
+
+std::wstring appFolder()
+{
 	// <app>\bin\64bit\certifried-studio.exe
-	return exe.parent_path().parent_path().parent_path().wstring();
+	return exePath().parent_path().parent_path().parent_path().wstring();
 }
 
 std::set<std::string> recentCrashModules(const std::filesystem::path &crashesDir)
@@ -143,6 +154,7 @@ std::vector<PluginEntry> thirdPartyModules(const std::wstring &appDir, const std
 {
 	EnumCtx ctx;
 	ctx.appDir = appDir;
+	ctx.exeDir = exeFolder();
 	ctx.crash = &crashModules;
 	if (appDir.empty()) {
 		return {};

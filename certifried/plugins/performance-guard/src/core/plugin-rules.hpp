@@ -24,6 +24,11 @@ std::wstring normalizePath(const std::wstring &path);
 // an empty or relative dir contains nothing.
 bool isUnderDir(const std::wstring &path, const std::wstring &dir);
 
+// A module is third-party when its file is not inside the app folder. libobs gives module paths relative to the exe
+// folder ("../../obs-plugins/64bit/x.dll"), so a relative path is resolved against exeDir first. A path that cannot be
+// resolved counts as third-party (it is shown rather than hidden).
+bool moduleIsThirdParty(const std::wstring &binaryPath, const std::wstring &exeDir, const std::wstring &appDir);
+
 // ---------------------------------------------------------------- modules
 
 // "major.minor.patch" of a version from obs_module_ver() (MAKE_SEMANTIC_VERSION: major << 24 | minor << 16 | patch);

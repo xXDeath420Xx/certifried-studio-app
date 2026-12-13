@@ -18,7 +18,7 @@
 //   elevation -> {elevated, gpuPriority, renderLagSeen, offer, thirdPartyPlugins, crashFlagged}   (Task 3.4) whether
 //              this copy runs elevated, what this run's OBS log says about the GPU priority (success, failed,
 //              absent), whether render_lag was seen, whether the dock offers "Restart elevated", the plugins view's
-//              counts
+//              counts, and the third-party module files as thirdParty:[{file}] (at most 64)
 //
 // Nothing here takes input from the request but the reset flag.
 
@@ -40,6 +40,7 @@ struct GuardSmokeState {
 		bool elevated = false, renderLagSeen = false, offer = false;
 		std::string gpuPriority = "absent";
 		uint64_t thirdPartyPlugins = 0, crashFlagged = 0;
+		std::vector<std::string> thirdPartyFiles; // at most 64
 	} elevation;
 	struct Probe {
 		bool done = false, found = false, frontendBusy = false, busyRule = false;

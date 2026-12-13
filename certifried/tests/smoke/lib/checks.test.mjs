@@ -589,6 +589,10 @@ test('guardElevationCheck: Restart elevated only for a copy that is not elevated
   assert.match(guardElevationCheck({ ...base, gpuPriority: 'maybe' }).detail, /gpuPriority/);
   assert.equal(guardElevationCheck({ ...base, thirdPartyPlugins: -1 }).pass, false);
   assert.equal(guardElevationCheck(null).pass, false);
+  // CI's first run: the app's own modules were listed as third-party (relative paths from libobs).
+  const own = ['certifried-bridge.dll', 'obs-ffmpeg.dll'];
+  assert.match(guardElevationCheck({ ...base, thirdPartyPlugins: 1, thirdParty: [{ file: 'Certifried-Bridge.dll' }] }, own).detail, /own modules listed as third-party: Certifried-Bridge\.dll/);
+  assert.equal(guardElevationCheck({ ...base, thirdPartyPlugins: 1, thirdParty: [{ file: 'obs-ndi.dll' }] }, own).pass, true);
 });
 
 test('diagnosticsCheck: the fixed files and the planted crash report are in the zip, no planted secret is', () => {

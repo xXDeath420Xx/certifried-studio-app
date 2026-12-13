@@ -40,6 +40,14 @@ static void paths()
 	// No folder, a relative folder: nothing is inside.
 	CHECK(!isUnderDir(L"C:\\x.dll", L""));
 	CHECK(!isUnderDir(L"plugins\\x.dll", L"plugins"));
+	// libobs gives the app's own modules relative to the exe folder (CI's first run listed 25 of them as third-party).
+	const std::wstring exeDir = app + L"\\bin\\64bit";
+	CHECK(!moduleIsThirdParty(L"../../obs-plugins/64bit/certifried-bridge.dll", exeDir, app));
+	CHECK(!moduleIsThirdParty(L"..\\..\\obs-plugins\\64bit\\obs-ffmpeg.dll", exeDir, app));
+	CHECK(!moduleIsThirdParty(app + L"\\obs-plugins\\64bit\\x.dll", exeDir, app));
+	CHECK(moduleIsThirdParty(L"C:/ProgramData/obs-studio/plugins/obs-ndi/bin/64bit/obs-ndi.dll", exeDir, app));
+	CHECK(moduleIsThirdParty(L"../../../CertiFried Studio App2/x.dll", exeDir, app)); // ".." out of the app folder
+	CHECK(moduleIsThirdParty(L"", exeDir, app));
 	// Unicode folder names compare case-insensitively too.
 	CHECK(isUnderDir(L"D:\\\u00C9MISSION\\a.dll", L"d:\\\u00E9mission"));
 }

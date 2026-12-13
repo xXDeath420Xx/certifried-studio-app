@@ -746,6 +746,22 @@ async function refusedStart(exe, binDir, configRoot, blocker) {
   });
 }
 
+// Task 3.4: the DLL file names in the package (at most 4096), the app's own modules for guard-elevation.
+function packageDlls(dir) {
+  const out = [];
+  const walk = (d) => {
+    let entries = [];
+    try { entries = readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (out.length >= 4096) return;
+      if (e.isDirectory()) walk(join(d, e.name));
+      else if (e.isFile() && e.name.toLowerCase().endsWith('.dll')) out.push(e.name);
+    }
+  };
+  walk(dir);
+  return out;
+}
+
 // Task 3.4: Help > Create diagnostics file (bridge vendor "diagnostics": the zip goes to <config root>\diagnostics-smoke).
 // Planted first, all made up for this run: a Studio secret sealed with DPAPI into studio\secrets.json (untagged, the form
 // studio-engine reads as DPAPI), and a crash report that leaks it, the websocket password, a stream key in an rtmp URL and
@@ -972,7 +988,7 @@ async function run(args) {
         } catch (e) { add('guard-latest', false, e.message); }
         // guard-elevation (Task 3.4): the GPU priority line, Restart elevated offered only when it would help, the plugins view.
         try {
-          const r = guardElevationCheck(await guardVendor(client, 'elevation'));
+          const r = guardElevationCheck(await guardVendor(client, 'elevation'), packageDlls(pkg));
           add('guard-elevation', r.pass, r.detail);
           console.log(`smoke: guard-elevation: ${r.detail}`);
         } catch (e) { add('guard-elevation', false, e.message); }

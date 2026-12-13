@@ -215,6 +215,12 @@ void pushExtras()
 		g_smoke->elevation.offer = x.offerElevation;
 		g_smoke->elevation.thirdPartyPlugins = g_plugins.size();
 		g_smoke->elevation.crashFlagged = x.crashFlagged.size();
+		g_smoke->elevation.thirdPartyFiles.clear();
+		for (const PluginEntry &p : g_plugins) {
+			if (g_smoke->elevation.thirdPartyFiles.size() < 64) {
+				g_smoke->elevation.thirdPartyFiles.push_back(p.file);
+			}
+		}
 	}
 }
 

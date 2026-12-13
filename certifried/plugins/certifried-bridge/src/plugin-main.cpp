@@ -249,10 +249,12 @@ std::string moduleListText()
 {
 	struct Ctx {
 		std::wstring appDir;
+		std::wstring exeDir; // libobs's module paths are relative to it ("../../obs-plugins/64bit/x.dll")
 		std::string text;
 		int count = 0;
 	} ctx;
-	ctx.appDir = fs::path(appExe()).parent_path().parent_path().parent_path().wstring();
+	ctx.exeDir = fs::path(appExe()).parent_path().wstring();
+	ctx.appDir = fs::path(ctx.exeDir).parent_path().parent_path().wstring();
 	obs_enum_modules(
 		[](void *param, obs_module_t *module) {
 			auto *c = static_cast<Ctx *>(param);
@@ -274,7 +276,9 @@ std::string moduleListText()
 								    std::to_string((ver >> 16) & 0xFF) + "." +
 								    std::to_string(ver & 0xFFFF)
 							: std::string("unknown");
-			const bool third = path && !cf_paths::isUnderDir(widenUtf8(path), c->appDir);
+			const std::wstring full = path ? cf_paths::absoluteFrom(widenUtf8(path), c->exeDir)
+						       : std::wstring();
+			const bool third = full.empty() || !cf_paths::isUnderDir(full, c->appDir);
 			c->text += std::string(file ? file : "?") + " | " + (name ? name : "") + " | built for OBS " +
 				   version + " | " + (third ? "third-party (outside the app folder)" : "app folder") +
 				   " | " + (path ? path : "") + "\r\n";
