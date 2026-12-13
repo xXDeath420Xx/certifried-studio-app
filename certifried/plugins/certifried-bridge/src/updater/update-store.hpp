@@ -3,7 +3,8 @@
 // Pending/installed bookkeeping for the updater. Pure logic, no libobs.
 //
 // Layout (config root = %APPDATA%\certifried-studio-app, or the portable config folder):
-//   <root>/plugin_config/certifried-bridge/updater.json      {channel, lastCheck[, skipThrough]}
+//   <root>/plugin_config/certifried-bridge/updater.json      {channel, lastCheck[, skipThrough, declined,
+//                                                              stableVersion, electronRetire]}
 //   <root>/plugin_config/certifried-bridge/pending/CertiFried-Studio-<v>-Setup.exe
 //   <root>/plugin_config/certifried-bridge/pending.json      {version, sha256, prerelease}
 //   <root>/updates/installed/<v>.exe                          written by the installer (Task 8)
@@ -14,6 +15,7 @@
 // Paths are UTF-8 std::strings.
 
 #include "releases.hpp"
+#include "retire-rules.hpp"
 #include "version.hpp"
 
 #include <cstdint>
@@ -49,6 +51,11 @@ struct UpdaterSettings {
 	// Task 3.4: a per-machine update whose administrator prompt was declined. The automatic checks do not download it
 	// again (so Windows does not ask at every exit); "Check now" does, and clears it.
 	std::optional<CfVersion> declined;
+	// Task 4.3: the running version as the last release check saw it published as stable (not a prerelease); unset when
+	// it was listed as a prerelease, and kept as it was when the list did not show it. Gates the Electron Studio offer.
+	std::optional<CfVersion> stableVersion;
+	// Task 4.3: the answer to "Remove the older CertiFried Studio?" (retire-rules.hpp).
+	RetireAnswer electronRetire = RetireAnswer::None;
 };
 
 UpdaterSettings loadSettings(const std::string &updaterJsonPath); // defaults when missing or malformed

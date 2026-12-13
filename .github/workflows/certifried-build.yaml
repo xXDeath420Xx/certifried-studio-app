@@ -250,6 +250,15 @@ jobs:
           pwsh -NoProfile -File certifried/tests/app-wait-test.ps1 -Iscc $iscc
           if ($LASTEXITCODE -ne 0) { throw "installer wait test failed: $LASTEXITCODE" }
 
+      # Task 4.3: the uninstaller's "Remove my settings" on a made-up %APPDATA% (a test Setup and uninstaller that write
+      # nothing outside their temporary folder): the guard, off keeps the folder, on removes exactly that folder.
+      - name: Remove-my-settings test
+        run: |
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          pwsh -NoProfile -File certifried/tests/remove-settings-test.ps1 -Iscc $iscc
+          if ($LASTEXITCODE -ne 0) { throw "remove-my-settings test failed: $LASTEXITCODE" }
+
       - name: SHA256SUMS.txt
         run: |
           $lines = foreach ($f in @('${{ steps.installer.outputs.setup }}', '${{ steps.portable.outputs.zip }}')) {

@@ -50,3 +50,12 @@ The product name, executable, icons, window title, tray tooltip and version info
 - The About box keeps upstream's "Make a Contribution" and "Get Involved" links to obsproject.com under the heading "Support open-source software".
 
 The other roughly 50 "OBS" strings in `en-US.ini` are reviewed in stage 4.
+
+## Installer and user guide (Task 4.3, 2026-12-13)
+
+The installer's licence page shows the "Licence" section of `certifried/README.md`, then `COPYING`. Following the check above, it does **not** say "Built on OBS Studio": no published OBS Project wording allows that for a fork, so it is left out. What the licence page and the README do say about OBS is licence information and the non-affiliation statement the OBS Project's policy asks for ("It should be clear to users that your app or plugin is not part of OBS or developed by the OBS Project"):
+
+- "The parts derived from OBS Studio are licensed under GPL-2.0-or-later." (a licence notice the GPL requires);
+- "CertiFried Studio is not part of OBS Studio and is not made or endorsed by the OBS Project."
+
+`certifried/docs/user-guide.md` names OBS Studio only as the other program on the PC (copying its settings, never changing it) and OBS's websocket by its function. None of this is branding: the product name, icons and installer branding stay free of the OBS name and logo.

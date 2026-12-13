@@ -58,11 +58,15 @@
     - Task 4.1 fix round 1 (ruling C1, review I2): with the wizard not done in the folder Setup filled, the app opens it
       once by itself without the OBS copy; the plain accept-all run copies the plugin as the user (never the elevated
       helper) and applies the tier and hybrid MP4 to the app's profile;
-    - uninstalls with /VERYSILENT and asserts the app folder is gone and the settings stay;
+    - uninstalls with /VERYSILENT and asserts the app folder is gone and the settings stay, byte-identical ("Remove my
+      settings" off, Task 4.3);
     - Task 3.4, elevated only (CI's runner is; there it must run): installs with /ALLUSERS and asserts Program Files,
       Inno's uninstall entry in HKLM naming that folder, no per-user entry or folder, the all-users Start menu group,
       the settings and kept installer still per-user; Setup's wait matches a process in the Program Files folder;
       the uninstall removes the folder, the HKLM entry and the group and keeps the settings;
+    - Task 4.3: installs per-user again and uninstalls with /REMOVESETTINGS=1 ("Remove my settings" on): asserts
+      %APPDATA%\certifried-studio-app is gone, and %APPDATA%\obs-studio, %APPDATA%\CertiFried Studio and a folder named
+      certifried-studio-app-nearby are byte-identical;
     - asserts %APPDATA%\obs-studio and the Electron Studio folders are byte-identical
       before and after (Review Focus 4).
 
@@ -778,9 +782,14 @@ Remove-Item -LiteralPath $PluginTarget2 -Recurse -Force
 
 # ---------------------------------------------------------------- 6. uninstall
 
+# Task 4.3: "Remove my settings" off (a silent uninstall without /REMOVESETTINGS=1): the settings folder is kept,
+# byte-identical.
+$configBeforeUninstall = (Get-TreeHashes $ConfigDir) -join "`n"
+Check ($configBeforeUninstall -ne '') 'uninstall: the settings folder has files before the uninstall'
 $uninstaller = @(Get-ChildItem -LiteralPath $AppDir -File -Filter 'unins*.exe' | Sort-Object Name)
 Check ($uninstaller.Count -ge 1) 'uninstall: uninstaller exists' $AppDir
-$code = Invoke-Silently $uninstaller[0].FullName @('/VERYSILENT', '/NORESTART', "/LOG=`"$(Join-Path $LogDir 'cf-uninstall.log')`"")
+$uninstallLog = Join-Path $LogDir 'cf-uninstall.log'
+$code = Invoke-Silently $uninstaller[0].FullName @('/VERYSILENT', '/NORESTART', "/LOG=`"$uninstallLog`"")
 Check ($code -eq 0) 'uninstall: exit code 0' "exit code $code"
 
 # The uninstaller finishes in a second process; give it time to remove the folder.
@@ -789,6 +798,8 @@ while ((Test-Path -LiteralPath $AppDir) -and ((Get-Date) -lt $deadline)) { Start
 Check (-not (Test-Path -LiteralPath $AppDir)) 'uninstall: app folder removed' $AppDir
 Check (-not (Test-Path -LiteralPath $StartMenuGroup)) 'uninstall: Start menu group removed' $StartMenuGroup
 Check (Test-Path -LiteralPath (Join-Path $ConfigDir 'basic') -PathType Container) 'uninstall: settings kept (silent uninstall answers No)'
+Check (((Get-TreeHashes $ConfigDir) -join "`n") -ceq $configBeforeUninstall) 'uninstall, Remove my settings off: the settings folder is byte-identical'
+Check ((Get-Content -LiteralPath $uninstallLog -Raw).Contains('CertiFried: remove my settings: no')) 'uninstall, Remove my settings off: the log says so'
 
 # ---------------------------------------------------------------- 6b. install for all users (Task 3.4)
 
@@ -859,6 +870,39 @@ if (-not $isAdmin) {
     Check (-not (Test-Path -LiteralPath $PmGroup)) 'all users, uninstall: the all-users Start menu group is removed' $PmGroup
     Check (Test-Path -LiteralPath (Join-Path $ConfigDir 'basic') -PathType Container) 'all users, uninstall: the per-user settings are kept'
 }
+
+# ---------------------------------------------------------------- 6c. uninstall with "Remove my settings" on (Task 4.3)
+
+# A per-user install again, then a silent uninstall with /REMOVESETTINGS=1 (what ticking "Remove my settings" does):
+# exactly %APPDATA%\certifried-studio-app goes. %APPDATA%\obs-studio, %APPDATA%\CertiFried Studio and a folder whose name
+# only starts the same stay byte-identical.
+$NearbyDir = Join-Path $env:APPDATA 'certifried-studio-app-nearby'
+Write-Utf8 (Join-Path $NearbyDir 'sentinel.txt') 'must survive'
+$nearbyBefore = (Get-TreeHashes $NearbyDir) -join "`n"
+$obsBeforeRemove = (Get-TreeHashes $ObsDir) -join "`n"
+$electronConfigBeforeRemove = (Get-TreeHashes $ElectronConfigDir) -join "`n"
+$logRs = Join-Path $LogDir 'cf-install-remove-settings.log'
+$code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$logRs`"")
+Check ($code -eq 0) 'remove my settings: the per-user install exit code 0' "exit code $code"
+Check (Test-Path -LiteralPath $AppExe -PathType Leaf) 'remove my settings: installed again' $AppExe
+Stop-App
+Check (Test-Path -LiteralPath (Join-Path $ConfigDir 'basic') -PathType Container) 'remove my settings: the settings folder is there before the uninstall'
+$uninstaller = @(Get-ChildItem -LiteralPath $AppDir -File -Filter 'unins*.exe' | Sort-Object Name)
+Check ($uninstaller.Count -ge 1) 'remove my settings: uninstaller exists' $AppDir
+$uninstallRsLog = Join-Path $LogDir 'cf-uninstall-remove-settings.log'
+$code = Invoke-Silently $uninstaller[0].FullName @('/VERYSILENT', '/NORESTART', '/REMOVESETTINGS=1', "/LOG=`"$uninstallRsLog`"")
+Check ($code -eq 0) 'remove my settings: uninstall exit code 0' "exit code $code"
+$deadline = (Get-Date).AddSeconds(120)
+while (((Test-Path -LiteralPath $AppDir) -or (Test-Path -LiteralPath $ConfigDir)) -and ((Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 500 }
+Check (-not (Test-Path -LiteralPath $AppDir)) 'remove my settings: app folder removed' $AppDir
+Check (-not [System.IO.Directory]::Exists('\\?\' + $ConfigDir)) 'remove my settings: %APPDATA%\certifried-studio-app is gone (backups with long paths included)' $ConfigDir
+$uninstallRsText = Get-Content -LiteralPath $uninstallRsLog -Raw
+Check ($uninstallRsText.Contains('CertiFried: remove my settings: yes')) 'remove my settings: the log says it was asked for'
+Check ($uninstallRsText.Contains("CertiFried: settings folder removed: $ConfigDir")) 'remove my settings: the log names exactly that folder'
+Check (((Get-TreeHashes $ObsDir) -join "`n") -ceq $obsBeforeRemove) 'remove my settings: %APPDATA%\obs-studio is byte-identical'
+Check (((Get-TreeHashes $ElectronConfigDir) -join "`n") -ceq $electronConfigBeforeRemove) 'remove my settings: %APPDATA%\CertiFried Studio is byte-identical'
+Check (((Get-TreeHashes $NearbyDir) -join "`n") -ceq $nearbyBefore) 'remove my settings: %APPDATA%\certifried-studio-app-nearby is byte-identical'
+Remove-Item -LiteralPath $NearbyDir -Recurse -Force
 
 # ---------------------------------------------------------------- 7. untouched folders (Review Focus 4)
 

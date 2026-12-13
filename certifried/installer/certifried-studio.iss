@@ -19,7 +19,11 @@
 ;   - optionally registers the virtual camera with the packaged official .bat files (needs admin);
 ;   - warns, never blocks, when the Microsoft Visual C++ x64 runtime is missing or older than 14.44 (R24);
 ;   - Task 3.4: installs for all users into {autopf}\CertiFried Studio App (Program Files) when chosen in its dialog or
-;     with /ALLUSERS; the updater of such an install passes /ALLUSERS and Setup asks for administrator rights.
+;     with /ALLUSERS; the updater of such an install passes /ALLUSERS and Setup asks for administrator rights;
+;   - Task 4.3: the welcome page says what Windows SmartScreen shows for this unsigned Setup; the licence page shows the
+;     licence section of certifried/README.md, then COPYING (no "Built on OBS Studio": certifried/BRANDING.md);
+;     the uninstaller asks with a "Remove my settings" checkbox, unchecked by default, and when it is ticked (or a
+;     silent uninstall has /REMOVESETTINGS=1) deletes exactly %APPDATA%\certifried-studio-app (remove-settings.iss).
 ; Folder copies use Windows' robocopy, which handles paths over 260 characters (the obs-browser profile
 ; goes deeper than that inside a backup).
 ; It never writes to %APPDATA%\obs-studio, %APPDATA%\CertiFried Studio or
@@ -66,6 +70,8 @@ OutputDir=out\installer
 OutputBaseFilename=CertiFried-Studio-{#AppVersion}-Setup
 SetupIconFile=certifried\branding\app.ico
 LicenseFile=COPYING
+; Task 4.3: the welcome page carries the SmartScreen help (InitializeWizard sets its text).
+DisableWelcomePage=no
 PrivilegesRequired=lowest
 ; Task 3.4 (spec 10.1): an optional install for all users into Program Files, chosen in Setup's own dialog or with
 ; /ALLUSERS (Setup then asks Windows for administrator rights itself). Without it nothing changes: per-user, no prompt,
@@ -134,6 +140,7 @@ Type: filesandordirs; Name: "{app}\studio-engine"
 Type: dirifempty; Name: "{app}"
 
 #include "app-wait.iss"
+#include "remove-settings.iss"
 
 [Code]
 const
@@ -434,6 +441,17 @@ begin
     Log('VC++ runtime check: OK');
 end;
 
+{ Task 4.3: the welcome page's text, with the SmartScreen help (spec: unsigned builds; the installer page says so
+  plainly). The arrow is #$2192 so this script stays plain ASCII. }
+function WelcomeText: String;
+begin
+  Result := 'This will install CertiFried Studio {#AppVersion} on your computer.' + #13#10#13#10 +
+    'Windows may show ''Windows protected your PC''. Click More info ' + #$2192 + ' Run anyway. ' +
+    'CertiFried Studio is free and not code-signed.' + #13#10#13#10 +
+    'It installs next to OBS Studio and the older CertiFried Studio app, and changes neither of them.' + #13#10#13#10 +
+    'Click Next to continue, or Cancel to exit Setup.';
+end;
+
 { The licence page shows the licence section of certifried/README.md, then COPYING. }
 function ReadmeLicenceSection(const Readme: String): String;
 var
@@ -457,6 +475,7 @@ var
   Readme, Copying, Notice, Text: String;
 begin
   AppWaitInitializeWizard;
+  WizardForm.WelcomeLabel2.Caption := WelcomeText;
   try
     ExtractTemporaryFile('README.md');
     ExtractTemporaryFile('COPYING');
@@ -1101,17 +1120,86 @@ begin
   end;
 end;
 
+{ Task 4.3: only ever %APPDATA%\certifried-studio-app, from the real per-user %APPDATA% (remove-settings.iss refuses
+  an empty one, a drive root and anything that does not end in \certifried-studio-app, and logs why). }
 procedure RemoveSettingsFolder;
-var
-  Dir: String;
 begin
-  Dir := SettingsDir;
-  { Only ever this exact folder: never obs-studio, CertiFried Studio (Electron) or anything else. }
-  if CompareText(ExtractFileName(Dir), ConfigFolderName) <> 0 then
+  if not RemoveSettingsFolderIn(ExpandConstant('{userappdata}')) and not UninstallSilent then
+    MsgBox('Some of your CertiFried Studio settings could not be removed. The uninstall log says which.',
+      mbInformation, MB_OK);
+end;
+
+{ Task 4.3: the uninstaller's question, as a "Remove my settings" checkbox, unchecked by default. Closing the window
+  keeps the settings too. CreateCustomForm's prototype changed in Inno Setup 6.6.0 (it scales the size itself since). }
+function AskRemoveSettings: Boolean;
+var
+  Form: TSetupForm;
+  Msg: TNewStaticText;
+  Box: TNewCheckBox;
+  OkButton: TNewButton;
+  Dir, Why: String;
+begin
+  Result := False;
+  Why := SettingsRemovalRefusal(ExpandConstant('{userappdata}'), Dir);
+  if Why <> '' then begin
+    Log('CertiFried: not offering to remove the settings: ' + Why);
     Exit;
-  Log('Removing settings folder ' + Dir);
-  if not DelTree(Dir, True, True, True) then
-    Log('Could not fully remove ' + Dir);
+  end;
+  if not DirExists(Dir) then begin
+    Log('CertiFried: no settings folder at ' + Dir + '; nothing to ask');
+    Exit;
+  end;
+#if Ver >= EncodeVer(6, 6, 0)
+  Form := CreateCustomForm(460, 200, False, True);
+#else
+  Form := CreateCustomForm;
+  Form.ClientWidth := ScaleX(460);
+  Form.ClientHeight := ScaleY(200);
+#endif
+  try
+    Form.Caption := 'Uninstall CertiFried Studio';
+
+    Msg := TNewStaticText.Create(Form);
+    Msg.Parent := Form;
+    Msg.Left := ScaleX(12);
+    Msg.Top := ScaleY(12);
+    Msg.Width := Form.ClientWidth - ScaleX(24);
+    Msg.AutoSize := False;
+    Msg.WordWrap := True;
+    Msg.Height := ScaleY(110);
+    Msg.Caption := 'CertiFried Studio is being removed. Your settings (scenes, profiles, Studio settings and ' +
+      'backups) stay unless you tick the box below. Ticking it deletes this folder:' + #13#10 + Dir + #13#10#13#10 +
+      'OBS Studio and the older CertiFried Studio app are not changed either way.';
+
+    Box := TNewCheckBox.Create(Form);
+    Box.Parent := Form;
+    Box.Left := ScaleX(12);
+    Box.Top := Msg.Top + Msg.Height + ScaleY(8);
+    Box.Width := Form.ClientWidth - ScaleX(24);
+    Box.Height := ScaleY(17);
+    Box.Caption := 'Remove my settings';
+    Box.Checked := False;
+
+    OkButton := TNewButton.Create(Form);
+    OkButton.Parent := Form;
+    OkButton.Caption := 'Continue';
+    OkButton.Width := Form.CalculateButtonWidth([OkButton.Caption]);
+    OkButton.Height := ScaleY(23);
+    OkButton.Left := Form.ClientWidth - OkButton.Width - ScaleX(12);
+    OkButton.Top := Form.ClientHeight - OkButton.Height - ScaleY(12);
+    OkButton.ModalResult := mrOk;
+    OkButton.Default := True;
+
+    Form.ActiveControl := OkButton;
+#if Ver >= EncodeVer(6, 6, 0)
+    Form.FlipAndCenterIfNeeded(True, UninstallProgressForm, False);
+#else
+    Form.FlipSizeAndCenterIfNeeded(True, UninstallProgressForm, False);
+#endif
+    Result := (Form.ShowModal = mrOk) and Box.Checked;
+  finally
+    Form.Free;
+  end;
 end;
 
 { Task 2.8: the app's own "Start with Windows" entry and the certifried-studio link registration, each only while it
@@ -1139,13 +1227,13 @@ begin
   if CurUninstallStep = usUninstall then begin
     UnregisterVirtualCamIfOurs;
     RemoveOurLoginItemAndLinks;
-    RemoveSettingsOnUninstall := False;
-    { A silent uninstall keeps the settings and never waits on a question. }
-    if not UninstallSilent then
-      RemoveSettingsOnUninstall := MsgBox('Also remove my CertiFried Studio settings?' + #13#10#13#10 +
-        'This deletes ' + SettingsDir + ' (scenes, profiles, backups). ' +
-        'OBS Studio and its settings are not changed either way.',
-        mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+    { Task 4.3: a "Remove my settings" checkbox, unchecked by default. A silent uninstall never asks: it keeps the
+      settings unless its command line says /REMOVESETTINGS=1. }
+    if UninstallSilent then
+      RemoveSettingsOnUninstall := RemoveSettingsRequestedOnCmdLine
+    else
+      RemoveSettingsOnUninstall := AskRemoveSettings;
+    Log('CertiFried: remove my settings: ' + YesNo(RemoveSettingsOnUninstall));
   end
   else if CurUninstallStep = usPostUninstall then begin
     if RemoveSettingsOnUninstall then

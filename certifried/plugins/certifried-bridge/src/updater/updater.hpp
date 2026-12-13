@@ -13,6 +13,7 @@
 // are dropped instead of acting on a state that no longer exists.
 
 #include "releases.hpp"
+#include "retire-rules.hpp"
 #include "update-store.hpp"
 #include "version.hpp"
 
@@ -25,6 +26,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <vector>
 
 class QFile;
 class QNetworkAccessManager;
@@ -65,6 +67,12 @@ public:
 	QString status() const { return status_; }
 	static QString releasesPageUrl();
 
+	// Task 4.3 (retire-rules.hpp): the running version was listed as a stable release (not a prerelease) by a check,
+	// and the person's answer to "Remove the older CertiFried Studio?" (saved at once).
+	bool runningIsStable() const;
+	RetireAnswer electronRetireAnswer() const { return settings_.electronRetire; }
+	void setElectronRetireAnswer(RetireAnswer answer);
+
 	// Task 3.4: installed for all users (Program Files): updates ask Windows for administrator rights at exit, and
 	// rollback never goes below kMinAllUsersVersion.
 	bool allUsersInstall() const { return allUsers_; }
@@ -93,6 +101,7 @@ private:
 	void startCheck(bool manual);
 	QString readyText(const CfVersion &version) const;
 	void handleReleases(QNetworkReply *reply);
+	void noteRunningRelease(const std::vector<ReleaseInfo> &releases);
 	void download(const ReleaseInfo &release);
 	void finishDownload(QNetworkReply *reply);
 	void finalizeDownload(const ReleaseInfo &release, const QString &partPath, bool hashOk);

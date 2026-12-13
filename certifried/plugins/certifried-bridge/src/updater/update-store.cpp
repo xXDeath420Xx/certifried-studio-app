@@ -161,6 +161,8 @@ UpdaterSettings loadSettings(const std::string &updaterJsonPath)
 
 	s.skipThrough = parseVersion(stringField(*j, "skipThrough"));
 	s.declined = parseVersion(stringField(*j, "declined"));
+	s.stableVersion = parseVersion(stringField(*j, "stableVersion"));
+	s.electronRetire = parseRetireAnswer(stringField(*j, "electronRetire"));
 	return s;
 }
 
@@ -172,6 +174,12 @@ bool saveSettings(const std::string &updaterJsonPath, const UpdaterSettings &s)
 	}
 	if (s.declined) {
 		j["declined"] = formatVersion(*s.declined);
+	}
+	if (s.stableVersion) {
+		j["stableVersion"] = formatVersion(*s.stableVersion);
+	}
+	if (s.electronRetire != RetireAnswer::None) {
+		j["electronRetire"] = retireAnswerName(s.electronRetire);
 	}
 	return writeJsonFile(updaterJsonPath, j);
 }

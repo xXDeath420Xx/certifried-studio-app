@@ -456,6 +456,38 @@ void Updater::setChannel(Channel channel)
 	startCheck(/*manual=*/true);
 }
 
+// Task 4.3: whether the running version is published as stable (gates the Electron Studio offer). Kept in updater.json,
+// so the offer does not depend on a check having run in this session; a version the list does not show keeps what was
+// known.
+void Updater::noteRunningRelease(const std::vector<ReleaseInfo> &releases)
+{
+	const std::optional<bool> stable = releasedAsStable(releases, current_);
+	if (!stable) {
+		return;
+	}
+	const std::optional<CfVersion> next = *stable ? std::optional<CfVersion>(current_) : std::nullopt;
+	const bool changed = next.has_value() != settings_.stableVersion.has_value() ||
+			     (next && compareVersions(*next, *settings_.stableVersion) != 0);
+	if (changed) {
+		settings_.stableVersion = next;
+		saveSettings();
+		blog(LOG_INFO, "[certifried-bridge] the running version %s is published as %s",
+		     formatVersion(current_).c_str(), *stable ? "stable" : "a prerelease");
+	}
+}
+
+bool Updater::runningIsStable() const
+{
+	return settings_.stableVersion && compareVersions(*settings_.stableVersion, current_) == 0;
+}
+
+void Updater::setElectronRetireAnswer(RetireAnswer answer)
+{
+	settings_.electronRetire = answer;
+	saveSettings();
+	blog(LOG_INFO, "[certifried-bridge] older CertiFried Studio: answered \"%s\"", retireAnswerName(answer));
+}
+
 void Updater::checkNow()
 {
 	// The person asked: a version whose administrator prompt was declined (Task 3.4) is offered again.
@@ -510,6 +542,7 @@ void Updater::handleReleases(QNetworkReply *reply)
 	}
 
 	const auto releases = parseReleases(body.toStdString());
+	noteRunningRelease(releases);
 	auto update = pickUpdate(releases, current_, settings_.channel);
 
 	// After a rollback, the version rolled back from (and anything older) is not offered again.

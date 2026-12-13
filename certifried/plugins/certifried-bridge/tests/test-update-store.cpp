@@ -87,6 +87,25 @@ int main()
 	CHECK(loaded.channel == cf::Channel::Beta);
 	CHECK(loaded.lastCheck == 1765400000);
 	CHECK(isVersion(loaded.skipThrough, "33.0.3-cf.6"));
+	// Task 4.3: nothing known about the running version, and no answer about Electron Studio, by default.
+	CHECK(!loaded.stableVersion && loaded.electronRetire == cf::RetireAnswer::None);
+	// Task 4.3: the version last seen published as stable, and the answer about the older Electron Studio.
+	s.stableVersion = v5;
+	s.electronRetire = cf::RetireAnswer::Kept;
+	CHECK(cf::saveSettings(settingsPath, s));
+	const auto loaded2 = cf::loadSettings(settingsPath);
+	CHECK(isVersion(loaded2.stableVersion, "33.0.3-cf.5"));
+	CHECK(loaded2.electronRetire == cf::RetireAnswer::Kept);
+	CHECK(loaded2.channel == cf::Channel::Beta && isVersion(loaded2.skipThrough, "33.0.3-cf.6"));
+	s.electronRetire = cf::RetireAnswer::Removed;
+	s.stableVersion.reset();
+	CHECK(cf::saveSettings(settingsPath, s));
+	const auto loaded3 = cf::loadSettings(settingsPath);
+	CHECK(!loaded3.stableVersion && loaded3.electronRetire == cf::RetireAnswer::Removed);
+	// Wrong types or unknown words read as nothing known / not answered.
+	writeFile(settingsPath, R"({"channel":"stable","lastCheck":1,"stableVersion":5,"electronRetire":"maybe"})");
+	const auto odd = cf::loadSettings(settingsPath);
+	CHECK(!odd.stableVersion && odd.electronRetire == cf::RetireAnswer::None);
 	writeFile(settingsPath, "{broken");
 	CHECK(cf::loadSettings(settingsPath).channel == cf::Channel::Stable);
 	CHECK(std::string(cf::channelName(cf::Channel::Stable)) == "stable");

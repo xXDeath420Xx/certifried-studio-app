@@ -1,11 +1,16 @@
 #include "updates-dialog.hpp"
 
+#include "electron-retire.hpp"
+#include "retire-rules.hpp"
 #include "updater.hpp"
+
+#include <obs-module.h>
 
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMessageBox>
@@ -15,7 +20,26 @@
 
 namespace cf {
 
-UpdatesDialog::UpdatesDialog(Updater *updater, QWidget *parent) : QDialog(parent), updater_(updater)
+namespace {
+
+constexpr const char *kRetireTitle = "Remove the older CertiFried Studio?";
+
+// A Qt slot body: nothing may escape into Qt's event loop.
+template<typename F> void guarded(const char *what, F &&f)
+{
+	try {
+		f();
+	} catch (...) {
+		blog(LOG_WARNING, "[certifried-bridge] updates dialog: %s failed (unexpected error)", what);
+	}
+}
+
+} // namespace
+
+UpdatesDialog::UpdatesDialog(Updater *updater, QWidget *parent, std::function<void()> electronRemoved)
+	: QDialog(parent),
+	  updater_(updater),
+	  electronRemoved_(std::move(electronRemoved))
 {
 	setWindowTitle(QStringLiteral("CertiFried updates"));
 	setAttribute(Qt::WA_DeleteOnClose);
@@ -48,7 +72,29 @@ UpdatesDialog::UpdatesDialog(Updater *updater, QWidget *parent) : QDialog(parent
 
 	auto *close = new QDialogButtonBox(QDialogButtonBox::Close, this);
 
+	// Task 4.3: the one-time offer to remove the older Electron Studio (hidden unless retireOffer says Show).
+	retire_ = new QFrame(this);
+	retire_->setFrameShape(QFrame::StyledPanel);
+	auto *retireTitle = new QLabel(QStringLiteral("<b>%1</b>").arg(QString::fromUtf8(kRetireTitle)), retire_);
+	auto *retireText = new QLabel(
+		QStringLiteral("This app now does everything the older CertiFried Studio app did. Remove uninstalls the "
+			       "older app from this PC; its settings folder stays. Keep leaves it installed. Either way, "
+			       "you won't be asked again."),
+		retire_);
+	retireText->setWordWrap(true);
+	auto *removeOld = new QPushButton(QStringLiteral("Remove"), retire_);
+	auto *keepOld = new QPushButton(QStringLiteral("Keep"), retire_);
+	auto *retireButtons = new QHBoxLayout();
+	retireButtons->addStretch(1);
+	retireButtons->addWidget(removeOld);
+	retireButtons->addWidget(keepOld);
+	auto *retireLayout = new QVBoxLayout(retire_);
+	retireLayout->addWidget(retireTitle);
+	retireLayout->addWidget(retireText);
+	retireLayout->addLayout(retireButtons);
+
 	auto *layout = new QVBoxLayout(this);
+	layout->addWidget(retire_);
 	layout->addWidget(version);
 	layout->addLayout(form);
 	layout->addWidget(status_);
@@ -65,9 +111,14 @@ UpdatesDialog::UpdatesDialog(Updater *updater, QWidget *parent) : QDialog(parent
 	connect(updater_, &Updater::statusChanged, this, [this](const QString &text) {
 		status_->setText(text);
 		refreshRollback();
+		// A check may just have seen this version published as stable.
+		guarded("the older-app offer", [this]() { refreshRetire(); });
 	});
+	connect(removeOld, &QPushButton::clicked, this, [this]() { guarded("Remove", [this]() { onRetireRemove(); }); });
+	connect(keepOld, &QPushButton::clicked, this, [this]() { guarded("Keep", [this]() { onRetireKeep(); }); });
 
 	refreshRollback();
+	guarded("the older-app offer", [this]() { refreshRetire(); });
 	setMinimumWidth(460);
 }
 
@@ -98,6 +149,56 @@ void UpdatesDialog::refreshRollback()
 					  .arg(min));
 		rollback_->setEnabled(false);
 	}
+}
+
+void UpdatesDialog::refreshRetire()
+{
+	const bool stable = updater_->runningIsStable();
+	const RetireAnswer answer = updater_->electronRetireAnswer();
+	// The registry is read only when the answer could still be Show.
+	const bool installed = stable && answer == RetireAnswer::None && !findElectronUninstaller().empty();
+	retire_->setVisible(retireOffer(stable, answer, installed) == RetireOffer::Show);
+}
+
+// Runs the older app's uninstaller only now, after the click, and never while that app runs (it is quit from its tray).
+void UpdatesDialog::onRetireRemove()
+{
+	const QString title = QString::fromUtf8(kRetireTitle);
+	switch (startElectronUninstall()) {
+	case RetireStart::Started:
+		updater_->setElectronRetireAnswer(RetireAnswer::Removed);
+		retire_->setVisible(false);
+		if (electronRemoved_) {
+			electronRemoved_();
+		}
+		QMessageBox::information(this, title,
+					 QStringLiteral("The older CertiFried Studio is being removed in the background. "
+							"Its settings folder stays where it was."));
+		break;
+	case RetireStart::Running:
+		QMessageBox::information(this, title,
+					 QStringLiteral("The older CertiFried Studio is running, so it was not removed. "
+							"Quit it from its tray icon (right-click it, then Quit), then click "
+							"Remove again."));
+		break;
+	case RetireStart::NotInstalled:
+		retire_->setVisible(false);
+		QMessageBox::information(this, title, QStringLiteral("The older CertiFried Studio is no longer installed."));
+		break;
+	case RetireStart::Failed:
+	default:
+		// Nothing is remembered, so the offer stays for another try.
+		QMessageBox::warning(this, title,
+				     QStringLiteral("Windows could not start the older CertiFried Studio's uninstaller. "
+						    "You can remove it in Windows Settings > Apps > Installed apps."));
+		break;
+	}
+}
+
+void UpdatesDialog::onRetireKeep()
+{
+	updater_->setElectronRetireAnswer(RetireAnswer::Kept);
+	retire_->setVisible(false);
 }
 
 void UpdatesDialog::onRollback()

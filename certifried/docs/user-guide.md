@@ -1,0 +1,145 @@
+# CertiFried Studio user guide
+
+CertiFried Studio is one app for streaming and recording, with CertiFried Studio's tools built in: the Studio dock, voice commands, sounds, a performance check and safe updates. This guide covers what you need day to day.
+
+Contents:
+
+1. [Install](#install)
+2. [The first run](#the-first-run)
+3. [The Studio dock](#the-studio-dock)
+4. [Voice commands: choosing the microphone](#voice-commands-choosing-the-microphone)
+5. [Sounds](#sounds)
+6. [The Performance dock](#the-performance-dock)
+7. [Diagnostics file](#diagnostics-file)
+8. [Updates and rolling back](#updates-and-rolling-back)
+9. [The Veyra source](#the-veyra-source)
+10. [The older CertiFried Studio app](#the-older-certifried-studio-app)
+11. [Uninstall](#uninstall)
+12. [Where things are kept](#where-things-are-kept)
+
+## Install
+
+Download `CertiFried-Studio-<version>-Setup.exe` from the [releases page](https://github.com/xXDeath420Xx/certifried-studio-app/releases) and run it.
+
+**Windows may show "Windows protected your PC".** Click **More info**, then **Run anyway**. CertiFried Studio is free and not code-signed, so Windows does not know it yet. Setup's first page says the same.
+
+What Setup asks:
+
+- **Copy my OBS Studio settings.** If OBS Studio is on this PC, Setup can copy its scenes, profiles, plugin settings and scripts into CertiFried Studio. They are copied, never moved: OBS Studio itself is not changed and keeps working as before. This box is ticked on a first install and unticked when you install again.
+- **Register the virtual camera.** Only if you need CertiFried Studio's virtual camera. Windows asks for administrator rights. If a virtual camera is already registered on this PC (for example by OBS Studio), the box is greyed out because it is not needed.
+- **Who to install for.** By default Setup installs for you only, with no administrator prompt, into `%LOCALAPPDATA%\Programs\CertiFried Studio App`. You can also choose to install for all users (into Program Files); Windows then asks for administrator rights. Your settings stay your own either way.
+
+If Setup says the Microsoft Visual C++ Redistributable is missing, install it from the link Setup shows. Setup carries on either way, but the app may not start without it.
+
+After Setup, start the app from the Start menu: **CertiFried Studio (new)** > **CertiFried Studio**.
+
+CertiFried Studio and the older CertiFried Studio app never run at the same time. If the older app is running, the new one says so and does not start: quit the older app from its tray icon (right-click it, then **Quit**) and start the new one again. The new app uses the same pairing as the older one, so you do not need to pair again.
+
+### Portable copy
+
+Each release also has `CertiFried-Studio-<version>-Portable.zip`. It has the same Studio engine and performance guard as the installed app. Unzip it into a folder you can write to (not Program Files) and run `bin\64bit\certifried-studio.exe`. A portable copy keeps all of its settings in the `config` folder inside that folder, and changes nothing else on the PC. To move to a newer portable copy, unzip the new zip into a new folder and copy your `config` folder across.
+
+## The first run
+
+The first time CertiFried Studio starts, a short setup opens (**Welcome to CertiFried Studio**). You can run it again at any time from **Tools > CertiFried Studio > Run the first-run wizard again…**.
+
+1. **Bring over your OBS Studio setup.** Copies your OBS Studio scenes, profiles, plugin settings and scripts, and offers to copy the plugins you added to OBS Studio. Nothing is moved: OBS Studio is not changed. If Setup already copied your settings, this page says so.
+2. **Bring over CertiFried Studio.** Shows what was brought over from the older CertiFried Studio app (your Studio settings and pairing).
+3. **Best settings for this PC.** The performance check suggests settings for your graphics card and encoder. Choose **Apply these settings** to use them, or **Skip (keep the current settings)**. Skip is the default, so nothing changes unless you choose Apply.
+4. **Recordings.** If your profile records to plain MP4, the app offers **Record to hybrid MP4 (recommended)**. A plain MP4 file cannot be opened after a crash or a forced restart; a hybrid MP4 file can, and it plays everywhere MP4 does. **Keep plain MP4** leaves it as it is.
+
+When you click **Finish**, the app first backs up its settings folder. Then it closes and opens again by itself to bring your settings in. When it is back, a short summary shows what was done.
+
+## The Studio dock
+
+The **CertiFried Studio** dock is Studio, inside the app: status, activity, sounds, hotkeys, triggers, voice, lights, heart rate, audio, apps, games, tools and settings, as in the older app. The first time, it opens as a floating window over the main window. Drag it where you like; after that it stays where you put it. If you closed it, open it again from the **Docks** menu.
+
+While Studio starts or restarts, the dock shows a short message such as "Studio is starting…". Your stream and recording keep going while Studio restarts; you do not need to do anything.
+
+Your CertiFried chat, activity and controls docks come from the server. They keep the places of the docks they replace, so your layout stays as it was. If one shows **Set up CertiFried docks** or **Reconnect docks**, click it to connect it again.
+
+Other devices can't control the app through OBS's websocket unless you allow it: **Tools > CertiFried Studio > Allow other devices to control the app (websocket)**. It takes effect after you restart the app.
+
+## Voice commands: choosing the microphone
+
+Voice commands listen to one of your audio sources in the app. Choose it in the Studio dock: **Voice** tab > **Microphone**. The list shows your audio sources, microphones first. If you do not choose one, Studio uses your **Mic/Aux** source, or else your first microphone.
+
+- Voice commands hear the microphone even when it is muted in the mixer, so you can mute yourself on stream and still give commands.
+- If you rename or remove the chosen source, voice commands stop and Studio says the microphone is off. They start again by themselves when a source with that name is back.
+- If no sound at all comes from the microphone for 3 seconds (for example, it was unplugged), Studio says the microphone was lost.
+
+## Sounds
+
+Studio's sounds (alerts, hotkey sounds and voice command feedback) are played by the app itself. Choose where they play in the Studio dock: **Sounds** tab > **Output device**. **Windows default** follows Windows' own choice.
+
+If the chosen device is unplugged or stops working while a sound plays, the sound carries on through Windows' default device, and the next sounds play there too until your device is back.
+
+## The Performance dock
+
+The **Performance** dock watches the stream and the PC while you use the app:
+
+- A coloured status line: green when all is well, amber when something is holding the stream back, red when the stream or recording is losing frames.
+- What is wrong, in plain words, and a button for each fix that can help. A fix that needs the stream or recording stopped says "Available after you stop." while you are live.
+- Windows checks (hardware-accelerated GPU scheduling, Game Mode, Game Bar, power and Storage Sense), each with a button that opens the right Windows settings page. The app never changes Windows settings itself.
+- A line about the PC and its live numbers.
+
+If frames are late because a game takes the graphics card, the dock may offer **Graphics priority** with **Restart elevated**: the app closes and starts again as administrator, which lets it raise its graphics priority. Windows asks you each time.
+
+The **Tools > Performance guard** menu has:
+
+- **Auto-fix while live**: applies only the fixes that are safe while live, one step every 30 seconds while a problem lasts, and undoes them after 5 minutes without problems. It is off until you turn it on.
+- **Third-party plugins...**: the plugins that did not come with the app, and any that were named in a recent crash.
+
+**A scene uses a plugin you turned off.** If you turned a plugin off in **Tools > Plugin Manager** and a scene uses it, the app tells you when the scene collection loads, for example: "Scene 'Gaming' uses Move Transition, which is turned off. Turn it back on in Tools → Plugin Manager." Nothing is turned on or off for you.
+
+Notices from the performance check appear as Windows notifications from the app's tray icon (or, without a tray icon, as a small note in the corner of the main window). They never take focus from your game.
+
+## Diagnostics file
+
+If something goes wrong and someone asks for details, use **Help > Create diagnostics file...**. It makes a zip on your Desktop with recent app and Studio logs, the performance check's numbers, the list of loaded plugins, and your graphics card, driver and Windows version. Passwords, stream keys, tokens and your private words are removed first. Nothing is sent anywhere: you decide whether to send the file to anyone.
+
+## Updates and rolling back
+
+Open **Tools > CertiFried updates…**.
+
+- **Update channel:** **Stable** (the default) or **Beta (early builds)**.
+- The app checks for updates every 6 hours, or when you click **Check now**. A new version downloads in the background and is checked against its published checksum. It installs when you close the app, and the app opens again by itself.
+- Before every update, Setup backs up your settings folder (the newest 5 backups are kept). If the backup fails, the update stops and nothing changes; the app tells you at the next start.
+
+**Rolling back.** The app keeps the installers of the last few versions you installed (the newest 3). If an update causes trouble, click **Roll back to <version>** in the same window. The kept installer is checked first; the rollback then runs when you close the app, and the app opens again on the earlier version. After a rollback, the version you rolled back from (and anything older) is not offered again; the next newer version is. Rollback is only offered to versions that can back up your settings safely, so very early betas are not offered. If there is nothing to roll back to, the window says why.
+
+## The Veyra source
+
+The Veyra source arrives in a later beta. It will show the picture from your own Veyra install directly in a scene, without the virtual camera in between. It will be optional and off until you add it, and it will only be offered when your graphics card supports it and the performance check says the PC has room for it. This section will explain how to set it up when it arrives.
+
+## The older CertiFried Studio app
+
+The new app does everything the older CertiFried Studio app did, and at its first start it brings over your Studio settings and pairing from the older app. Keep the older app installed as a fallback for as long as you like; the two never run at the same time.
+
+Once you are on a stable (non-beta) version, **Tools > CertiFried updates…** asks once: **Remove the older CertiFried Studio?**
+
+- **Remove** runs the older app's own uninstaller in the background. Quit the older app from its tray icon first; if it is running, the app tells you and removes nothing. The older app's settings folder stays.
+- **Keep** leaves it installed.
+
+Either way, you are not asked again. You can still remove the older app later in **Windows Settings > Apps > Installed apps**.
+
+## Uninstall
+
+Uninstall CertiFried Studio from **Windows Settings > Apps > Installed apps** (it is listed as **CertiFried Studio (new)**), or from the Start menu: **CertiFried Studio (new)** > **Uninstall CertiFried Studio**.
+
+The uninstaller asks whether to **Remove my settings**. The box is not ticked, so your settings stay unless you tick it: install again later and everything is as you left it. If you tick it, the uninstaller deletes your CertiFried Studio settings folder (`%APPDATA%\certifried-studio-app`, with its backups) and nothing else.
+
+Either way, the uninstaller never changes OBS Studio or its settings, and never changes the older CertiFried Studio app or its settings.
+
+## Where things are kept
+
+| What | Where |
+|------|-------|
+| The app (installed for you) | `%LOCALAPPDATA%\Programs\CertiFried Studio App` |
+| The app (installed for all users) | `C:\Program Files\CertiFried Studio App` |
+| Your settings | `%APPDATA%\certifried-studio-app` |
+| Settings backups (newest 5) | `%APPDATA%\certifried-studio-app\backups` |
+| A portable copy's settings | the `config` folder inside the portable folder |
+| Diagnostics files | your Desktop |
+
+The app sends nothing about you anywhere: no analytics, no telemetry and no install id.

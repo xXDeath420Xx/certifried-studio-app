@@ -64,6 +64,8 @@ target_sources(
     src/updater/detached-start.hpp
     src/updater/releases.cpp
     src/updater/releases.hpp
+    src/updater/retire-rules.cpp
+    src/updater/retire-rules.hpp
     src/updater/update-store.cpp
     src/updater/update-store.hpp
     src/updater/version.cpp
@@ -137,6 +139,8 @@ target_sources(
     src/smoke/smoke-vendor.hpp
     src/tray/tray-items.cpp
     src/tray/tray-items.hpp
+    src/updater/electron-retire.cpp
+    src/updater/electron-retire.hpp
     src/updater/updater.cpp
     src/updater/updater.hpp
     src/updater/updates-dialog.cpp

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Builds the portable zip: the package tree plus an empty portable_mode.txt at its root (OBS checks
-// BASE_PATH "/portable_mode.txt"), without debug symbols or package bookkeeping files.
+// BASE_PATH "/portable_mode.txt"), without debug symbols or package bookkeeping files. It is made from the same package
+// as the installer, so it carries the same Studio engine (studio-engine/) and performance guard; a package without them
+// is refused (Task 4.3). With portable_mode.txt, OBS keeps every setting under config\ next to the app.
 //   node certifried/installer/make-portable.mjs --package out/package --out out/installer [--version <v>]
 // Writes <out>/CertiFried-Studio-<v>-Portable.zip. The version defaults to certifried-manifest.json's.
 // Uses Windows tar.exe (bsdtar, %SystemRoot%\System32\tar.exe): tar -a -c -f <zip>. Zero dependencies.
@@ -13,6 +15,26 @@ import { spawnSync } from 'node:child_process';
 export const VERSION_RE = /^\d+\.\d+\.\d+-cf\.\d+$/;
 export const PORTABLE_MARKER = 'portable_mode.txt';
 const STAGING_PREFIX = '.portable-staging-';
+
+// Task 4.3: what the portable zip must carry, as the installer does (package-relative, forward slashes; a trailing
+// slash means a folder). Every core\ module stays too: nothing under core/ is ever left out (isExcludedFromPortable
+// drops only .pdb files and the bookkeeping files at the root).
+export const PORTABLE_REQUIRED = [
+  'bin/64bit/certifried-studio.exe',
+  'studio-engine/node.exe',
+  'studio-engine/app/',
+  'obs-plugins/64bit/certifried-bridge.dll',
+  'obs-plugins/64bit/performance-guard.dll',
+];
+
+// The PORTABLE_REQUIRED entries missing from the package folder pkg.
+export function missingFromPackage(pkg) {
+  return PORTABLE_REQUIRED.filter((rel) => {
+    const p = join(pkg, ...rel.replace(/\/$/, '').split('/'));
+    if (!existsSync(p)) return true;
+    return rel.endsWith('/') ? !statSync(p).isDirectory() : !statSync(p).isFile();
+  });
+}
 
 // Files at the package root that are build bookkeeping, not part of the app. portable_mode.txt is
 // listed so a stray copy in the package never shadows the empty one this script adds.
@@ -68,6 +90,8 @@ export function makePortable({ packageDir, outDir, version }) {
   if (!existsSync(join(pkg, 'bin', '64bit', 'certifried-studio.exe'))) throw new Error(`not a package (no bin/64bit/certifried-studio.exe): ${pkg}`);
   // A smoke or portable run leaves config/ (with credentials) and portable_mode.txt behind; never ship those.
   if (existsSync(join(pkg, 'config')) || existsSync(join(pkg, PORTABLE_MARKER))) throw new Error(`package contains config/ or ${PORTABLE_MARKER} (a dirty run directory); rebuild it: ${pkg}`);
+  const missing = missingFromPackage(pkg);
+  if (missing.length > 0) throw new Error(`package is missing ${missing.join(', ')}: the portable zip must carry the same Studio engine and performance guard as the installer: ${pkg}`);
   if (version === undefined) {
     const manifest = join(pkg, 'certifried-manifest.json');
     if (!existsSync(manifest)) throw new Error('no --version given and no certifried-manifest.json in the package');

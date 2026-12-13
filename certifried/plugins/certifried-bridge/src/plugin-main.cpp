@@ -55,6 +55,7 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QThread>
+#include <QTimer>
 #include <QUrl>
 
 #include <algorithm>
@@ -153,6 +154,46 @@ void onUi(std::function<void()> fn)
 		Qt::QueuedConnection);
 }
 
+std::wstring appExe();
+bool portableMode();
+
+// Task 4.3: the older Electron Studio's uninstaller was started from the updates dialog. Its uninstall removes the
+// certifried-studio:// link registration it made, so once it is gone (checked every 2 s, for at most 5 minutes) the
+// links are put back on this app by the start-time rule (registerLinksAtStart: installed copies only, and only when
+// Electron Studio is no longer installed). The timer is a child of the updater, which is deleted at
+// OBS_FRONTEND_EVENT_EXIT, so it never outlives the plugin.
+void watchElectronRemoval()
+{
+	if (!g_updater) {
+		return;
+	}
+	auto *timer = new QTimer(g_updater);
+	const auto started = std::chrono::steady_clock::now();
+	timer->setInterval(2000);
+	QObject::connect(timer, &QTimer::timeout, timer, [timer, started]() {
+		try {
+			if (!cf::electronStudioInstalled(cf::readLinkCommand())) {
+				timer->stop();
+				timer->deleteLater();
+				blog(LOG_INFO, "[certifried-bridge] older CertiFried Studio: removed");
+				cf::registerLinksAtStart(appExe(), portableMode());
+				return;
+			}
+			if (std::chrono::steady_clock::now() - started > std::chrono::minutes(5)) {
+				timer->stop();
+				timer->deleteLater();
+				blog(LOG_INFO, "[certifried-bridge] older CertiFried Studio: still installed after 5 minutes; the "
+					       "links are checked again at the next start");
+			}
+		} catch (...) {
+			timer->stop();
+			timer->deleteLater();
+			blog(LOG_WARNING, "[certifried-bridge] older CertiFried Studio: the removal check failed");
+		}
+	});
+	timer->start();
+}
+
 void openUpdatesDialog(void *)
 {
 	if (!g_updater) {
@@ -160,7 +201,7 @@ void openUpdatesDialog(void *)
 	}
 	if (!g_dialog) {
 		auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
-		g_dialog = new cf::UpdatesDialog(g_updater, main);
+		g_dialog = new cf::UpdatesDialog(g_updater, main, []() { watchElectronRemoval(); });
 	}
 	g_dialog->show();
 	g_dialog->raise();

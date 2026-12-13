@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { isExcludedFromPortable, portableFileList, portableZipName, makePortable, TAR } from './make-portable.mjs';
+import { isExcludedFromPortable, portableFileList, portableZipName, makePortable, missingFromPackage, PORTABLE_REQUIRED, TAR } from './make-portable.mjs';
 
 const script = join(dirname(fileURLToPath(import.meta.url)), 'make-portable.mjs');
 
@@ -18,6 +18,12 @@ function fixture() {
     'bin/64bit/obs.dll': 'dll',
     'core/win-dshow/data/obs-virtualcam-module64.PDB': 'pdb',
     'core/win-dshow/data/virtualcam-install.bat': 'bat',
+    'core/obs-websocket/obs-websocket.dll': 'dll',
+    'studio-engine/node.exe': 'node',
+    'studio-engine/app/src/main/main.js': 'js',
+    'obs-plugins/64bit/certifried-bridge.dll': 'dll',
+    'obs-plugins/64bit/certifried-bridge.pdb': 'pdb',
+    'obs-plugins/64bit/performance-guard.dll': 'dll',
     'data/obs-studio/locale/en-US.ini': 'ini',
     'data/nested/certifried-manifest.json': '{}',
     'certifried-manifest.json': '{"version":"33.0.3-cf.14"}',
@@ -48,9 +54,14 @@ test('portableFileList: sorted, forward slashes, exclusions applied', () => {
     assert.deepEqual(portableFileList(pkg), [
       'bin/64bit/certifried-studio.exe',
       'bin/64bit/obs.dll',
+      'core/obs-websocket/obs-websocket.dll',
       'core/win-dshow/data/virtualcam-install.bat',
       'data/nested/certifried-manifest.json',
       'data/obs-studio/locale/en-US.ini',
+      'obs-plugins/64bit/certifried-bridge.dll',
+      'obs-plugins/64bit/performance-guard.dll',
+      'studio-engine/app/src/main/main.js',
+      'studio-engine/node.exe',
     ]);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -71,7 +82,7 @@ test('makePortable: zip holds the files plus an empty portable_mode.txt, no stag
     const r = makePortable({ packageDir: pkg, outDir: out });
     assert.equal(r.version, '33.0.3-cf.14');
     assert.equal(r.zipPath, join(out, 'CertiFried-Studio-33.0.3-cf.14-Portable.zip'));
-    assert.equal(r.fileCount, 6);
+    assert.equal(r.fileCount, 11);
     assert.deepEqual(readdirSync(out), ['CertiFried-Studio-33.0.3-cf.14-Portable.zip']);
     const x = join(root, 'extracted');
     mkdirSync(x);
@@ -83,6 +94,14 @@ test('makePortable: zip holds the files plus an empty portable_mode.txt, no stag
     assert.equal(existsSync(join(x, 'certifried-manifest.json')), false);
     assert.equal(existsSync(join(x, '.certifried-package-out')), false);
     assert.equal(existsSync(join(x, 'data', 'nested', 'certifried-manifest.json')), true);
+    // Task 4.3: the same Studio engine, performance guard and core modules as the installer.
+    assert.equal(readFileSync(join(x, 'studio-engine', 'node.exe'), 'utf8'), 'node');
+    assert.equal(readFileSync(join(x, 'studio-engine', 'app', 'src', 'main', 'main.js'), 'utf8'), 'js');
+    assert.equal(readFileSync(join(x, 'obs-plugins', '64bit', 'performance-guard.dll'), 'utf8'), 'dll');
+    assert.equal(readFileSync(join(x, 'obs-plugins', '64bit', 'certifried-bridge.dll'), 'utf8'), 'dll');
+    assert.equal(existsSync(join(x, 'obs-plugins', '64bit', 'certifried-bridge.pdb')), false);
+    assert.equal(readFileSync(join(x, 'core', 'obs-websocket', 'obs-websocket.dll'), 'utf8'), 'dll');
+    assert.equal(readFileSync(join(x, 'core', 'win-dshow', 'data', 'virtualcam-install.bat'), 'utf8'), 'bat');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -120,5 +139,30 @@ test('makePortable: refuses a package dir with config/ or portable_mode.txt', ()
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  }
+});
+
+test('makePortable: refuses a package without the Studio engine, the performance guard or the bridge (Task 4.3)', () => {
+  for (const rel of PORTABLE_REQUIRED.filter((r) => r !== 'bin/64bit/certifried-studio.exe')) {
+    const { root, pkg } = fixture();
+    try {
+      assert.deepEqual(missingFromPackage(pkg), []);
+      rmSync(join(pkg, ...rel.replace(/\/$/, '').split('/')), { recursive: true, force: true });
+      assert.deepEqual(missingFromPackage(pkg), [rel]);
+      const out = join(root, 'o');
+      assert.throws(() => makePortable({ packageDir: pkg, outDir: out }), /package is missing .*same Studio engine and performance guard/);
+      assert.equal(existsSync(out), false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+  // A file where a folder is required (and the other way round) does not count.
+  const { root, pkg } = fixture();
+  try {
+    rmSync(join(pkg, 'studio-engine', 'app'), { recursive: true, force: true });
+    writeFileSync(join(pkg, 'studio-engine', 'app'), 'not a folder');
+    assert.deepEqual(missingFromPackage(pkg), ['studio-engine/app/']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

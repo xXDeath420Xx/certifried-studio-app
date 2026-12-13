@@ -1,0 +1,55 @@
+// certifried/docs/user-guide.md (Task 4.3): it covers what the plan asks for, has no placeholders, and its table of
+// contents points at real headings.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const guide = readFileSync(join(here, 'user-guide.md'), 'utf8');
+
+// GitHub's heading anchors: lower case, punctuation other than '-' and spaces dropped, spaces to '-'.
+const anchor = (heading) => heading.trim().toLowerCase().replace(/[^\p{L}\p{N} -]/gu, '').replace(/ /g, '-');
+const headings = [...guide.matchAll(/^#{2,3} (.+)$/gm)].map((m) => m[1]);
+
+test('user guide: no placeholders', () => {
+  for (const word of [/\bTBD\b/i, /\bTODO\b/i, /\bTBA\b/i, /\bFIXME\b/i, /\bXXX\b/, /lorem ipsum/i, /\?\?\?/]) {
+    assert.doesNotMatch(guide, word);
+  }
+});
+
+test('user guide: covers install, first run, Studio dock, mic, sounds, performance, diagnostics, rollback, Veyra', () => {
+  const wanted = [
+    'Install',
+    'The first run',
+    'The Studio dock',
+    'Voice commands: choosing the microphone',
+    'Sounds',
+    'The Performance dock',
+    'Diagnostics file',
+    'Updates and rolling back',
+    'The Veyra source',
+    'Uninstall',
+  ];
+  for (const h of wanted) assert.ok(headings.includes(h), `missing section: ${h}`);
+});
+
+test('user guide: the contents list links to real headings', () => {
+  const links = [...guide.matchAll(/\]\(#([^)]+)\)/g)].map((m) => m[1]);
+  assert.ok(links.length >= 10);
+  const anchors = new Set(headings.map(anchor));
+  for (const l of links) assert.ok(anchors.has(l), `no heading for #${l}`);
+});
+
+test('user guide: says what the installer and uninstaller say', () => {
+  // The SmartScreen help, as on Setup's welcome page.
+  assert.match(guide, /Windows may show "Windows protected your PC"\./);
+  assert.match(guide, /\*\*More info\*\*, then \*\*Run anyway\*\*/);
+  assert.match(guide, /free and not code-signed/);
+  // The uninstaller's checkbox, unchecked by default, and exactly which folder it deletes.
+  assert.match(guide, /\*\*Remove my settings\*\*/);
+  assert.match(guide, /`%APPDATA%\\certifried-studio-app`/);
+  // The one-time question about the older app.
+  assert.match(guide, /\*\*Remove the older CertiFried Studio\?\*\*/);
+});
