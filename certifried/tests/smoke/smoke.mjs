@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from '../../tools/measure/lib/obs-client.mjs';
-import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, guardFactsCheck, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck, wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck, parseProcessPaths, isUnder, appListenersCheck, engineGoneCheck, guardDockCheck, guardLiveSafetyCheck, guardLatestCheck } from './lib/checks.mjs';
+import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, guardFactsCheck, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck, wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck, parseProcessPaths, isUnder, appListenersCheck, engineGoneCheck, guardDockCheck, guardLiveSafetyCheck, guardLatestCheck, guardFrontendCheck } from './lib/checks.mjs';
 import { prepareFixture, makePassword } from './lib/fixture.mjs';
 import { parseArgs, formatReport, attachCommand, smokeFileText } from './lib/report.mjs';
 
@@ -260,8 +260,21 @@ async function smokeVendor(client, requestType, requestData = {}) {
 
 // Task 3.3: the performance guard's smoke vendor (also CF_SMOKE=1 only): state (dock, fixes' canApply and buttons),
 // latest (performance_guard_latest through obs_get_proc_handler, ruling R6).
-async function guardVendor(client, requestType) {
-  return (await client.request('CallVendorRequest', { vendorName: 'certifried-guard-smoke', requestType, requestData: {} }))?.responseData ?? {};
+async function guardVendor(client, requestType, requestData = {}) {
+  return (await client.request('CallVendorRequest', { vendorName: 'certifried-guard-smoke', requestType, requestData }))?.responseData ?? {};
+}
+
+// Fix round 2 (M3): rule G01's procs, run on the app's UI thread by the guard's vendor; the answer once it is there.
+async function guardFrontendProbe(client, reset, totalMs = 5000) {
+  try {
+    if (!(await guardVendor(client, 'frontend-probe', { reset })).started) return { error: 'the probe was not started' };
+    const t0 = Date.now();
+    for (;;) {
+      const r = await guardVendor(client, 'frontend-probe-result');
+      if (r.done || Date.now() - t0 > totalMs) return r;
+      await sleep(250);
+    }
+  } catch (e) { return { error: e.message }; }
 }
 
 // The guard's state once want(state) holds, or the last answer after totalMs (the frontend sets "recording" when the
@@ -806,10 +819,13 @@ async function run(args) {
       if (client) {
         // 4 record, 5 stats; Task 3.3: the guard's state while recording (guard-live-safety below)
         let guardDuring = null;
+        let frontendDuring = null;
         try {
           await client.request('StartRecord');
           const recordStart = Date.now();
           guardDuring = await guardStateWhen(client, (s) => s?.recording === true);
+          // While recording, certifried_reset_outputs must refuse (it is asked to rebuild only now).
+          if (guardDuring?.recording === true) frontendDuring = await guardFrontendProbe(client, true);
           await sleep(Math.max(0, 10000 - (Date.now() - recordStart)));
           const stop = await client.request('StopRecord');
           const out = stop.outputPath;
@@ -826,7 +842,7 @@ async function run(args) {
         } catch (e) { add('stats', false, e.message); }
         await waitRecordStopped(client);
 
-        // 28 guard-live-safety, 29 guard-dock, 30 guard-latest (Task 3.3): canApply(switch_encoder) was false while the
+        // 28 guard-live-safety, 29 guard-dock, 30 guard-latest, 31 guard-frontend (Task 3.3): canApply(switch_encoder) was false while the
         // recording ran and is true once no output is busy; the Performance dock exists and shows the monitor;
         // performance_guard_latest answers {facts, findings[]} (ruling R6).
         try {
@@ -837,7 +853,10 @@ async function run(args) {
           const dock = guardDockCheck(guardAfter);
           add('guard-dock', dock.pass, dock.detail);
           console.log(`smoke: guard-dock: ${dock.detail}`);
-        } catch (e) { add('guard-live-safety', false, e.message); add('guard-dock', false, e.message); }
+          const front = guardFrontendCheck({ during: frontendDuring, after: await guardFrontendProbe(client, false) });
+          add('guard-frontend', front.pass, front.detail);
+          console.log(`smoke: guard-frontend: ${front.detail}`);
+        } catch (e) { add('guard-live-safety', false, e.message); add('guard-dock', false, e.message); add('guard-frontend', false, e.message); }
         try {
           const r = guardLatestCheck(await guardVendor(client, 'latest'));
           add('guard-latest', r.pass, r.detail);
@@ -933,7 +952,7 @@ async function run(args) {
         await sleep(2000);
       } else {
         add('record', false, 'no websocket'); add('stats', false, 'no websocket');
-        add('guard-live-safety', false, 'no websocket'); add('guard-dock', false, 'no websocket'); add('guard-latest', false, 'no websocket');
+        add('guard-live-safety', false, 'no websocket'); add('guard-dock', false, 'no websocket'); add('guard-latest', false, 'no websocket'); add('guard-frontend', false, 'no websocket');
         add('studio-dock', false, 'no websocket');
         add('tray-items', false, 'no websocket'); add('server-docks', false, 'no websocket');
         add('engine-crash-while-output-active', false, 'no websocket');

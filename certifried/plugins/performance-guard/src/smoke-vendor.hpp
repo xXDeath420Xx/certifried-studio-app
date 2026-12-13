@@ -11,8 +11,12 @@
 //              for that fix (hidden, apply, waiting, unavailable, undo)
 //   latest  -> {found, json}   the text performance_guard_latest returns, called through obs_get_proc_handler()
 //              (ruling R6), exactly as another plugin would call it
+//   frontend-probe {reset} -> {started}   on the Qt UI thread: the frontend procs of rule G01,
+//              certifried_frontend_busy and, only when reset is true, certifried_reset_outputs (the smoke asks for it
+//              only while it records, when the rule must refuse); frontend-probe-result -> {done, found, frontendBusy,
+//              busyRule, resetAsked, resetFound, resetDone}   (busyRule: the guard's outputsBusyForReset() then)
 //
-// Nothing here takes input from the request.
+// Nothing here takes input from the request but the reset flag.
 
 #include <cstdint>
 #include <memory>
@@ -28,6 +32,10 @@ struct GuardSmokeState {
 	bool dock = false;
 	uint64_t samples = 0;
 	std::vector<std::pair<std::string, std::string>> buttons; // fix id, button state
+	struct Probe {
+		bool done = false, found = false, frontendBusy = false, busyRule = false;
+		bool resetAsked = false, resetFound = false, resetDone = false;
+	} probe;
 };
 
 // True when CF_SMOKE is "1".

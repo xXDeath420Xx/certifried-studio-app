@@ -7,7 +7,7 @@ import {
   shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck,
   wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck,
   parseProcessPaths, isUnder, isLoopbackAddress, appListenersCheck, engineGoneCheck,
-  guardDockCheck, guardLiveSafetyCheck, guardLatestCheck,
+  guardDockCheck, guardLiveSafetyCheck, guardLatestCheck, guardFrontendCheck,
 } from './checks.mjs';
 
 test('isHybridMp4Header: ftyp at bytes 4-7', () => {
@@ -553,4 +553,25 @@ test('guardLatestCheck: performance_guard_latest returns {facts, findings[]} wit
   assert.equal(guardLatestCheck({ found: true, json: JSON.stringify({ facts, findings: [{ ...finding, severity: 'bad' }] }) }).pass, false);
   assert.equal(guardLatestCheck({ found: true, json: JSON.stringify({ facts, findings: [{ ...finding, fixIds: 'lower_fps' }] }) }).pass, false);
   assert.equal(guardLatestCheck(null).pass, false);
+});
+
+// Task 3.3 fix round 2 (review M3): rule G01's procs in the running app, through the guard's vendor.
+test('guardFrontendCheck: while recording the frontend says busy and certifried_reset_outputs refuses; after the stop not busy', () => {
+  const during = { done: true, found: true, frontendBusy: true, busyRule: true, resetAsked: true, resetFound: true, resetDone: false };
+  const after = { done: true, found: true, frontendBusy: false, busyRule: false, resetAsked: false, resetFound: false, resetDone: false };
+  const ok = guardFrontendCheck({ during, after });
+  assert.equal(ok.pass, true, ok.detail);
+  assert.match(guardFrontendCheck({ during: { ...during, resetDone: true }, after }).detail, /rebuilt the outputs while recording/);
+  assert.match(guardFrontendCheck({ during: { ...during, frontendBusy: false }, after }).detail, /not busy while recording/);
+  assert.match(guardFrontendCheck({ during: { ...during, busyRule: false }, after }).detail, /guard's rule/);
+  assert.match(guardFrontendCheck({ during: { ...during, found: false }, after }).detail, /certifried_frontend_busy/);
+  assert.match(guardFrontendCheck({ during: { ...during, resetFound: false }, after }).detail, /certifried_reset_outputs/);
+  assert.match(guardFrontendCheck({ during: { ...during, done: false }, after }).detail, /did not answer/);
+  // A constant "busy" fails the second half.
+  assert.match(guardFrontendCheck({ during, after: { ...after, frontendBusy: true } }).detail, /after the recording stopped/);
+  assert.equal(guardFrontendCheck({ during, after: { ...after, busyRule: true } }).pass, false);
+  // The probe after the stop must not have asked for a rebuild.
+  assert.equal(guardFrontendCheck({ during, after: { ...after, resetAsked: true } }).pass, false);
+  assert.equal(guardFrontendCheck({}).pass, false);
+  assert.equal(guardFrontendCheck().pass, false);
 });

@@ -202,7 +202,7 @@ void addToolsMenu(QMainWindow *main)
 void onFrontendEvent(enum obs_frontend_event event, void *)
 {
 	try {
-		// The outputs' STARTING .. STARTED/STOPPED windows, for outputsBusyNow() (fix round 1, I1).
+		// Outputs the frontend is about to start get watched before they start (fix rounds 1-2, I1).
 		noteOutputEvent(event);
 		switch (event) {
 		case OBS_FRONTEND_EVENT_FINISHED_LOADING: {
@@ -230,6 +230,7 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 					try {
 						if (g_uiAlive->load()) {
 							g_monitor.feed(sampleObsCounters());
+							refreshOutputWatch();
 						}
 					} catch (...) {
 						blog(LOG_WARNING, "[performance-guard] reading OBS's counters failed");
@@ -237,6 +238,7 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 				});
 				g_sampleTimer->start();
 				g_monitor.feed(sampleObsCounters()); // the first reading primes the deltas
+				refreshOutputWatch();
 			}
 			refreshDock();
 			break;

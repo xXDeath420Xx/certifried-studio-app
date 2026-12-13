@@ -507,3 +507,23 @@ export function guardLatestCheck(latest) {
   }
   return { pass: true, detail: `facts ${f.gpuVendor} "${f.gpuName}" encoders ${f.encoders.join(',') || 'none'}; ${j.findings.length} finding(s)` };
 }
+
+// Task 3.3 fix round 2 (review M3): rule G01's procs in the running app (guard vendor request frontend-probe, run on
+// the Qt UI thread). While the smoke records: certifried_frontend_busy says busy, the guard's full rule
+// (outputsBusyForReset) says busy, and certifried_reset_outputs refuses (done false). After the stop, with no output
+// busy: certifried_frontend_busy says not busy (so a constant "busy" cannot pass); no rebuild is asked for then.
+export function guardFrontendCheck({ during, after } = {}) {
+  const fail = (detail) => ({ pass: false, detail });
+  if (during?.done !== true) return fail('the frontend probe did not answer while recording');
+  if (during.found !== true) return fail('the frontend has no certifried_frontend_busy proc (rule G01)');
+  if (during.frontendBusy !== true) return fail('certifried_frontend_busy said not busy while recording');
+  if (during.busyRule !== true) return fail('the guard\'s rule said not busy while recording');
+  if (during.resetAsked !== true || during.resetFound !== true) return fail('certifried_reset_outputs was not called (rule G01)');
+  if (during.resetDone !== false) return fail('certifried_reset_outputs rebuilt the outputs while recording');
+  if (after?.done !== true) return fail('the frontend probe did not answer after the recording stopped');
+  if (after.resetAsked !== false) return fail('the probe after the stop asked for a rebuild');
+  if (after.found !== true || after.frontendBusy !== false || after.busyRule !== false) {
+    return fail(`still busy after the recording stopped (${JSON.stringify({ frontendBusy: after.frontendBusy, busyRule: after.busyRule })})`);
+  }
+  return { pass: true, detail: 'while recording: certifried_frontend_busy busy, the guard\'s rule busy, certifried_reset_outputs refused; after the stop: not busy' };
+}

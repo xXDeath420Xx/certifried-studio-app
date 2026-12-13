@@ -1,8 +1,8 @@
 #include "fixes.hpp"
 
-#include "encoders.hpp"
-
-// obs-frontend-api.h (through fixes.hpp) comes first: the shared rule maps the frontend's start/stop events.
+// obs.h and obs-frontend-api.h (through fixes.hpp) come first: the shared rule watches libobs outputs and knows the
+// frontend's start events.
+#define CF_OUTPUT_BUSY_LIBOBS
 #define CF_OUTPUT_BUSY_FRONTEND
 #include "output-busy.hpp"
 
@@ -219,22 +219,55 @@ bool liveNow()
 }
 
 namespace {
-std::mutex g_busyMutex; // the frontend events come on the UI thread, the smoke vendor asks from its own
-cf::OutputBusy g_busy;  // under g_busyMutex
+// Every libobs output's start signals (refresh() on the UI thread; callbacks from any thread). Static in a pinned module:
+// libobs may call it until each output is destroyed.
+cf::OutputWatch g_watch;
+bool g_frontendProcMissingLogged = false;
+
+// The frontend's own view (proc certifried_frontend_busy, rule G01): an output runs, or a stream is being prepared
+// (setupStreamingGuard not ready). UI thread. Without the proc (a frontend built without G01) the answer is "busy":
+// a video reset is never risked without the frontend's word.
+bool frontendBusyProc()
+{
+	proc_handler_t *ph = obs_get_proc_handler();
+	calldata_t cd;
+	calldata_init(&cd);
+	const bool found = ph && proc_handler_call(ph, "certifried_frontend_busy", &cd);
+	const bool busy = !found || calldata_bool(&cd, "busy");
+	calldata_free(&cd);
+	if (!found && !g_frontendProcMissingLogged) {
+		g_frontendProcMissingLogged = true;
+		blog(LOG_WARNING,
+		     "[performance-guard] the frontend has no certifried_frontend_busy proc; the fixes that "
+		     "need the outputs stopped stay unavailable");
+	}
+	return busy;
+}
 } // namespace
 
 void noteOutputEvent(enum obs_frontend_event event)
 {
-	std::lock_guard<std::mutex> lock(g_busyMutex);
-	cf::noteFrontendEvent(g_busy, event, cf::OutputBusy::monotonicSeconds());
+	// The frontend creates its outputs before *_STARTING and starts them right after: watch them now.
+	if (cf::isOutputStartingEvent(event)) {
+		g_watch.refresh();
+	}
+}
+
+void refreshOutputWatch()
+{
+	g_watch.refresh();
 }
 
 bool outputsBusyNow()
 {
 	const bool frontend = liveNow() || obs_frontend_replay_buffer_active() || obs_frontend_virtualcam_active();
-	const bool anyOutput = anyOutputActive(); // active or reconnecting, every libobs output (plugins' too)
-	std::lock_guard<std::mutex> lock(g_busyMutex);
-	return g_busy.busy(frontend, anyOutput, cf::OutputBusy::monotonicSeconds());
+	return cf::outputsBusy(frontend, cf::OutputWatch::anyActive(), g_watch.anyStarting());
+}
+
+bool outputsBusyForReset()
+{
+	g_watch.refresh();
+	return outputsBusyNow() || frontendBusyProc();
 }
 
 const char *buttonState(const FixView &v)
@@ -527,13 +560,14 @@ std::vector<FixView> FixManager::views() const
 {
 	std::vector<FixView> out;
 	const std::vector<FixId> suggested = fixesFor(findings_);
+	const bool busy = outputsBusyForReset();
 	for (FixId fix : kAllFixes) {
 		FixView v;
 		v.fix = fix;
 		v.suggested = contains(suggested, fix);
 		v.applied = isApplied(fix);
 		v.byAuto = contains(auto_.applied(), fix);
-		v.allowedNow = canApplyNow(fix);
+		v.allowedNow = canApply(fix, busy);
 		if (v.applied) {
 			v.available = true;
 			v.detail = v.byAuto ? "Applied by auto-fix." : "Applied.";
@@ -966,7 +1000,7 @@ bool FixManager::applyProfile(FixId fix, std::string &message)
 	if (!cfg || !plan) {
 		return false;
 	}
-	if (outputsBusyNow()) {
+	if (outputsBusyForReset()) {
 		message = kAvailableAfterStop;
 		return false;
 	}
@@ -1027,7 +1061,7 @@ bool FixManager::revertProfile(FixId fix, std::string &message)
 		message = "Nothing to undo.";
 		return false;
 	}
-	if (outputsBusyNow()) {
+	if (outputsBusyForReset()) {
 		message = kAvailableAfterStop;
 		return false;
 	}

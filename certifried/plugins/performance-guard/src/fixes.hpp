@@ -24,7 +24,7 @@
 //     shown, browser sources still at the capped values get their originals back). Switching to another collection
 //     reverts them first (OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING comes before that save).
 //
-// Qt UI thread only, except outputsBusyNow().
+// Qt UI thread only, except liveNow() and outputsBusyNow().
 
 #include "fix-rules.hpp"
 #include "monitor.hpp"
@@ -42,13 +42,18 @@ namespace cf::guard {
 
 // streaming || recording (thread-safe: the frontend keeps these as atomics).
 bool liveNow();
-// The not-live fixes need this false. Busy when the frontend runs an output (stream, recording, replay buffer, virtual
-// camera), any libobs output is active or reconnecting, or an output is starting (a stream still connecting is active
-// nowhere yet): the rule in certifried/shared/output-busy.hpp, which the frontend's certifried_reset_outputs (rule
-// G01) applies too. Thread-safe.
+// The rule in certifried/shared/output-busy.hpp without the frontend's proc: the frontend runs an output (atomics), any
+// libobs output is active or reconnecting, or a watched output signalled "starting" and has not started or stopped.
+// Thread-safe (the smoke vendor asks from obs-websocket's thread).
 bool outputsBusyNow();
-// Every frontend event goes through this (UI thread): it tracks the outputs' STARTING .. STARTED/STOPPED windows.
+// The full rule the not-live fixes need false right before a video reset: refreshes the output watch, then
+// outputsBusyNow() or the frontend's own word (proc certifried_frontend_busy, rule G01: an output runs or a stream is
+// being prepared). The frontend's certifried_reset_outputs applies the same rule itself. Qt UI thread only.
+bool outputsBusyForReset();
+// Every frontend event goes through this (UI thread): new outputs are watched at the *_STARTING events.
 void noteOutputEvent(enum obs_frontend_event event);
+// UI thread, once a second: watch outputs created since (plugins' outputs too).
+void refreshOutputWatch();
 
 // What the dock shows for one fix.
 struct FixView {
@@ -57,7 +62,7 @@ struct FixView {
 	bool applied = false;
 	bool byAuto = false;
 	bool available = false;  // there is something to change now
-	bool allowedNow = false; // canApply(fix, outputsBusyNow())
+	bool allowedNow = false; // canApply(fix, outputsBusyForReset())
 	std::string detail;      // what it would change, or why it cannot
 };
 
@@ -81,7 +86,7 @@ public:
 	bool revert(FixId fix, std::string &message);
 
 	std::vector<FixView> views() const;
-	bool canApplyNow(FixId fix) const { return canApply(fix, outputsBusyNow()); }
+	bool canApplyNow(FixId fix) const { return canApply(fix, outputsBusyForReset()); }
 
 	void setAuto(bool on);
 	bool autoOn() const { return auto_.enabled(); }

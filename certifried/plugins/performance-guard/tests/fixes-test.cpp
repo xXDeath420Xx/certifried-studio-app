@@ -443,45 +443,65 @@ static void autoIgnoresInfo()
 	CHECK(b.tick(60, true, {manyBrowsers(), renderLag()}, all()).empty());
 }
 
-// I1 (fix round 1): an output that is starting (STREAMING_STARTING .. STARTED/STOPPED) is busy, so the not-live fixes
-// cannot be applied while a stream is still connecting; the live-safe ones still can.
+// I1 (fix rounds 1-2): an output between libobs's "starting" and "start"/"activate"/"stop" signals is busy, so the
+// not-live fixes cannot run while a stream is still connecting; the live-safe ones still can. No timer: an output that
+// waits for ever (an SRT listener) stays busy, and a start that fails at once never signals "starting" at all.
 static void outputsStarting()
 {
-	cf::OutputBusy b;
-	CHECK(!b.busy(false, false, 100));
-	b.note(cf::OutputKind::Stream, cf::OutputPhase::Starting, 100);
-	CHECK(b.starting(100));
-	CHECK(b.busy(false, false, 101)); // connecting: neither the frontend nor libobs call it active yet
+	cf::OutputStarts s;
+	CHECK(!s.any());
+	CHECK(!cf::outputsBusy(false, false, s.any()));
+
+	// obs_output_start succeeded: "starting"; connecting, active nowhere yet.
+	s.starting(0x1000);
+	CHECK(s.any() && s.isStarting(0x1000));
+	const bool busy = cf::outputsBusy(false, false, s.any());
+	CHECK(busy);
 	for (FixId f : {FixId::SwitchEncoder, FixId::LowerOutputRes, FixId::LowerFps}) {
-		CHECK(!canApply(f, b.busy(false, false, 101)));
+		CHECK(!canApply(f, busy));
 	}
 	for (FixId f : {FixId::LowerBitrate10, FixId::HideOptionalSources, FixId::BrowserFpsCap}) {
-		CHECK(canApply(f, b.busy(false, false, 101)));
+		CHECK(canApply(f, busy));
 	}
-	// Connected: the frontend says active from here on.
-	b.note(cf::OutputKind::Stream, cf::OutputPhase::Started, 110);
-	CHECK(!b.starting(110));
-	CHECK(b.busy(true, false, 110));
-	b.note(cf::OutputKind::Stream, cf::OutputPhase::Stopped, 200);
-	CHECK(!b.busy(false, false, 200));
-	// A failed connect ends with STOPPED.
-	b.note(cf::OutputKind::Stream, cf::OutputPhase::Starting, 300);
-	b.note(cf::OutputKind::Stream, cf::OutputPhase::Stopped, 305);
-	CHECK(!b.busy(false, false, 306));
-	// A start that fails at once sends no STOPPED: busy for at most kStartingMaxSeconds, never for good.
-	b.note(cf::OutputKind::Record, cf::OutputPhase::Starting, 400);
-	CHECK(b.busy(false, false, 400 + cf::OutputBusy::kStartingMaxSeconds - 1));
-	CHECK(!b.busy(false, false, 400 + cf::OutputBusy::kStartingMaxSeconds));
-	// Kinds are independent: the replay buffer starting while the stream already stopped.
-	b.note(cf::OutputKind::Replay, cf::OutputPhase::Starting, 1000);
-	b.note(cf::OutputKind::Stream, cf::OutputPhase::Stopped, 1001);
-	CHECK(b.busy(false, false, 1002));
-	b.note(cf::OutputKind::Replay, cf::OutputPhase::Started, 1003);
-	CHECK(!b.starting(1003));
-	// Any active or reconnecting libobs output (a plugin's own output too), or the frontend's own state.
-	CHECK(b.busy(false, true, 1004));
-	CHECK(b.busy(true, false, 1004));
-	CHECK(!b.busy(false, false, 1004));
+	// Connected: "start" (or "activate") ends the start; from here on the output is active.
+	s.ended(0x1000);
+	CHECK(!s.any());
+	CHECK(cf::outputsBusy(false, true, s.any()));
+
+	// Waiting for a caller for ever: busy however long (there is no time in the rule), until "stop".
+	s.starting(0x2000);
+	for (int i = 0; i < 1000; ++i) {
+		CHECK(cf::outputsBusy(false, false, s.any()));
+	}
+	s.ended(0x2000); // "stop": gave up
+	CHECK(!cf::outputsBusy(false, false, s.any()));
+
+	// A start that fails at once: the frontend sent STREAMING_STARTING, but libobs never signalled "starting".
+	CHECK(!cf::outputsBusy(false, false, s.any()));
+
+	// Outputs are independent; a repeated "starting" (the delayed start signals it again) counts once.
+	s.starting(1);
+	s.starting(2);
+	s.starting(2);
+	CHECK(s.size() == 2);
+	s.ended(1);
+	CHECK(s.any() && s.isStarting(2) && !s.isStarting(1));
+	// An output that is gone (its weak reference expired) is forgotten.
+	s.forget(2);
+	CHECK(!s.any());
+	// Junk: key 0 is ignored, ending an unknown output is harmless, the set is bounded.
+	s.starting(0);
+	s.ended(12345);
+	CHECK(!s.any());
+	for (std::uintptr_t k = 1; k <= 300; ++k) {
+		s.starting(k);
+	}
+	CHECK(s.size() == cf::OutputStarts::kMax);
+
+	// The frontend's own word (an output runs, or a stream is being prepared) or an active output is busy alone.
+	CHECK(cf::outputsBusy(true, false, false));
+	CHECK(cf::outputsBusy(false, true, false));
+	CHECK(!cf::outputsBusy(false, false, false));
 }
 
 static void status()

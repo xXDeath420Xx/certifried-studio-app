@@ -2,8 +2,8 @@
 // performance guard's not-live fixes change the profile's encoder or video settings, and the frontend proc
 // certifried_reset_outputs rebuilds the outputs from the profile, as the Settings dialog does after OK. It decides
 // itself, on the Qt UI thread right before the rebuild, with the guard's own "outputs busy" rule
-// (certifried/shared/output-busy.hpp, included by G02): never while an output runs, is active or reconnecting, or is
-// still starting (fix round 1, I1: a stream that is connecting is active nowhere yet).
+// (certifried/shared/output-busy.hpp, included by G02): never while an output runs or is being prepared, is active or
+// reconnecting, or is between libobs's "starting" and "start"/"activate"/"stop" signals (fix rounds 1-2, I1).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -86,41 +86,49 @@ test('G02 includes the shared rule at file scope by a path that exists from fron
   const inc = '#include "../../certifried/shared/output-busy.hpp"';
   const at = text.indexOf(inc);
   assert.ok(at > 0 && at < text.indexOf('void OBSBasic::OBSInit()'), 'included before any function');
-  assert.ok(text.lastIndexOf('#define CF_OUTPUT_BUSY_FRONTEND', at) > text.lastIndexOf('#include <qt-wrappers.hpp>', at), 'the frontend mapping is switched on right before the include');
+  const qt = text.lastIndexOf('#include <qt-wrappers.hpp>', at);
+  assert.ok(text.lastIndexOf('#define CF_OUTPUT_BUSY_LIBOBS', at) > qt, 'the libobs watcher is switched on right before the include');
+  assert.ok(text.lastIndexOf('#define CF_OUTPUT_BUSY_FRONTEND', at) > qt, 'the frontend events are switched on right before the include');
+  assert.ok(text.indexOf('#include <obs-module.h>') < at, 'obs.h (through obs-module.h) comes first');
   const header = readFileSync(join(REPO, 'certifried/shared/output-busy.hpp'), 'utf8');
+  assert.match(header, /#ifdef CF_OUTPUT_BUSY_LIBOBS/);
   assert.match(header, /#ifdef CF_OUTPUT_BUSY_FRONTEND/);
-  for (const e of ['STREAMING_STARTING', 'STREAMING_STARTED', 'STREAMING_STOPPED', 'RECORDING_STARTING', 'RECORDING_STOPPED',
-    'REPLAY_BUFFER_STARTING', 'REPLAY_BUFFER_STOPPED', 'VIRTUALCAM_STARTED', 'VIRTUALCAM_STOPPED']) {
-    assert.ok(header.includes(`OBS_FRONTEND_EVENT_${e}`), `the shared rule hears ${e}`);
+  // Fix round 2 (R2): the start window ends on libobs's own signals, never on a timer.
+  for (const sig of ['"starting"', '"start"', '"activate"', '"stop"']) assert.ok(header.includes(`signal_handler_connect(sh, ${sig}`), `the watcher hears ${sig}`);
+  assert.doesNotMatch(header, /kStartingMaxSeconds|steady_clock|monotonic/i, 'no time-based expiry');
+  for (const e of ['STREAMING_STARTING', 'RECORDING_STARTING', 'REPLAY_BUFFER_STARTING']) {
+    assert.ok(header.includes(`OBS_FRONTEND_EVENT_${e}`), `outputs are watched at ${e}, before the frontend starts them`);
   }
 });
 
-test('G01 registers certifried_reset_outputs in OBSInit and re-checks the shared busy rule right before ResetOutputs', () => {
+test('G01: certifried_frontend_busy reports Active() or a stream being prepared; certifried_reset_outputs re-checks the shared rule right before ResetOutputs', () => {
   const { rs, text } = applied();
   const r = rs[0].replace;
   const at = (s) => { const i = text.indexOf(s); assert.ok(i >= 0, s); return i; };
   const init = at('void OBSBasic::OBSInit()');
   const first = at('\tResetOutputs();\n\tCreateHotkeys();');
-  const proc = at('"void certifried_reset_outputs(out bool done)"');
-  assert.ok(init < first && first < proc, 'registered in OBSInit after the first ResetOutputs');
-  assert.ok(proc < at('\tInitPrimitives();'));
-  // The starting window is tracked from the frontend's own events.
-  assert.match(r, /static cf::OutputBusy cfOutputBusy;/);
-  assert.match(r, /obs_frontend_add_event_callback\(\n\t\t\[\]\(enum obs_frontend_event event, void \*\) \{\n\t\t\tcf::noteFrontendEvent\(cfOutputBusy, event, cf::OutputBusy::monotonicSeconds\(\)\);/);
-  // Only on the UI thread and while the main window exists.
-  assert.match(r, /OBSBasic \*cfMain = qApp \? OBSBasic::Get\(\) : nullptr;/);
+  assert.ok(init < first && first < at('"void certifried_frontend_busy(out bool busy)"'));
+  assert.ok(first < at('"void certifried_reset_outputs(out bool done)"'), 'registered in OBSInit after the first ResetOutputs');
+  assert.ok(at('"void certifried_reset_outputs(out bool done)"') < at('\tInitPrimitives();'));
+  // R1: the frontend's own state, including the Preparing phase (Enhanced Broadcasting's worker).
+  assert.match(r, /m->Active\(\) \|\| \(m->setupStreamingGuard\.valid\(\) &&\n\t+\s*m->setupStreamingGuard\.wait_for\(std::chrono::seconds\{0\}\) != std::future_status::ready\)/);
+  // Off the UI thread or without a main window, busy (never "not busy" by default).
+  assert.match(r, /const bool cfBusy = !cfMain \|\| QThread::currentThread\(\) != cfMain->thread\(\) \|\| cfFrontendBusy\(cfMain\);/);
+  // The watcher is refreshed at start and at every *_STARTING event, before the frontend starts what it created.
+  assert.match(r, /static cf::OutputWatch cfOutputWatch;/);
+  assert.match(r, /if \(cf::isOutputStartingEvent\(event\)\)\n\t\t\t\tcfOutputWatch\.refresh\(\);/);
+  // ResetOutputs only when the shared rule says not busy, evaluated right before it on the UI thread.
   assert.match(r, /bool cfOk = cfMain && QThread::currentThread\(\) == cfMain->thread\(\);/);
-  // Every libobs output, active or reconnecting (obs_output_active covers both).
-  assert.match(r, /obs_enum_outputs\(/);
-  assert.match(r, /if \(obs_output_active\(output\)\)/);
-  // The shared rule, evaluated inside the proc right before the rebuild; ResetOutputs only when it says not busy.
-  const decide = r.indexOf('cfOk = !cfOutputBusy.busy(cfMain->Active(), cfAnyOutput, cf::OutputBusy::monotonicSeconds());');
+  const refresh = r.indexOf('\t\t\t\tcfOutputWatch.refresh();\n\t\t\t\tcfOk = !cf::outputsBusy(cfFrontendBusy(cfMain), cf::OutputWatch::anyActive(),');
   const reset = r.indexOf('if (cfOk)\n\t\t\t\tcfMain->ResetOutputs();');
-  assert.ok(decide > 0 && reset > decide, 'the busy check comes right before the rebuild');
-  assert.equal(count(r, 'ResetOutputs()'), 1, 'one guarded ResetOutputs call');
+  assert.ok(refresh > 0 && reset > refresh, 'refresh and the busy check come right before the rebuild');
+  assert.ok(r.indexOf('cfOutputWatch.anyStarting());', refresh) < reset);
+  assert.equal(r.split('->ResetOutputs()').length - 1, 1, 'one guarded ResetOutputs call');
   assert.match(r, /calldata_set_bool\(cd, "done", cfOk\);/);
-  // The guard's caller uses this exact name.
+  // The guard's callers use these exact names.
   const fixes = readFileSync(join(REPO, 'certifried/plugins/performance-guard/src/fixes.cpp'), 'utf8');
   assert.ok(fixes.includes('proc_handler_call(ph, "certifried_reset_outputs", &cd)'));
   assert.ok(fixes.includes('calldata_bool(&cd, "done")'));
+  assert.ok(fixes.includes('proc_handler_call(ph, "certifried_frontend_busy", &cd)'));
+  assert.ok(fixes.includes('calldata_bool(&cd, "busy")'));
 });
