@@ -140,7 +140,7 @@ begin
   Result := '';
 end;
 
-{ \\?\C:\... or \\?\UNC\server\share\..., so cmd's rd also removes paths longer than 260 characters. }
+{ \\?\C:\... or \\?\UNC\server\share\..., so DelTree also reaches paths longer than 260 characters. }
 function LongPathForm(const Path: String): String;
 begin
   if Copy(Path, 1, 2) = '\\' then
@@ -149,20 +149,56 @@ begin
     Result := '\\?\' + Path;
 end;
 
-{ Removes %APPDATA%\certifried-studio-app for the %APPDATA% in AppDataDir, and nothing else. DelTree first (it never
-  follows a junction or symbolic link inside: it removes the link itself); what it leaves (paths over 260 characters,
-  as in a settings backup of the obs-browser profile) goes with cmd's rd and the \\?\ form, which does not follow
-  links either. Logs every decision. True when the folder is gone afterwards (or was never there); False when it was
-  refused or part of it is still there. }
-function RemoveSettingsFolderIn(const AppDataDir: String): Boolean;
+{ True when Path itself (not what it points to) is a junction or symbolic link. }
+function IsReparsePoint(const Path: String): Boolean;
 var
-  Dir, Why: String;
-  ResultCode: Integer;
+  FindRec: TFindRec;
 begin
   Result := False;
+  if FindFirst(Path, FindRec) then begin
+    try
+      Result := (FindRec.Attributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0;
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+{ Removes %APPDATA%\certifried-studio-app for the %APPDATA% in AppDataDir, and nothing else. No command shell is
+  involved. Logs every decision.
+  - The folder itself is a junction or symbolic link: only the link is removed; the folder it points to is never
+    entered or changed. Note says so.
+  - Otherwise DelTree, which never follows a junction or symbolic link inside the folder (it removes the link itself);
+    what it leaves (paths over 260 characters, as in a settings backup of the obs-browser profile) goes with a second
+    DelTree on the \\?\ form of the same path.
+  True when nothing of the folder is left at that path afterwards (or it was never there). False when the removal was
+  refused or part of the folder is still there. Note is '' when all went as asked; otherwise it is what to tell the
+  person (refused and why, only a link removed, or not fully removed). }
+function RemoveSettingsFolderIn(const AppDataDir: String; var Note: String): Boolean;
+var
+  Dir, Why: String;
+begin
+  Result := False;
+  Note := '';
   Why := SettingsRemovalRefusal(AppDataDir, Dir);
   if Why <> '' then begin
     Log('CertiFried: settings not removed: ' + Why);
+    Note := 'Your CertiFried Studio settings were not removed: ' + Why + '.';
+    Exit;
+  end;
+  if IsReparsePoint(Dir) then begin
+    Log('CertiFried: ' + Dir + ' is a link to another folder; removing only the link, never what it points to');
+    Result := RemoveDir(Dir) or not (DirExists(Dir) or IsReparsePoint(Dir));
+    if Result then begin
+      Log('CertiFried: settings link removed: ' + Dir + ' (the folder it pointed to was not changed)');
+      Note := Dir + ' was a link to another folder. Only the link was removed; the files in the folder it pointed ' +
+        'to were not changed.';
+    end
+    else begin
+      Log('CertiFried: could not remove the settings link ' + Dir);
+      Note := 'Your CertiFried Studio settings were not removed: ' + Dir + ' is a link to another folder, and the ' +
+        'link could not be removed.';
+    end;
     Exit;
   end;
   if not DirExists(Dir) then begin
@@ -172,13 +208,15 @@ begin
   end;
   Log('CertiFried: removing the settings folder ' + Dir);
   if not DelTree(Dir, True, True, True) and DirExists(Dir) then begin
-    Log('DelTree left part of ' + Dir + '; removing the rest with rd');
-    Exec(ExpandConstant('{cmd}'), '/C rd /S /Q "' + LongPathForm(Dir) + '"', '', SW_HIDE, ewWaitUntilTerminated,
-      ResultCode);
+    Log('DelTree left part of ' + Dir + '; removing the rest through its \\?\ form (long paths)');
+    DelTree(LongPathForm(Dir), True, True, True);
   end;
   Result := not DirExists(Dir);
   if Result then
     Log('CertiFried: settings folder removed: ' + Dir)
-  else
-    Log('CertiFried: could not fully remove ' + Dir);
+  else begin
+    Log('CertiFried: could not fully remove ' + Dir + ' (a file in it may be in use or read-only)');
+    Note := 'Some of your CertiFried Studio settings could not be removed (a file may be in use). What is left is in ' +
+      Dir + '; you can delete it yourself.';
+  end;
 end;

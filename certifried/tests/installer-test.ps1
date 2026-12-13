@@ -342,6 +342,14 @@ foreach ($n in @('certifried-manifest.json', '.certifried-package-out', 'portabl
     Check (-not (Test-Path -LiteralPath (Join-Path $AppDir $n))) "install 1: $n not installed"
 }
 Check (Test-Path -LiteralPath $StartMenuGroup -PathType Container) 'install 1: Start menu group created' $StartMenuGroup
+# Task 4.3 fix round 1: an uninstall started from Settings > Apps or from the Start menu writes a log (/LOG), so "Remove
+# my settings" can always say in the log why something was not removed.
+$userEntry = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{8F3C2A51-6B7D-4E2F-9A10-3C5D7E9B1F42}_is1'
+$uninstallString = (Get-ItemProperty -LiteralPath $userEntry).UninstallString
+Check ($uninstallString -match '"[^"]+unins000\.exe" /LOG$') 'install 1: Settings > Apps starts the uninstaller with /LOG (UninstallLogging)' $uninstallString
+$uninstallLink = Join-Path $StartMenuGroup 'Uninstall CertiFried Studio.lnk'
+$linkArgs = (New-Object -ComObject WScript.Shell).CreateShortcut($uninstallLink).Arguments
+Check ($linkArgs -ceq '/LOG') 'install 1: the Start menu uninstall shortcut passes /LOG' $linkArgs
 
 $copiedFixture = Join-Path $ConfigDir 'basic\scenes\Fixture.json'
 Check (Test-Path -LiteralPath $copiedFixture -PathType Leaf) 'install 1: OBS scene collection copied' $copiedFixture
@@ -935,6 +943,10 @@ Write-Utf8 (Join-Path $NearbyDir 'sentinel.txt') 'must survive'
 $nearbyBefore = (Get-TreeHashes $NearbyDir) -join "`n"
 $obsBeforeRemove = (Get-TreeHashes $ObsDir) -join "`n"
 $electronConfigBeforeRemove = (Get-TreeHashes $ElectronConfigDir) -join "`n"
+# The byte-identical checks below compare real fixtures, never '' with ''.
+Check ($obsBeforeRemove.Contains('basic\scenes\Fixture.json=')) 'remove my settings: the %APPDATA%\obs-studio fixture is there to compare'
+Check ($electronConfigBeforeRemove.Contains('installer-test-sentinel.txt=')) 'remove my settings: the %APPDATA%\CertiFried Studio fixture is there to compare'
+Check ($nearbyBefore.Contains('sentinel.txt=')) 'remove my settings: the certifried-studio-app-nearby fixture is there to compare'
 $logRs = Join-Path $LogDir 'cf-install-remove-settings.log'
 $code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$logRs`"")
 Check ($code -eq 0) 'remove my settings: the per-user install exit code 0' "exit code $code"

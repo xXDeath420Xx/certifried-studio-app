@@ -97,6 +97,9 @@ WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
 SetupLogging=yes
+; Task 4.3 fix round 1: the uninstaller logs too (Settings > Apps starts it with /LOG; the Start menu shortcut passes
+; /LOG itself), so "Remove my settings" can always say in the log why something was not removed.
+UninstallLogging=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -119,7 +122,7 @@ Source: "{#PackageDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,\certifried-manife
 
 [Icons]
 Name: "{group}\CertiFried Studio"; Filename: "{app}\bin\64bit\certifried-studio.exe"; WorkingDir: "{app}\bin\64bit"
-Name: "{group}\Uninstall CertiFried Studio"; Filename: "{uninstallexe}"
+Name: "{group}\Uninstall CertiFried Studio"; Filename: "{uninstallexe}"; Parameters: "/LOG"
 
 [Run]
 Filename: "{app}\bin\64bit\certifried-studio.exe"; WorkingDir: "{app}\bin\64bit"; Description: "{cm:LaunchProgram,CertiFried Studio (new)}"; Flags: nowait postinstall skipifsilent
@@ -1123,10 +1126,23 @@ end;
 { Task 4.3: only ever %APPDATA%\certifried-studio-app, from the real per-user %APPDATA% (remove-settings.iss refuses
   an empty one, a drive root and anything that does not end in \certifried-studio-app, and logs why). }
 procedure RemoveSettingsFolder;
+var
+  Note, LogPath: String;
 begin
-  if not RemoveSettingsFolderIn(ExpandConstant('{userappdata}')) and not UninstallSilent then
-    MsgBox('Some of your CertiFried Studio settings could not be removed. The uninstall log says which.',
-      mbInformation, MB_OK);
+  RemoveSettingsFolderIn(ExpandConstant('{userappdata}'), Note);
+  if (Note <> '') and not UninstallSilent then begin
+    { The uninstall log exists when the uninstaller runs with /LOG: from Settings > Apps (UninstallLogging) and from
+      the Start menu shortcut, both of which pass it. }
+    LogPath := '';
+    try
+      LogPath := ExpandConstant('{log}');
+    except
+      LogPath := '';
+    end;
+    if LogPath <> '' then
+      Note := Note + #13#10#13#10 + 'Details: ' + LogPath;
+    MsgBox(Note, mbInformation, MB_OK);
+  end;
 end;
 
 { Task 4.3: the uninstaller's question, as a "Remove my settings" checkbox, unchecked by default. Closing the window

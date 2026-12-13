@@ -77,10 +77,15 @@ begin
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Removed: Boolean;
+  Note: String;
 begin
   if CurUninstallStep = usPostUninstall then begin
-    if RemoveSettingsRequestedOnCmdLine then
-      Log('remove-settings-test: removed=' + IntToStr(Ord(RemoveSettingsFolderIn(CmdLineValue('TESTAPPDATA', '')))))
+    if RemoveSettingsRequestedOnCmdLine then begin
+      Removed := RemoveSettingsFolderIn(CmdLineValue('TESTAPPDATA', ''), Note);
+      Log('remove-settings-test: removed=' + IntToStr(Ord(Removed)) + ' note=[' + Note + ']');
+    end
     else
       Log('remove-settings-test: settings kept (no /REMOVESETTINGS=1)');
   end;

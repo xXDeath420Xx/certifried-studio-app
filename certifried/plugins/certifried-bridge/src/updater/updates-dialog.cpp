@@ -75,6 +75,8 @@ UpdatesDialog::UpdatesDialog(Updater *updater, QWidget *parent, std::function<vo
 	// Task 4.3: the one-time offer to remove the older Electron Studio (hidden unless retireOffer says Show).
 	retire_ = new QFrame(this);
 	retire_->setFrameShape(QFrame::StyledPanel);
+	// Hidden until refreshRetire() says Show: if anything goes wrong on the way, the offer stays hidden (fails closed).
+	retire_->setVisible(false);
 	auto *retireTitle = new QLabel(QStringLiteral("<b>%1</b>").arg(QString::fromUtf8(kRetireTitle)), retire_);
 	auto *retireText = new QLabel(
 		QStringLiteral("This app now does everything the older CertiFried Studio app did. Remove uninstalls the "
@@ -153,6 +155,7 @@ void UpdatesDialog::refreshRollback()
 
 void UpdatesDialog::refreshRetire()
 {
+	retire_->setVisible(false); // fails closed if anything below throws
 	const bool stable = updater_->runningIsStable();
 	const RetireAnswer answer = updater_->electronRetireAnswer();
 	// The registry is read only when the answer could still be Show.

@@ -15,8 +15,11 @@
        paths, '.', '..', empty components, ':', '*' and '/', and accepts local and network folders (one log line each).
     2. Uninstall without /REMOVESETTINGS=1 (Remove my settings off): certifried-studio-app is kept byte-identical.
     3. Uninstall with /REMOVESETTINGS=1 and an empty /TESTAPPDATA=: refused and logged; nothing is deleted.
-    4. Uninstall with /REMOVESETTINGS=1 (on): certifried-studio-app is gone, long path included; the four folders next to
-       it and the junction's target outside it are byte-identical.
+    4. Uninstall with /REMOVESETTINGS=1 (on): certifried-studio-app is gone, long path included (second DelTree on the
+       \\?\ form; no command shell); the four folders next to it and the junction's target outside it are byte-identical.
+    5. The settings folder is itself a junction: only the link goes, the target is byte-identical, and the log and the
+       note say only the link was removed (never "removed").
+    6. A file in the folder is held open: the log and the note say the folder was not fully removed and where the rest is.
 
   Prints "PASS" and exits 0 when every assert holds; exits 1 on the first failed assert.
 
@@ -197,7 +200,7 @@ foreach ($d in @($Settings, $Outside) + $Siblings) {
 Install-Test 'empty'
 $log = Uninstall-Test 'empty' @('/REMOVESETTINGS=1', '/TESTAPPDATA=')
 Check ($log.Contains("CertiFried: settings not removed: the user's application data folder (%APPDATA%) is not set")) 'empty: the removal is refused and logged'
-Check ($log.Contains('remove-settings-test: removed=0')) 'empty: nothing was removed'
+Check ($log.Contains('remove-settings-test: removed=0 note=[Your CertiFried Studio settings were not removed: the user''s application data folder (%APPDATA%) is not set.]')) 'empty: nothing was removed, and the person is told why'
 foreach ($d in @($Settings, $Outside) + $Siblings) {
     Check ((Get-TreeHashes $d) -ceq $before[$d]) "empty: $(Split-Path -Leaf $d) is byte-identical"
 }
@@ -207,12 +210,51 @@ foreach ($d in @($Settings, $Outside) + $Siblings) {
 Install-Test 'on'
 $log = Uninstall-Test 'on' @('/REMOVESETTINGS=1', "/TESTAPPDATA=`"$AppData`"")
 Check ($log.Contains("CertiFried: removing the settings folder $Settings")) 'on: the uninstaller removed the settings folder'
-Check ($log.Contains('remove-settings-test: removed=1')) 'on: the removal reports success'
+Check ($log.Contains('remove-settings-test: removed=1 note=[]')) 'on: the removal reports success, with nothing to tell the person'
+Check ($log.Contains('through its \\?\ form (long paths)')) 'on: the long path went with the second DelTree on the \\?\ form (no command shell)'
 Check (-not [System.IO.Directory]::Exists('\\?\' + $Settings)) 'on: certifried-studio-app is gone (long path included)' $Settings
 foreach ($d in @($Outside) + $Siblings) {
     Check ((Get-TreeHashes $d) -ceq $before[$d]) "on: $(Split-Path -Leaf $d) is byte-identical"
 }
 Check (Test-Path -LiteralPath (Join-Path $Outside 'keep-me.txt') -PathType Leaf) "on: the junction's target outside the folder was not followed"
+
+# ---------------------------------------------------------------- 5. the settings folder itself is a junction (fix round 1)
+
+# Only the link goes; the folder it points to is never entered, and the log and the note say so (never "removed").
+$AppDataLink = Join-Path $Root 'AppDataLink'
+$LinkTarget = Join-Path $Root 'link-target'
+Write-Utf8 (Join-Path $LinkTarget 'user.ini') "[General]`r`nFirstRun=true`r`n"
+Write-Utf8 (Join-Path $LinkTarget 'basic\scenes\Main.json') '{"name":"Main"}'
+New-Item -ItemType Directory -Force -Path $AppDataLink | Out-Null
+$linkSettings = Join-Path $AppDataLink 'certifried-studio-app'
+New-Item -ItemType Junction -Path $linkSettings -Target $LinkTarget | Out-Null
+$targetBefore = Get-TreeHashes $LinkTarget
+Check ($targetBefore -ne '') 'link: the junction target has files'
+Install-Test 'link'
+$log = Uninstall-Test 'link' @('/REMOVESETTINGS=1', "/TESTAPPDATA=`"$AppDataLink`"")
+Check ($log.Contains("CertiFried: $linkSettings is a link to another folder; removing only the link, never what it points to")) 'link: the log says it is a link and only the link goes'
+Check ($log.Contains("CertiFried: settings link removed: $linkSettings (the folder it pointed to was not changed)")) 'link: the log says only the link was removed'
+Check (-not $log.Contains('CertiFried: settings folder removed')) 'link: the log never claims the settings were removed'
+Check ($log.Contains('note=[' + $linkSettings + ' was a link to another folder. Only the link was removed; the files in the folder it pointed to were not changed.]')) 'link: the person is told only the link was removed'
+Check (-not (Test-Path -LiteralPath $linkSettings)) 'link: the link is gone'
+Check ((Get-TreeHashes $LinkTarget) -ceq $targetBefore) 'link: the folder it pointed to is byte-identical'
+
+# ---------------------------------------------------------------- 6. a file in use: partly removed, and said so (fix round 1)
+
+$AppDataBusy = Join-Path $Root 'AppDataBusy'
+$busySettings = Join-Path $AppDataBusy 'certifried-studio-app'
+Write-Utf8 (Join-Path $busySettings 'user.ini') "[General]`r`n"
+Write-Utf8 (Join-Path $busySettings 'logs\in-use.txt') 'held open'
+Install-Test 'busy'
+$held = [System.IO.File]::Open((Join-Path $busySettings 'logs\in-use.txt'), 'Open', 'Read', 'None')
+try {
+    $log = Uninstall-Test 'busy' @('/REMOVESETTINGS=1', "/TESTAPPDATA=`"$AppDataBusy`"")
+} finally {
+    $held.Dispose()
+}
+Check ($log.Contains("CertiFried: could not fully remove $busySettings (a file in it may be in use or read-only)")) 'busy: the log says the folder was not fully removed'
+Check ($log.Contains('remove-settings-test: removed=0 note=[Some of your CertiFried Studio settings could not be removed (a file may be in use). What is left is in ' + $busySettings + '; you can delete it yourself.]')) 'busy: the person is told what is left and where'
+Check (Test-Path -LiteralPath (Join-Path $busySettings 'logs\in-use.txt') -PathType Leaf) 'busy: the file in use is still there'
 
 # ---------------------------------------------------------------- clean up
 
