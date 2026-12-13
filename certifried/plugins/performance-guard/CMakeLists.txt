@@ -15,6 +15,8 @@ target_sources(
     src/core/findings.hpp
     src/core/fix-rules.cpp
     src/core/fix-rules.hpp
+    src/core/module-notices.cpp
+    src/core/module-notices.hpp
     src/core/pc-facts.hpp
     src/core/plugin-rules.cpp
     src/core/plugin-rules.hpp
@@ -31,6 +33,10 @@ target_include_directories(
   performance-guard-core
   PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/core" "${CMAKE_CURRENT_SOURCE_DIR}/../../shared"
 )
+# nlohmann_json (header-only; the bridge's core uses it too): Task 4.2 reads the Plugin Manager's modules.json and the
+# scene collection JSON (src/core/module-notices.cpp).
+find_package(nlohmann_json 3.11 REQUIRED)
+target_link_libraries(performance-guard-core PRIVATE nlohmann_json::nlohmann_json)
 target_compile_features(performance-guard-core PUBLIC cxx_std_17)
 set_target_properties(performance-guard-core PROPERTIES FOLDER certifried)
 
@@ -72,6 +78,8 @@ target_sources(
     src/elevation.hpp
     src/fixes.cpp
     src/fixes.hpp
+    src/modules.cpp
+    src/modules.hpp
     src/monitor.cpp
     src/monitor.hpp
     src/optional-sources.cpp

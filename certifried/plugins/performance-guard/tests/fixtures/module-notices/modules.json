@@ -1,0 +1,79 @@
+[
+    {
+        "display_name": "CertiFried Bridge",
+        "enabled": true,
+        "encoders": [],
+        "id": "",
+        "module_name": "certifried-bridge",
+        "outputs": [],
+        "services": [],
+        "sources": [],
+        "version": ""
+    },
+    {
+        "display_name": "Move",
+        "enabled": false,
+        "encoders": [],
+        "id": "",
+        "module_name": "move-transition",
+        "outputs": [],
+        "services": [],
+        "sources": ["move_source_filter", "move_value_filter", "move_transition"],
+        "version": ""
+    },
+    {
+        "display_name": "",
+        "enabled": false,
+        "encoders": [],
+        "id": "",
+        "module_name": "obs-shaderfilter",
+        "outputs": [],
+        "services": [],
+        "sources": ["shader_filter", "shader_source_v2"],
+        "version": ""
+    },
+    {
+        "display_name": "NDI",
+        "enabled": true,
+        "encoders": [],
+        "id": "",
+        "module_name": "obs-ndi",
+        "outputs": [],
+        "services": [],
+        "sources": ["ndi_source"],
+        "version": ""
+    },
+    {
+        "display_name": "Gradient",
+        "enabled": false,
+        "encoders": [],
+        "id": "",
+        "module_name": "obs-gradient-source",
+        "outputs": [],
+        "services": [],
+        "sources": ["gradient-source"],
+        "version": ""
+    },
+    {
+        "display_name": "Unused",
+        "enabled": false,
+        "encoders": [],
+        "id": "",
+        "module_name": "cf-unused",
+        "outputs": [],
+        "services": [],
+        "sources": ["cf_unused_source"],
+        "version": ""
+    },
+    {
+        "display_name": "Never loaded",
+        "enabled": false,
+        "encoders": [],
+        "id": "",
+        "module_name": "cf-never-loaded",
+        "outputs": [],
+        "services": [],
+        "sources": [],
+        "version": ""
+    }
+]

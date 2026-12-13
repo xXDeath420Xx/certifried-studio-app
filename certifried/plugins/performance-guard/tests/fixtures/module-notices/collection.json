@@ -1,0 +1,109 @@
+{
+  "current_program_scene": "Main",
+  "current_scene": "Main",
+  "groups": [
+    {
+      "id": "group",
+      "versioned_id": "group",
+      "name": "Overlay",
+      "uuid": "aaaaaaaa-0000-4000-8000-000000000005",
+      "settings": {
+        "items": [
+          { "name": "Move Text", "source_uuid": "aaaaaaaa-0000-4000-8000-000000000006", "id": 1 }
+        ]
+      },
+      "filters": []
+    }
+  ],
+  "name": "Fixture",
+  "scene_order": [{ "name": "Main" }, { "name": "BRB" }, { "name": "Nested" }],
+  "sources": [
+    {
+      "id": "dshow_input",
+      "versioned_id": "dshow_input",
+      "name": "Webcam",
+      "uuid": "aaaaaaaa-0000-4000-8000-000000000001",
+      "settings": {},
+      "filters": [
+        { "id": "move_source_filter", "versioned_id": "move_source_filter", "name": "Move Webcam", "settings": {} },
+        { "id": "move_value_filter", "versioned_id": "move_value_filter", "name": "Pulse Webcam", "settings": {} }
+      ]
+    },
+    {
+      "id": "shader_source",
+      "versioned_id": "shader_source_v2",
+      "name": "Shader BG",
+      "uuid": "aaaaaaaa-0000-4000-8000-000000000002",
+      "settings": {}
+    },
+    {
+      "id": "ndi_source",
+      "versioned_id": "ndi_source",
+      "name": "NDI",
+      "uuid": "aaaaaaaa-0000-4000-8000-000000000003",
+      "settings": {}
+    },
+    {
+      "id": "gradient-source",
+      "versioned_id": "gradient-source",
+      "name": "Gradient",
+      "uuid": "aaaaaaaa-0000-4000-8000-000000000004",
+      "settings": {}
+    },
+    {
+      "id": "text_gdiplus",
+      "versioned_id": "text_gdiplus_v3",
+      "name": "Move Text",
+      "uuid": "aaaaaaaa-0000-4000-8000-000000000006",
+      "settings": { "text": "BRB" },
+      "filters": [
+        { "id": "move_value_filter", "versioned_id": "move_value_filter", "name": "Pulse", "settings": {} }
+      ]
+    },
+    {
+      "id": "scene",
+      "versioned_id": "scene",
+      "name": "Main",
+      "uuid": "aaaaaaaa-0000-4000-8000-000000000010",
+      "settings": {
+        "items": [
+          { "name": "Webcam", "source_uuid": "aaaaaaaa-0000-4000-8000-000000000001", "id": 1 },
+          { "name": "Shader BG", "source_uuid": "aaaaaaaa-0000-4000-8000-000000000002", "id": 2 },
+          { "name": "Shader BG", "source_uuid": "aaaaaaaa-0000-4000-8000-000000000002", "id": 3 },
+          { "name": "NDI", "source_uuid": "aaaaaaaa-0000-4000-8000-000000000003", "id": 4 },
+          { "name": "Gone", "source_uuid": "aaaaaaaa-0000-4000-8000-0000000000ff", "id": 5 }
+        ]
+      },
+      "filters": []
+    },
+    {
+      "id": "scene",
+      "versioned_id": "scene",
+      "name": "BRB",
+      "uuid": "aaaaaaaa-0000-4000-8000-000000000011",
+      "settings": {
+        "items": [
+          { "name": "Overlay", "source_uuid": "aaaaaaaa-0000-4000-8000-000000000005", "id": 1, "group_item_backup": false },
+          { "name": "NDI", "source_uuid": "aaaaaaaa-0000-4000-8000-000000000003", "id": 2, "group_item_backup": true }
+        ]
+      },
+      "filters": [
+        { "id": "shader_filter", "versioned_id": "shader_filter", "name": "Glow", "settings": {} }
+      ]
+    },
+    {
+      "id": "scene",
+      "versioned_id": "scene",
+      "name": "Nested",
+      "uuid": "aaaaaaaa-0000-4000-8000-000000000012",
+      "settings": {
+        "items": [
+          { "name": "Main", "source_uuid": "aaaaaaaa-0000-4000-8000-000000000010", "id": 1 },
+          { "name": "Gradient", "id": 2 }
+        ]
+      },
+      "filters": []
+    }
+  ],
+  "transitions": []
+}

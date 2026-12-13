@@ -22,6 +22,26 @@
       "settings": { "color": 4278190335, "width": 1280, "height": 720 }
     },
     {
+      "id": "cf_smoke_off_source",
+      "versioned_id": "cf_smoke_off_source",
+      "name": "Off A",
+      "uuid": "11111111-2222-4333-8444-666666666666",
+      "enabled": true,
+      "muted": false,
+      "volume": 1.0,
+      "settings": {}
+    },
+    {
+      "id": "cf_smoke_off_other",
+      "versioned_id": "cf_smoke_off_other",
+      "name": "Off B",
+      "uuid": "11111111-2222-4333-8444-777777777777",
+      "enabled": true,
+      "muted": false,
+      "volume": 1.0,
+      "settings": {}
+    },
+    {
       "id": "scene",
       "versioned_id": "scene",
       "name": "Scene",
@@ -30,13 +50,55 @@
       "muted": false,
       "volume": 1.0,
       "settings": {
-        "id_counter": 1,
+        "id_counter": 4,
         "custom_size": false,
         "items": [
           {
             "name": "Color",
             "source_uuid": "11111111-2222-4333-8444-555555555555",
             "id": 1,
+            "visible": true,
+            "locked": false,
+            "pos": { "x": 0.0, "y": 0.0 },
+            "scale": { "x": 1.0, "y": 1.0 },
+            "rot": 0.0,
+            "align": 5,
+            "bounds_type": 0,
+            "bounds_align": 0,
+            "bounds": { "x": 0.0, "y": 0.0 }
+          },
+          {
+            "name": "Off A",
+            "source_uuid": "11111111-2222-4333-8444-666666666666",
+            "id": 2,
+            "visible": true,
+            "locked": false,
+            "pos": { "x": 0.0, "y": 0.0 },
+            "scale": { "x": 1.0, "y": 1.0 },
+            "rot": 0.0,
+            "align": 5,
+            "bounds_type": 0,
+            "bounds_align": 0,
+            "bounds": { "x": 0.0, "y": 0.0 }
+          },
+          {
+            "name": "Off A",
+            "source_uuid": "11111111-2222-4333-8444-666666666666",
+            "id": 3,
+            "visible": true,
+            "locked": false,
+            "pos": { "x": 0.0, "y": 0.0 },
+            "scale": { "x": 1.0, "y": 1.0 },
+            "rot": 0.0,
+            "align": 5,
+            "bounds_type": 0,
+            "bounds_align": 0,
+            "bounds": { "x": 0.0, "y": 0.0 }
+          },
+          {
+            "name": "Off B",
+            "source_uuid": "11111111-2222-4333-8444-777777777777",
+            "id": 4,
             "visible": true,
             "locked": false,
             "pos": { "x": 0.0, "y": 0.0 },

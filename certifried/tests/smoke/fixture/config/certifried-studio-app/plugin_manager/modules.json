@@ -1,0 +1,16 @@
+[
+    {
+        "display_name": "CF Smoke Off",
+        "enabled": false,
+        "encoders": [],
+        "id": "",
+        "module_name": "cf-smoke-off",
+        "outputs": [],
+        "services": [],
+        "sources": [
+            "cf_smoke_off_source",
+            "cf_smoke_off_other"
+        ],
+        "version": ""
+    }
+]

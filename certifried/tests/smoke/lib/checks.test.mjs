@@ -8,7 +8,7 @@ import {
   wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck,
   parseProcessPaths, isUnder, isLoopbackAddress, appListenersCheck, engineGoneCheck,
   guardDockCheck, guardLiveSafetyCheck, guardLatestCheck, guardFrontendCheck,
-  guardElevationCheck, diagnosticsCheck, handoffCheck,
+  guardElevationCheck, diagnosticsCheck, handoffCheck, moduleNoticeCheck, MODULE_NOTICE_SMOKE,
 } from './checks.mjs';
 
 test('isHybridMp4Header: ftyp at bytes 4-7', () => {
@@ -631,4 +631,15 @@ test('handoffCheck: malformed lines start nothing; the hand-off copy waits, then
   assert.match(handoffCheck({ ...good, titles: ['Already running', title] }).detail, /already running/);
   assert.match(handoffCheck({ ...good, title: '' }).detail, /did not start after/);
   assert.match(handoffCheck({ ...good, firstExited: false }).detail, /did not close/);
+});
+
+test('moduleNoticeCheck: exactly one notice line, for the fixture scene and the turned-off module (Task 4.2)', () => {
+  assert.equal(MODULE_NOTICE_SMOKE, "Scene 'Scene' uses CF Smoke Off, which is turned off. Turn it back on in Tools \u2192 Plugin Manager.");
+  const line = `18:01:03.000: [performance-guard] module notice: ${MODULE_NOTICE_SMOKE}`;
+  const ok = ['18:01:02.003: [certifried-bridge] loaded 33.0.3-cf.90', line].join('\r\n');
+  assert.equal(moduleNoticeCheck(ok).pass, true, moduleNoticeCheck(ok).detail);
+  assert.match(moduleNoticeCheck('nothing').detail, /no "\[performance-guard\] module notice" line/);
+  assert.match(moduleNoticeCheck([line, line].join('\n')).detail, /2 notice lines, expected one/);
+  const other = '18:01:03.000: [performance-guard] module notice: Scene \'Scene\' uses Other, which is turned off. Turn it back on in Tools \u2192 Plugin Manager.';
+  assert.match(moduleNoticeCheck(other).detail, /unexpected notice/);
 });

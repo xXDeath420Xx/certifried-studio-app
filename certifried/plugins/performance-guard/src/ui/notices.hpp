@@ -11,6 +11,7 @@
 
 #include <QPointer>
 
+#include <string>
 #include <vector>
 
 class QMainWindow;
@@ -22,6 +23,10 @@ public:
 	explicit Notices(QMainWindow *main) : main_(main) {}
 	// Each sample's findings; nowSeconds is the monitor's steady clock.
 	void post(const std::vector<Finding> &findings, double nowSeconds);
+	// Task 4.2: one notice with plain text (the disabled-module notice after a scene collection loads), shown the same
+	// non-blocking way, titled "CertiFried Studio", without the Performance dock hint and without the limiter. A text
+	// longer than a Windows tray message holds (255 characters) goes to the corner note while the main window shows.
+	void showText(const std::string &text);
 
 private:
 	void show(const Finding &f);

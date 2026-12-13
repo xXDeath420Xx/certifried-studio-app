@@ -3,7 +3,8 @@
 // notices (ui/notices.hpp), the fixes and auto mode (fixes.hpp), optional sources (optional-sources.hpp), the
 // performance_guard_latest proc handler (ruling R6; JSON schema in core/fix-rules.hpp latestJson), the
 // performance_guard_recommend proc handler for the bridge's first-run wizard (Task 4.1, recommendationJson) and the smoke
-// vendor (smoke-vendor.hpp, CF_SMOKE=1 only).
+// vendor (smoke-vendor.hpp, CF_SMOKE=1 only). Task 4.2: the notice when a loaded scene collection uses a module turned off
+// in Tools > Plugin Manager (modules.hpp).
 //
 // Threads: every libobs read runs on the Qt UI thread (the PC facts once, OBS's counters from a 1 s timer), serialised
 // with the frontend's video resets; the monitor's worker adds the GPU probes and the Windows checks, analyses, and hands
@@ -17,6 +18,7 @@
 
 #include "elevation.hpp"
 #include "fixes.hpp"
+#include "modules.hpp"
 #include "monitor.hpp"
 #include "optional-sources.hpp"
 #include "plugins-view.hpp"
@@ -98,6 +100,9 @@ std::vector<PluginEntry> g_plugins;
 // False from OBS_FRONTEND_EVENT_EXIT on: snapshots posted by the worker after that are dropped.
 const auto g_uiAlive = std::make_shared<std::atomic<bool>>(true);
 std::atomic<bool> g_unloaded{false};
+// Task 4.2 (UI thread only): FINISHED_LOADING was seen; the start's disabled-module notice waits for it.
+bool g_finishedLoading = false;
+std::string g_pendingModuleNotice;
 
 void pinModule()
 {
@@ -415,6 +420,39 @@ void onSnapshotReady()
 	updateSmoke();
 }
 
+// Task 4.2: the disabled-module notice, shown a moment later so the main window (or the tray icon) is up; never
+// blocking, never modal.
+void showModuleNoticeLater(const std::string &text)
+{
+	auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+	if (text.empty() || !main) {
+		return;
+	}
+	QTimer::singleShot(2000, main, [text]() {
+		try {
+			if (g_uiAlive->load() && g_notices) {
+				g_notices->showText(text);
+			}
+		} catch (...) {
+			blog(LOG_WARNING, "[performance-guard] showing the module notice failed");
+		}
+	});
+}
+
+// A scene collection has loaded (at start, before FINISHED_LOADING, and on every switch): one notice per load.
+void onCollectionLoaded()
+{
+	const std::string text = checkDisabledModules();
+	if (text.empty()) {
+		return;
+	}
+	if (g_finishedLoading) {
+		showModuleNoticeLater(text);
+	} else {
+		g_pendingModuleNotice = text;
+	}
+}
+
 void setAuto(bool on, bool save)
 {
 	g_fixes.setAuto(on);
@@ -466,6 +504,10 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 		noteOutputEvent(event);
 		switch (event) {
 		case OBS_FRONTEND_EVENT_FINISHED_LOADING: {
+			// Task 4.2: the start's disabled-module notice (its timer fires after this handler).
+			g_finishedLoading = true;
+			showModuleNoticeLater(g_pendingModuleNotice);
+			g_pendingModuleNotice.clear();
 			g_fixes.attach();
 			// Default off; read once the user config is loaded.
 			config_t *cfg = obs_frontend_get_user_config();
@@ -508,6 +550,13 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 			refreshDock();
 			break;
 		}
+		case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
+			try {
+				onCollectionLoaded();
+			} catch (...) {
+				blog(LOG_WARNING, "[performance-guard] the check for modules turned off failed");
+			}
+			break;
 		case OBS_FRONTEND_EVENT_EXIT:
 			g_uiAlive->store(false);
 			if (g_sampleTimer) {

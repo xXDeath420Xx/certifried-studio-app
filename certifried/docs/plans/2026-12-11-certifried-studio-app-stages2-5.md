@@ -667,6 +667,7 @@ The plan is written for the recommended answers below. Any different answer is a
 - On scene collection load, a source whose type id belongs to a disabled module shows a notice: "Scene '<s>' uses <module>, which is turned off. Turn it back on in Tools → Plugin Manager."
 
 - [ ] **Steps 1–5:** follow the same TDD pattern: preset tests; the notice text test with a fixture collection JSON. Commit: `feat(guard): lean module presets on low tiers and a clear notice for disabled modules`.
+- **Ruling (2026-12-13, option C):** the lean preset is dropped. In 33.0.3 every first-party module is a core module, which the Plugin Manager never lists (`PluginManager.cpp:42`) and libobs never skips (`obs-module.c:502`), and `obs.dll` is the official one. Only the disabled-module notice is built (for modules the person turned off in Plugin Manager), in `src/core/module-notices.{hpp,cpp}` and `src/modules.{hpp,cpp}`; no `lowTierDisabled`, nothing applied at tier Apply. No `core\` module folder may ever be removed (load stops at the first missing core module). See PATCHES.md "Plugin Manager and first-party modules". Commit: `feat(guard): a clear notice when a scene uses a module turned off in Plugin Manager`.
 
 ### Task 4.3: Installer and docs polish (app repo)
 

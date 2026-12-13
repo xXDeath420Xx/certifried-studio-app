@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from '../../tools/measure/lib/obs-client.mjs';
-import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, guardFactsCheck, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck, wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck, parseProcessPaths, isUnder, appListenersCheck, engineGoneCheck, guardDockCheck, guardLiveSafetyCheck, guardLatestCheck, guardFrontendCheck, guardElevationCheck, diagnosticsCheck, handoffCheck } from './lib/checks.mjs';
+import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, guardFactsCheck, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck, wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck, parseProcessPaths, isUnder, appListenersCheck, engineGoneCheck, guardDockCheck, guardLiveSafetyCheck, guardLatestCheck, guardFrontendCheck, guardElevationCheck, diagnosticsCheck, handoffCheck, moduleNoticeCheck } from './lib/checks.mjs';
 import { prepareFixture, makePassword } from './lib/fixture.mjs';
 import { parseArgs, formatReport, attachCommand, smokeFileText } from './lib/report.mjs';
 
@@ -1165,6 +1165,11 @@ async function run(args) {
     const facts = log ? guardFactsCheck(readFileSync(log, 'utf8')) : { pass: false, detail: 'no log' };
     add('guard-facts', facts.pass, facts.detail);
     console.log(`smoke: guard-facts: ${facts.detail}`);
+
+    // module-notice (Task 4.2): the fixture's scene uses a module turned off in Plugin Manager: one notice line.
+    const notice = log ? moduleNoticeCheck(readFileSync(log, 'utf8')) : { pass: false, detail: 'no log' };
+    add('module-notice', notice.pass, notice.detail);
+    console.log(`smoke: module-notice: ${notice.detail}`);
 
     // 24 refused-electron-mutex, 25 refused-electron-process (Task 2.11; rules M01, M02), after the app has gone.
     for (const [name, blocker] of [

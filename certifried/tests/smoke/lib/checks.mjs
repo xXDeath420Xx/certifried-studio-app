@@ -587,3 +587,20 @@ export function handoffCheck({ malformed = [], waited, firstExited, title, title
   if (!titleOk(title, version)) return fail(`the hand-off copy did not start after the first closed (title "${title}")`);
   return { pass: true, detail: `${malformed.length} malformed command lines started nothing; the hand-off copy waited for the first to close, then started ("${title}")` };
 }
+
+// Task 4.2: the notice when a scene uses a module turned off in Tools > Plugin Manager (performance-guard
+// src/core/module-notices.cpp). The fixture's plugin_manager/modules.json turns off a made-up module "CF Smoke Off"
+// whose two source types the fixture's scene "Scene" uses three times (two items of one source and one of the other):
+// exactly one line, for (Scene, CF Smoke Off).
+export const MODULE_NOTICE_SMOKE = "Scene 'Scene' uses CF Smoke Off, which is turned off. Turn it back on in Tools \u2192 Plugin Manager.";
+const MODULE_NOTICE_TAG = '[performance-guard] module notice: ';
+
+export function moduleNoticeCheck(text) {
+  const lines = String(text ?? '').split(/\r?\n/).filter((l) => l.includes(MODULE_NOTICE_TAG));
+  if (lines.length === 0) return { pass: false, detail: 'no "[performance-guard] module notice" line in the log' };
+  const notices = lines.map((l) => l.slice(l.indexOf(MODULE_NOTICE_TAG) + MODULE_NOTICE_TAG.length).trim());
+  const unexpected = notices.find((n) => n !== MODULE_NOTICE_SMOKE);
+  if (unexpected) return { pass: false, detail: `unexpected notice: ${unexpected.slice(0, 200)}` };
+  if (notices.length > 1) return { pass: false, detail: `${notices.length} notice lines, expected one` };
+  return { pass: true, detail: notices[0] };
+}

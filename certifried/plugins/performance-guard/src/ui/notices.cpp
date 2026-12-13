@@ -14,6 +14,7 @@ namespace cf::guard {
 namespace {
 
 constexpr int kShowMs = 10000;
+constexpr qsizetype kTrayTextMax = 255; // NOTIFYICONDATA szInfo holds 256 characters with its terminator
 constexpr const char *kTitle = "CertiFried Studio: performance";
 constexpr const char *kHint = " Open the Performance dock for fixes.";
 
@@ -42,7 +43,9 @@ void showNote(QMainWindow *main, const QString &text)
 	note->setFocusPolicy(Qt::NoFocus);
 	note->setObjectName(QStringLiteral("cfGuardNotice"));
 	auto *layout = new QHBoxLayout(note);
-	auto *label = new QLabel(text, note);
+	auto *label = new QLabel(note);
+	label->setTextFormat(Qt::PlainText); // scene and module names are the person's own text, never markup
+	label->setText(text);
 	label->setWordWrap(true);
 	label->setMaximumWidth(360);
 	label->setFocusPolicy(Qt::NoFocus);
@@ -82,6 +85,21 @@ void Notices::show(const Finding &f)
 		return;
 	}
 	showNote(main_, text);
+}
+
+void Notices::showText(const std::string &text)
+{
+	if (text.empty()) {
+		return;
+	}
+	const QString message = QString::fromStdString(text);
+	QSystemTrayIcon *tray = visibleTray(main_);
+	const bool noteFits = main_ && main_->isVisible() && !main_->isMinimized();
+	if (tray && (message.size() <= kTrayTextMax || !noteFits)) {
+		tray->showMessage(QStringLiteral("CertiFried Studio"), message, QSystemTrayIcon::Warning, kShowMs);
+		return;
+	}
+	showNote(main_, message);
 }
 
 } // namespace cf::guard
