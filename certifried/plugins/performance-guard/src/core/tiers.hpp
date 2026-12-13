@@ -41,10 +41,11 @@ struct Recommendation {
 
 int tierFor(const PcFacts &facts);
 
-// Hardware first, in vendor order: the GPU vendor's own family (NVIDIA nvenc, AMD amf, Intel qsv), then the other
-// hardware families in the order nvenc, amf, qsv, then x264. Within a family: tier 4 prefers av1 > hevc > h264 and
-// takes the first family (in that order) that has an AV1 or HEVC encoder, since that is what makes it tier 4; tiers
-// 2 and 3 prefer h264 (what streaming services take) > hevc > av1.
+// The STREAM encoder (ruling R34): H.264 at every tier, because plain-RTMP ingest (Twitch, Kick) only takes H.264;
+// HEVC and AV1 need Enhanced Broadcasting, which first run does not set up. Hardware first, in vendor order: the GPU
+// vendor's own family (NVIDIA nvenc, AMD amf, Intel qsv), then the other hardware families in the order nvenc, amf,
+// qsv, each as its `_h264` encoder; a family without `_h264` is skipped; then x264. Tier 4's AV1/HEVC requirement
+// only gates the tier (what the PC could record with); it does not change the stream encoder.
 Encoder chooseEncoder(const PcFacts &facts, int tier);
 
 Recommendation recommend(const PcFacts &facts);

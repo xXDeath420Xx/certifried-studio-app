@@ -53,18 +53,14 @@ std::array<EncoderFamily, 3> familyOrder(GpuVendor v)
 	return out;
 }
 
-bool pick(const PcFacts &f, EncoderFamily family, const std::array<Codec, 3> &prefer, bool onlyAv1Hevc,
-	  Encoder &out)
+// The family's H.264 encoder, if the PC has it.
+bool pickH264(const PcFacts &f, EncoderFamily family, Encoder &out)
 {
-	for (Codec c : prefer) {
-		if (onlyAv1Hevc && c == Codec::H264)
-			continue;
-		for (Encoder e : f.encoders) {
-			const EncoderInfo &i = encoderInfo(e);
-			if (i.family == family && i.codec == c) {
-				out = e;
-				return true;
-			}
+	for (Encoder e : f.encoders) {
+		const EncoderInfo &i = encoderInfo(e);
+		if (i.family == family && i.codec == Codec::H264) {
+			out = e;
+			return true;
 		}
 	}
 	return false;
@@ -127,18 +123,9 @@ Encoder chooseEncoder(const PcFacts &f, int tier)
 {
 	if (tier <= 1)
 		return Encoder::X264;
-	const std::array<Codec, 3> modern{Codec::Av1, Codec::Hevc, Codec::H264};
-	const std::array<Codec, 3> compatible{Codec::H264, Codec::Hevc, Codec::Av1};
-	const auto &prefer = tier >= 4 ? modern : compatible;
-	const auto families = familyOrder(f.gpuVendor);
 	Encoder e = Encoder::X264;
-	if (tier >= 4) {
-		for (EncoderFamily fam : families)
-			if (pick(f, fam, prefer, true, e))
-				return e;
-	}
-	for (EncoderFamily fam : families)
-		if (pick(f, fam, prefer, false, e))
+	for (EncoderFamily fam : familyOrder(f.gpuVendor))
+		if (pickH264(f, fam, e))
 			return e;
 	return Encoder::X264;
 }
@@ -198,12 +185,13 @@ Recommendation recommend(const PcFacts &f)
 	}
 
 	const EncoderInfo &chosen = encoderInfo(r.encoder);
-	if (r.tier <= 1) {
+	if (r.encoder == Encoder::X264) {
 		r.reasons.push_back("The encoder is x264, which runs on the CPU.");
 	} else {
 		std::snprintf(line, sizeof line, "The encoder is %s (%s), which runs on the graphics card and spares the CPU.",
 			      familyWord(chosen.family), codecWord(chosen.codec));
 		r.reasons.push_back(line);
+		r.reasons.push_back("H.264 is used for streaming because Twitch, Kick and other plain RTMP services only accept H.264.");
 	}
 
 	std::snprintf(line, sizeof line, "Recommended stream: %ux%u at %u frames per second, %u kbps, scaled with %s.",

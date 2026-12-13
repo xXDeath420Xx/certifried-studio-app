@@ -89,22 +89,30 @@ static void encoderOrder()
 	// Vendor says NVIDIA but no NVENC (old card): next family in order, amf before qsv.
 	CHECK(recommend(facts(GpuVendor::Nvidia, 2048, {Encoder::QsvH264, Encoder::AmfH264})).encoder ==
 	      Encoder::AmfH264);
-	// Tiers 2-3 prefer H.264 within a family; tier 4 prefers AV1, then HEVC, then H.264.
+	// The stream encoder is H.264 at every tier (R34): tier 4 must not pick AV1/HEVC.
 	CHECK(recommend(facts(GpuVendor::Nvidia, 8192, {Encoder::NvencAv1, Encoder::NvencHevc, Encoder::NvencH264})).encoder ==
 	      Encoder::NvencH264);
-	CHECK(recommend(facts(GpuVendor::Nvidia, 12288, {Encoder::NvencAv1, Encoder::NvencHevc, Encoder::NvencH264})).encoder ==
-	      Encoder::NvencAv1);
-	CHECK(recommend(facts(GpuVendor::Nvidia, 12288, {Encoder::NvencHevc, Encoder::NvencH264})).encoder ==
-	      Encoder::NvencHevc);
-	// Tier 3 with only a non-H.264 hardware codec still picks hardware.
-	CHECK(recommend(facts(GpuVendor::Nvidia, 8192, {Encoder::NvencAv1})).encoder == Encoder::NvencAv1);
-	// Tier 4 comes from the iGPU's AV1 while the dGPU only has H.264: the AV1 family is chosen, so the encoder
-	// matches the tier.
+	{
+		const Recommendation r = recommend(
+			facts(GpuVendor::Nvidia, 12288, {Encoder::NvencAv1, Encoder::NvencHevc, Encoder::NvencH264}));
+		CHECK(r.tier == 4 && r.encoder == Encoder::NvencH264);
+		bool says = false;
+		for (const std::string &s : r.reasons)
+			says = says || s.find("H.264 is used for streaming") != std::string::npos;
+		CHECK(says);
+	}
+	CHECK(recommend(facts(GpuVendor::Amd, 16384, {Encoder::AmfAv1, Encoder::AmfHevc, Encoder::AmfH264})).encoder ==
+	      Encoder::AmfH264);
+	CHECK(recommend(facts(GpuVendor::Intel, 12000, {Encoder::QsvAv1, Encoder::QsvH264})).encoder == Encoder::QsvH264);
+	// A family without _h264 is skipped: next family that has one, then x264.
+	CHECK(recommend(facts(GpuVendor::Nvidia, 8192, {Encoder::NvencAv1, Encoder::QsvH264})).encoder == Encoder::QsvH264);
+	CHECK(recommend(facts(GpuVendor::Nvidia, 12288, {Encoder::NvencAv1, Encoder::NvencHevc})).encoder == Encoder::X264);
+	// Tier 4 through the iGPU's AV1 while the dGPU has H.264: the dGPU's H.264, vendor order.
 	CHECK(recommend(facts(GpuVendor::Nvidia, 12288, {Encoder::NvencH264, Encoder::QsvAv1})).encoder ==
-	      Encoder::QsvAv1);
+	      Encoder::NvencH264);
 	// x264 is never picked while hardware exists.
 	for (const EncoderInfo &info : kEncoderTable) {
-		if (info.family == EncoderFamily::Software)
+		if (info.family == EncoderFamily::Software || info.codec != Codec::H264)
 			continue;
 		CHECK(isHardware(recommend(facts(GpuVendor::Other, 0, {info.encoder})).encoder));
 	}
