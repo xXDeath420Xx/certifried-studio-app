@@ -93,7 +93,8 @@ test('E02: main() hands off before libobs, D03, OBS\'s switches and run_program,
 });
 
 test('the shared header: only "--cf-wait-pid=<digits>" alone is honoured; the wait is bounded and same-exe only', () => {
-  const h = readFileSync(join(REPO, 'certifried/shared/elevation.hpp'), 'utf8');
+  // CRLF in a Windows checkout (core.autocrlf), LF elsewhere.
+  const h = readFileSync(join(REPO, 'certifried/shared/elevation.hpp'), 'utf8').replace(/\r\n/g, '\n');
   assert.match(h, /constexpr DWORD kHandoffWaitMs = 30000;/);
   assert.match(h, /if \(wargv\.size\(\) != 2 \|\| argc != 2 \|\| !argv\[1\]\) \{\n\t\treturn HandoffArgs::Refuse;/);
   assert.match(h, /if \(samePath\(processExePath\(process\), self\)\) \{\n\t\tresult = WaitForSingleObject\(process, timeoutMs\)/);
