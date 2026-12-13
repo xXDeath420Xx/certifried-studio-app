@@ -725,6 +725,10 @@ $PluginTarget2 = Join-Path $LogDir 'cf-plugin-target-2'
 if (Test-Path -LiteralPath $PluginTarget2) { Remove-Item -LiteralPath $PluginTarget2 -Recurse -Force }
 $fixtureProfile = Join-Path $ConfigDir 'basic\profiles\Fixture\basic.ini'
 Check ([System.IO.File]::ReadAllText($fixtureProfile) -match '(?m)^RecFormat2=mp4\r?$') 'after Setup: the app''s profile records to plain MP4 before the wizard'
+# Steps 2 to 4c ended the app with Stop-App (killed), which leaves OBS's unclean-shutdown mark: this start would ask about
+# Safe Mode first and wait. A real first start after Setup has none, so the marks of those killed runs go.
+$sentinelDir = Join-Path $ConfigDir '.sentinel'
+if (Test-Path -LiteralPath $sentinelDir) { Get-ChildItem -LiteralPath $sentinelDir -File -Force | Remove-Item -Force }
 $logsBefore = @(Get-ChildItem -LiteralPath (Join-Path $ConfigDir 'logs') -File -Filter '*.txt' -ErrorAction SilentlyContinue | ForEach-Object Name)
 function Get-NewLog {
     return ((Get-ChildItem -LiteralPath (Join-Path $ConfigDir 'logs') -File -Filter '*.txt' -ErrorAction SilentlyContinue |
@@ -742,7 +746,8 @@ try {
     }
 }
 $restarted = $first.WaitForExit(300000)
-Check $restarted 'after Setup: the app closes by itself after the wizard (OBS restart)' (Get-NewLog | Select-String -Pattern 'first run' | Out-String)
+if (-not $restarted) { Write-Host ((Get-NewLog -split "`n" | Select-Object -Last 40) -join "`n") }
+Check $restarted 'after Setup: the app closes by itself after the wizard (OBS restart)'
 Check (Wait-AppStarted 60) 'after Setup: the app started again'
 $deadline = (Get-Date).AddSeconds(120)
 while ((Get-Date) -lt $deadline -and -not (Get-NewLog).Contains('[certifried-bridge] first run: done')) { Start-Sleep -Milliseconds 500 }
