@@ -10,6 +10,8 @@
     "core/obs-websocket/obs-websocket.pdb",
     "obs-plugins/64bit/certifried-bridge.dll",
     "obs-plugins/64bit/certifried-bridge.pdb",
+    "obs-plugins/64bit/performance-guard.dll",
+    "obs-plugins/64bit/performance-guard.pdb",
     "bin/64bit/tls/qschannelbackend.dll",
     "studio-engine/node.exe",
     "studio-engine/app/**",

@@ -22,3 +22,4 @@ if(CF_BUILD_TESTS)
 endif()
 
 add_subdirectory(certifried-bridge)
+add_subdirectory(performance-guard)
