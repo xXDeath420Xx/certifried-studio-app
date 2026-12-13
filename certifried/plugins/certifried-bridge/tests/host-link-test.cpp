@@ -370,5 +370,106 @@ int main()
 		CHECK(sinkGone); // every sink was released in the end
 	}
 
+	// Task 4.1: the bridge's own requests to the engine (import.electron). Ids are strings "b<n>", never the engine's
+	// numeric ones; each request is answered once, by its reply or by close().
+	{
+		Wire wire;
+		HostLink::Handlers hs;
+		int engineRequests = 0;
+		hs.request = [&engineRequests](const std::string &, const json &, Reply r) {
+			++engineRequests;
+			r.ok(json::object());
+		};
+		auto link = HostLink::create(
+			[&wire](std::string f) {
+				wire.frames.push_back(std::move(f));
+				return wire.accept;
+			},
+			hs);
+		int calls = 0;
+		bool gotOk = false;
+		json gotValue;
+		CHECK(link->request("import.electron", json::object(), [&](bool ok, const json &value) {
+			++calls;
+			gotOk = ok;
+			gotValue = value;
+		}));
+		auto sent = wire.messages();
+		CHECK(sent.size() == 1);
+		CHECK(sent.back()["method"] == "import.electron");
+		CHECK(sent.back()["id"].is_string() && sent.back()["id"].get<std::string>().rfind("b", 0) == 0);
+		CHECK(sent.back()["params"].is_object());
+		const json id = sent.back()["id"];
+		// Another id, or a numeric one, is not this request's answer.
+		std::string f = jsonFrame({{"id", "b999"}, {"result", 1}});
+		link->push(f.data(), f.size());
+		f = jsonFrame({{"id", 1}, {"result", 1}});
+		link->push(f.data(), f.size());
+		CHECK(calls == 0);
+		f = jsonFrame({{"id", id}, {"result", {{"state", "done"}}}});
+		link->push(f.data(), f.size());
+		CHECK(calls == 1 && gotOk && gotValue["state"] == "done");
+		// A second reply with the same id is ignored.
+		link->push(f.data(), f.size());
+		CHECK(calls == 1);
+
+		// An error reply: not ok, with the error's code and message (type-checked).
+		calls = 0;
+		CHECK(link->request("import.electron", nullptr, [&](bool ok, const json &value) {
+			++calls;
+			gotOk = ok;
+			gotValue = value;
+		}));
+		sent = wire.messages();
+		CHECK(sent.back()["params"].is_object()); // null params go out as {}
+		f = jsonFrame({{"id", sent.back()["id"]}, {"error", {{"code", "unknown_method"}, {"message", "unknown method"}}}});
+		link->push(f.data(), f.size());
+		CHECK(calls == 1 && !gotOk && gotValue["code"] == "unknown_method");
+		calls = 0;
+		CHECK(link->request("x", json::object(), [&](bool ok, const json &value) {
+			++calls;
+			gotOk = ok;
+			gotValue = value;
+		}));
+		sent = wire.messages();
+		f = jsonFrame({{"id", sent.back()["id"]}, {"error", 5}});
+		link->push(f.data(), f.size());
+		CHECK(calls == 1 && !gotOk && gotValue["code"] == "failed");
+
+		// The engine's own requests still reach the handler.
+		f = jsonFrame({{"id", 7}, {"method", "echo"}});
+		link->push(f.data(), f.size());
+		CHECK(engineRequests == 1);
+
+		// At most kMaxPending wait at once; close() answers every one with link_closed; afterwards nothing is sent.
+		int closed = 0;
+		for (std::size_t i = 0; i < HostLink::kMaxPending; ++i) {
+			CHECK(link->request("slow", json::object(), [&closed](bool ok, const json &value) {
+				if (!ok && value.value("code", "") == "link_closed") {
+					++closed;
+				}
+			}));
+		}
+		CHECK(!link->request("slow", json::object(), [](bool, const json &) {}));
+		link->close();
+		CHECK(closed == static_cast<int>(HostLink::kMaxPending));
+		const std::size_t before = wire.frames.size();
+		CHECK(!link->request("late", json::object(), [](bool, const json &) {}));
+		CHECK(wire.frames.size() == before);
+
+		// A request that cannot be written is not left waiting.
+		Wire refusing;
+		refusing.accept = false;
+		auto link2 = HostLink::create(
+			[&refusing](std::string f2) {
+				refusing.frames.push_back(std::move(f2));
+				return refusing.accept;
+			},
+			HostLink::Handlers{});
+		int called = 0;
+		CHECK(!link2->request("x", json::object(), [&called](bool, const json &) { ++called; }));
+		CHECK(called == 0);
+	}
+
 	return CHECK_RESULT();
 }

@@ -104,6 +104,47 @@ bool HostLink::sendEvent(const std::string &event, const json &data)
 	return sendJson(json{{"event", event}, {"data", data}}, event.c_str()) == Sent::Ok;
 }
 
+bool HostLink::request(const std::string &method, const json &params, Done done)
+{
+	if (closed_ || !done) {
+		return false;
+	}
+	std::string id;
+	{
+		std::lock_guard<std::mutex> lock(pendingMutex_);
+		if (pending_.size() >= kMaxPending) {
+			warn("host link: too many requests to the engine are waiting; " + method + " not sent");
+			return false;
+		}
+		id = "b" + std::to_string(nextId_++);
+		pending_.emplace(id, std::move(done));
+	}
+	const json message{{"id", id}, {"method", method}, {"params", params.is_null() ? json::object() : params}};
+	if (sendJson(message, method.c_str()) != Sent::Ok) {
+		std::lock_guard<std::mutex> lock(pendingMutex_);
+		pending_.erase(id);
+		return false;
+	}
+	return true;
+}
+
+void HostLink::close()
+{
+	closed_ = true;
+	std::map<std::string, Done> waiting;
+	{
+		std::lock_guard<std::mutex> lock(pendingMutex_);
+		waiting.swap(pending_);
+	}
+	const json closedError{{"code", "link_closed"}, {"message", "studio-engine is not connected"}};
+	for (auto &entry : waiting) {
+		try {
+			entry.second(false, closedError);
+		} catch (...) {
+		}
+	}
+}
+
 bool HostLink::sendPcm(float level, const std::int16_t *samples)
 {
 	return !closed_ && write_(Frame::encodePcm(level, samples));
@@ -177,7 +218,36 @@ void HostLink::onMessage(const json &message)
 		}
 		return;
 	}
-	// A reply ({id, result}) needs nothing: the bridge sends the engine no requests. Anything else is ignored.
+	// A reply to one of the bridge's own requests (Task 4.1): its id is one of ours ("b<n>"); anything else is ignored.
+	if (id == message.end() || !id->is_string()) {
+		return;
+	}
+	Done done;
+	{
+		std::lock_guard<std::mutex> lock(pendingMutex_);
+		const auto it = pending_.find(id->get<std::string>());
+		if (it == pending_.end()) {
+			return;
+		}
+		done = std::move(it->second);
+		pending_.erase(it);
+	}
+	const auto error = message.find("error");
+	try {
+		if (error != message.end() && !error->is_null()) {
+			json e{{"code", "failed"}, {"message", "the engine refused"}};
+			if (error->is_object()) {
+				e["code"] = jsonString(*error, "code", "failed");
+				e["message"] = jsonString(*error, "message", "the engine refused");
+			}
+			done(false, e);
+		} else {
+			const auto result = message.find("result");
+			done(true, result == message.end() ? json() : *result);
+		}
+	} catch (...) {
+		warn("host link: handling a reply failed");
+	}
 }
 
 } // namespace cf

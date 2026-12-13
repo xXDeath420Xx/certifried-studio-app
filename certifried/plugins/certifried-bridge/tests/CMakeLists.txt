@@ -8,7 +8,9 @@ set_target_properties(certifried-bridge-tests PROPERTIES FOLDER certifried/tests
 
 # scrub, zip, diagnostics (Task 3.4): the diagnostics file's filter, its zip format, and the whole file on a made-up config folder.
 # detached-start (Task 3.5): the installer is started without inheriting the app's handles.
-set(_cf_tests version releases update-store detached-start frame backoff host-link engine-config shell-rules dock-rules tray-rules accelerator service-rules resampler mic-rules tones sound-rules run-script ws-config app-exclusion scrub zip diagnostics)
+# firstrun-rules (Task 4.1): the first-run wizard's plugin choice, MP4 detection, script paths, backups and parsers;
+# firstrun-files: its backup, OBS settings copy, browser profile, plugin copy and close-time plan on folders in %TEMP%.
+set(_cf_tests version releases update-store detached-start frame backoff host-link engine-config shell-rules dock-rules tray-rules accelerator service-rules resampler mic-rules tones sound-rules run-script ws-config app-exclusion scrub zip diagnostics firstrun-rules firstrun-files)
 foreach(test_name IN LISTS _cf_tests)
   set(test_target "certifried-test-${test_name}")
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test-${test_name}.cpp")

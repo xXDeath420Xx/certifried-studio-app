@@ -506,6 +506,28 @@ std::string jsonString(std::string_view s)
 	return out;
 }
 
+std::string recommendationJson(const std::optional<Recommendation> &r)
+{
+	if (!r) {
+		return "{\"recommendation\":null}";
+	}
+	std::string j = "{\"tier\":" + number(static_cast<uint64_t>(r->tier < 0 ? 0 : r->tier));
+	j += ",\"encoder\":" + jsonString(encoderId(r->encoder));
+	j += ",\"canvas\":[" + number(r->canvasWidth) + "," + number(r->canvasHeight) + "]";
+	j += ",\"output\":[" + number(r->outputWidth) + "," + number(r->outputHeight) + "]";
+	j += ",\"fps\":" + number(r->fps);
+	j += ",\"downscaleFilter\":" + jsonString(filterId(r->downscaleFilter));
+	j += ",\"bitrateKbps\":" + number(r->bitrateKbps);
+	j += ",\"reasons\":[";
+	for (size_t i = 0; i < r->reasons.size(); ++i) {
+		if (i) {
+			j += ',';
+		}
+		j += jsonString(r->reasons[i]);
+	}
+	return j + "]}";
+}
+
 std::string latestJson(const std::optional<PcFacts> &facts, const std::vector<Finding> &findings)
 {
 	std::string j = "{\"facts\":";

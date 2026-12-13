@@ -38,6 +38,10 @@
   #error AppVersion must look like 33.0.3-cf.14
 #endif
 
+; What is copied from OBS Studio, shared with the first-run wizard (Task 4.1): CF_OBS_IMPORT_DIRS, CF_OBS_IMPORT_FILES,
+; CF_BROWSER_CACHE_DIRS, each a list separated by "|".
+#include "..\shared\obs-import-list.h"
+
 #define RepoRoot AddBackslash(SourcePath) + "..\.."
 #define CopyObsTask "Copy my OBS Studio settings (scenes, profiles, plugin settings). OBS Studio itself is not changed."
 #define VirtualCamTask "Register the virtual camera (asks for administrator)"
@@ -294,6 +298,39 @@ begin
   Result := '"' + S + '"';
 end;
 
+{ The next item of a "|"-separated list (certifried/shared/obs-import-list.h), taken off the front of Rest. }
+function NextListItem(var Rest: String): String;
+var
+  P: Integer;
+begin
+  P := Pos('|', Rest);
+  if P = 0 then begin
+    Result := Rest;
+    Rest := '';
+  end
+  else begin
+    Result := Copy(Rest, 1, P - 1);
+    Delete(Rest, 1, P);
+  end;
+end;
+
+{ "a|b c" -> "a" "b c": a shared list as robocopy /XD names, each quoted. }
+function RoboNames(const List: String): String;
+var
+  Rest, Item: String;
+begin
+  Result := '';
+  Rest := List;
+  while Rest <> '' do begin
+    Item := NextListItem(Rest);
+    if Item <> '' then begin
+      if Result <> '' then
+        Result := Result + ' ';
+      Result := Result + Quoted(Item);
+    end;
+  end;
+end;
+
 { Copies SrcDir into DstDir (neither ends with a backslash) with robocopy: all subfolders, links and junctions
   skipped (/XJ), no retries (/R:0 /W:0), paths over 260 characters handled. ExtraArgs adds exclusions such as
   /XD. Robocopy only reads the source. Its output goes to the Setup log. True when robocopy ran and every file
@@ -323,10 +360,7 @@ end;
   IndexedDB, because those hold the logins of browser docks and are small. }
 function BrowserExcludeDirs: String;
 begin
-  Result := '"Cache" "Code Cache" "GPUCache" "DawnCache" "DawnGraphiteCache" "DawnWebGPUCache" ' +
-    '"GraphiteDawnCache" "GrShaderCache" "ShaderCache" "GPUPersistentCache" "blob_storage" "CacheStorage" ' +
-    '"ScriptCache" "component_crx_cache" "extensions_crx_cache" "Crashpad" "WasmTtsEngine" "WidevineCdm" ' +
-    '"OnDeviceHeadSuggestModel"';
+  Result := RoboNames('{#CF_BROWSER_CACHE_DIRS}');
 end;
 
 { Copies an obs-browser profile folder without the caches and downloaded components (BrowserExcludeDirs). }
@@ -756,11 +790,13 @@ begin
   end;
 end;
 
-{ Copies (never moves) stock OBS settings into the settings folder. Only reads %APPDATA%\obs-studio. }
+{ Copies (never moves) stock OBS settings into the settings folder. Only reads %APPDATA%\obs-studio. The folders and
+  files are the shared lists CF_OBS_IMPORT_DIRS and CF_OBS_IMPORT_FILES (certifried/shared/obs-import-list.h), which the
+  first-run wizard copies too; plugin_config\obs-browser is copied on its own, without the browser caches. }
 procedure CopyObsSettings;
 var
-  Src, Dst: String;
-  Ok, BasicOk, ScriptsOk: Boolean;
+  Src, Dst, Rest, Item, Extra: String;
+  Ok, BasicOk, ScriptsOk, ItemOk: Boolean;
   LeftAlone: Integer;
 begin
   LeftAlone := 0;
@@ -773,25 +809,32 @@ begin
   Log('Copying OBS Studio settings from ' + Src + ' to ' + Dst);
   Ok := ForceDirectories(Dst);
   BasicOk := False;
-  if DirExists(Src + '\basic') then begin
-    BasicOk := RoboCopyTree(Src + '\basic', Dst + '\basic', '');
-    Ok := BasicOk and Ok;
+  ScriptsOk := False;
+  Rest := '{#CF_OBS_IMPORT_DIRS}';
+  while Rest <> '' do begin
+    Item := NextListItem(Rest);
+    if (Item <> '') and DirExists(Src + '\' + Item) then begin
+      Extra := '';
+      if CompareText(Item, 'plugin_config') = 0 then
+        Extra := ' /XD ' + Quoted(Src + '\plugin_config\obs-browser');
+      ItemOk := RoboCopyTree(Src + '\' + Item, Dst + '\' + Item, Extra);
+      Ok := ItemOk and Ok;
+      if CompareText(Item, 'basic') = 0 then
+        BasicOk := ItemOk;
+      if CompareText(Item, 'scripts') = 0 then
+        ScriptsOk := ItemOk;
+    end;
   end;
-  if FileExists(Src + '\global.ini') then
-    Ok := FileCopy(Src + '\global.ini', Dst + '\global.ini', False) and Ok;
-  if FileExists(Src + '\user.ini') then
-    Ok := FileCopy(Src + '\user.ini', Dst + '\user.ini', False) and Ok;
-  if DirExists(Src + '\plugin_config') then
-    Ok := RoboCopyTree(Src + '\plugin_config', Dst + '\plugin_config',
-      ' /XD ' + Quoted(Src + '\plugin_config\obs-browser')) and Ok;
+  Rest := '{#CF_OBS_IMPORT_FILES}';
+  while Rest <> '' do begin
+    Item := NextListItem(Rest);
+    if (Item <> '') and FileExists(Src + '\' + Item) then
+      Ok := FileCopy(Src + '\' + Item, Dst + '\' + Item, False) and Ok;
+  end;
   if DirExists(Src + '\plugin_config\obs-browser') then
     Ok := CopyBrowserProfile(Src + '\plugin_config\obs-browser', Dst + '\plugin_config\obs-browser') and Ok;
-  if DirExists(Src + '\scripts') then begin
-    ScriptsOk := RoboCopyTree(Src + '\scripts', Dst + '\scripts', '');
-    Ok := ScriptsOk and Ok;
-    if ScriptsOk and BasicOk then
-      PointScriptsAtCopy(Src + '\basic\scenes', Dst + '\basic\scenes', LeftAlone);
-  end;
+  if ScriptsOk and BasicOk then
+    PointScriptsAtCopy(Src + '\basic\scenes', Dst + '\basic\scenes', LeftAlone);
   if not Ok then begin
     Log('Some OBS Studio settings could not be copied');
     SuppressibleMsgBox('Some OBS Studio settings could not be copied. The details are in the Setup log.',

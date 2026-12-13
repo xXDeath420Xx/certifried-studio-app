@@ -650,6 +650,19 @@ bool Supervisor::sendEvent(const std::string &event, const json &data)
 	return current_ && current_->link && current_->link->sendEvent(event, data);
 }
 
+bool Supervisor::request(const std::string &method, const json &params, HostLink::Done done)
+{
+	std::shared_ptr<HostLink> link;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (current_) {
+			link = current_->link;
+		}
+	}
+	// Outside the lock: a failed write never calls back, and a reply is delivered on the reader thread.
+	return link && link->request(method, params, std::move(done));
+}
+
 bool Supervisor::sendPcm(float level, const std::int16_t *samples)
 {
 	std::lock_guard<std::mutex> lock(mutex_);

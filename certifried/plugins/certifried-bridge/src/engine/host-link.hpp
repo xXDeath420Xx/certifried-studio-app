@@ -7,6 +7,8 @@
 //                     events   {event, data}          -> Handlers::event   (engine.ready, engine.log, dialog.error)
 //   bridge -> engine  replies  {id, result} | {id, error:{message, code}}
 //                     events   {event, data}          (host.quit, sound.started, mic.state, hotkey.pressed, ...)
+//                     requests {id: "b<n>", method, params} (Task 4.1: import.electron), answered by the engine's
+//                              {id, result} | {id, error}
 //                     PCM frames (type 0x02)          (the mic, Task 2.9)
 // A frame with N = 0 or N > 1 MiB is a protocol error: Handlers::protocolError, and the link reads nothing more.
 // A frame that is not JSON, PCM from the engine or an unknown type is ignored with a warning, as the engine does.
@@ -23,7 +25,9 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 
 namespace cf {
@@ -66,8 +70,17 @@ public:
 	bool sendEvent(const std::string &event, const nlohmann::json &data = nullptr);
 	bool sendPcm(float level, const std::int16_t *samples);
 
-	// After close() nothing more is written or delivered (replies to this engine's requests are dropped).
-	void close() { closed_ = true; }
+	// Task 4.1: a request to the engine. `done(ok, value)` runs exactly once: with the reply's result (ok) or with its
+	// error as {code, message} (not ok; an error that is not such an object becomes {code: "failed"}), on the reader
+	// thread; or from close() with {code: "link_closed"}. False (and `done` never runs) when the link is closed, the
+	// message could not be written, or kMaxPending requests are already waiting. Callers bound their own wait.
+	using Done = std::function<void(bool ok, const nlohmann::json &value)>;
+	static constexpr std::size_t kMaxPending = 16;
+	bool request(const std::string &method, const nlohmann::json &params, Done done);
+
+	// After close() nothing more is written or delivered (replies to this engine's requests are dropped), and every
+	// request still waiting is answered with link_closed (outside any lock).
+	void close();
 	bool closed() const { return closed_; }
 
 private:
@@ -84,6 +97,9 @@ private:
 	Handlers handlers_;
 	FrameDecoder decoder_;
 	std::atomic<bool> closed_{false};
+	std::mutex pendingMutex_; // guards pending_ and nextId_; never held while a Done runs
+	std::map<std::string, Done> pending_;
+	std::uint64_t nextId_ = 1;
 };
 
 } // namespace cf

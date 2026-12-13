@@ -1,7 +1,8 @@
 // CertiFried performance guard: module entry. Task 3.1 is the core library (src/core), Task 3.2 the read-only probes
 // (src/probes/probes.hpp), Task 3.3 the live monitor (monitor.hpp), the "Performance" dock (ui/status-dock.hpp),
 // notices (ui/notices.hpp), the fixes and auto mode (fixes.hpp), optional sources (optional-sources.hpp), the
-// performance_guard_latest proc handler (ruling R6; JSON schema in core/fix-rules.hpp latestJson) and the smoke
+// performance_guard_latest proc handler (ruling R6; JSON schema in core/fix-rules.hpp latestJson), the
+// performance_guard_recommend proc handler for the bridge's first-run wizard (Task 4.1, recommendationJson) and the smoke
 // vendor (smoke-vendor.hpp, CF_SMOKE=1 only).
 //
 // Threads: every libobs read runs on the Qt UI thread (the PC facts once, OBS's counters from a 1 s timer), serialised
@@ -46,6 +47,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -103,6 +105,27 @@ void pinModule()
 	if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
 				reinterpret_cast<LPCWSTR>(&pinModule), &self)) {
 		blog(LOG_WARNING, "[performance-guard] could not pin the module in memory");
+	}
+}
+
+// Task 4.1: the PC facts probed at FINISHED_LOADING, for performance_guard_recommend (any thread).
+std::mutex g_factsMutex;
+std::optional<PcFacts> g_facts;
+
+// performance_guard_recommend(out string json): any thread. The first-run wizard's "Best settings for this PC"
+// (fix-rules.hpp recommendationJson); {"recommendation":null} until the facts are known.
+void procRecommend(void *, calldata_t *cd)
+{
+	try {
+		std::optional<PcFacts> facts;
+		{
+			std::lock_guard<std::mutex> lock(g_factsMutex);
+			facts = g_facts;
+		}
+		const std::string json = facts ? recommendationJson(recommend(*facts)) : recommendationJson(std::nullopt);
+		calldata_set_string(cd, "json", json.c_str());
+	} catch (...) {
+		calldata_set_string(cd, "json", "{\"recommendation\":null}");
 	}
 }
 
@@ -459,6 +482,10 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 			const ObsAdapter adapter = obsAdapter();
 			const PcFacts facts = probeFacts(&extra);
 			blog(LOG_INFO, "%s", formatFactsLine(facts, extra).c_str());
+			{
+				std::lock_guard<std::mutex> lock(g_factsMutex);
+				g_facts = facts;
+			}
 			if (g_monitor.start(facts, adapter, recordingPath(), []() { onUi(onSnapshotReady); })) {
 				auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
 				g_sampleTimer = new QTimer(main);
@@ -530,6 +557,8 @@ bool obs_module_load(void)
 	pinModule();
 	g_configRoot = guardConfigRoot();
 	proc_handler_add(obs_get_proc_handler(), "void performance_guard_latest(out string json)", procLatest, nullptr);
+	proc_handler_add(obs_get_proc_handler(), "void performance_guard_recommend(out string json)", procRecommend,
+			 nullptr);
 	obs_frontend_add_event_callback(onFrontendEvent, nullptr);
 	g_fixes.addSaveCallback();
 	g_fixes.changed = []() {

@@ -12,7 +12,8 @@ find_package(FFmpeg 8.0 REQUIRED COMPONENTS avcodec avformat avutil swresample)
 # message routing, handshake and engine-log lines), the docks' and tray items' rules, and the native services' request
 # shapes, Electron accelerators and link rules (Task 2.8), the voice mic tap's resampler and rules (Task 2.9), and the
 # sound output's request shapes, device choice, session cookie, mix and PC feedback tones (Task 2.10), and
-# obs-websocket's config.json: server on, a password, the person's own port and password kept (Task 2.11).
+# obs-websocket's config.json: server on, a password, the person's own port and password kept (Task 2.11), and the
+# first-run wizard's rules: which plugins to copy, plain MP4 detection, script paths, backups, parsers (Task 4.1).
 add_library(certifried-bridge-core STATIC)
 target_sources(
   certifried-bridge-core
@@ -41,6 +42,10 @@ target_sources(
     src/engine/host-methods.hpp
     src/engine/shell-rules.cpp
     src/engine/shell-rules.hpp
+    src/firstrun/firstrun-rules.cpp
+    src/firstrun/firstrun-rules.hpp
+    src/firstrun/import-files.cpp
+    src/firstrun/import-files.hpp
     src/services/accelerator.cpp
     src/services/accelerator.hpp
     src/services/diagnostics.cpp
@@ -105,6 +110,13 @@ target_sources(
     src/engine/host-shell.hpp
     src/engine/supervisor.cpp
     src/engine/supervisor.hpp
+    src/firstrun/import-obs.cpp
+    src/firstrun/import-studio.cpp
+    src/firstrun/pages.hpp
+    src/firstrun/recording-page.cpp
+    src/firstrun/tier-page.cpp
+    src/firstrun/wizard.cpp
+    src/firstrun/wizard.hpp
     src/plugin-main.cpp
     src/services/clipboard.cpp
     src/services/clipboard.hpp

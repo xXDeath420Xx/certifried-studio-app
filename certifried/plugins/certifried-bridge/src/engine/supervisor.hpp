@@ -95,6 +95,9 @@ public:
 	// Bridge events and mic PCM to the running engine; false while none runs (restarting) or when not queued.
 	bool sendEvent(const std::string &event, const nlohmann::json &data = nullptr);
 	bool sendPcm(float level, const std::int16_t *samples);
+	// Task 4.1: a request to the running engine (HostLink::request); `done` runs on the supervisor's threads. False
+	// while no engine runs or when it was not sent (then `done` never runs).
+	bool request(const std::string &method, const nlohmann::json &params, HostLink::Done done);
 
 	EngineStatus status() const;
 	// The running engine's token (the Studio dock gets it through Callbacks::ready); empty while none runs. Never log it.

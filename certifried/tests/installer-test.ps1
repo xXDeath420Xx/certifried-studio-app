@@ -47,6 +47,14 @@
       runs and the updater's marker, installs and backs up nothing, and starts the app again;
     - copies OBS settings again: a collection that exists only in the app's folder is not
       rewritten, the re-copied one is (fix round M3);
+    - Task 4.1, first run on a fresh profile: with the settings folder moved aside, starts the installed app with
+      CF_SMOKE_WIZARD=accept-all; the first-run wizard opens (rule F01) and answers every page with its "yes": a backup
+      <stamp>-before-first-run, Studio's import through import.electron, a fixture plugin from a made-up OBS Studio
+      program folder (CF_SMOKE_OBS_PROGRAM_DIR) into a made-up plugin folder (CF_SMOKE_PLUGIN_TARGET) through the
+      elevated helper (CF_SMOKE_PLUGIN_UNELEVATED=denied makes the unelevated attempt report access denied; the runner
+      elevates without a prompt), the tier's settings and hybrid MP4 in the copied profile; the app restarts itself,
+      the OBS settings and scripts are copied, the browser dock profile follows at the restart, and the summary shows
+      once; then the settings folder is put back;
     - uninstalls with /VERYSILENT and asserts the app folder is gone and the settings stay;
     - Task 3.4, elevated only (CI's runner is; there it must run): installs with /ALLUSERS and asserts Program Files,
       Inno's uninstall entry in HKLM naming that folder, no per-user entry or folder, the all-users Start menu group,
@@ -220,7 +228,9 @@ $fixtureJson = '{"name":"Fixture"}'
 [System.IO.File]::WriteAllText((Join-Path $ObsDir 'global.ini'), "[General]`r`nFirstRun=true`r`n")
 # OBS 31 and later keep FirstRun in user.ini: without it the first start of the copy asks about the auto-configuration
 # wizard, and that box would keep the app from closing when its window is closed (step 1b).
-[System.IO.File]::WriteAllText((Join-Path $ObsDir 'user.ini'), "[General]`r`nFirstRun=true`r`n")
+[System.IO.File]::WriteAllText((Join-Path $ObsDir 'user.ini'), "[General]`r`nFirstRun=true`r`n`r`n[Basic]`r`nProfile=Fixture`r`nProfileDir=Fixture`r`n")
+# Task 4.1: a profile that records to plain MP4, which the first-run wizard offers to switch to hybrid MP4 (step 5b).
+Write-Utf8 (Join-Path $ObsDir 'basic\profiles\Fixture\basic.ini') "[General]`r`nName=Fixture`r`n`r`n[Output]`r`nMode=Simple`r`n`r`n[SimpleOutput]`r`nRecFormat2=mp4`r`nVBitrate=2500`r`n"
 
 # R29 d: a collection that loads a script from stock OBS's scripts folder, the way OBS saves it
 # (forward slashes, UTF-8), plus a script elsewhere and non-ASCII text that must stay as they are.
@@ -599,6 +609,91 @@ Check ((Get-FileHash -LiteralPath $ownOnly -Algorithm SHA256).Hash -eq $ownOnlyH
 $scenes = [System.IO.File]::ReadAllText($copiedScriptsJson, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
 Check (@($scenes.modules.'scripts-tool')[0].path -ceq $copiedScriptPath) 'install 5: the re-copied collection points at the copied scripts again'
 Check (@(Get-AppProcesses).Count -eq 0) 'install 5: app not started without /RELAUNCH=1'
+
+# ---------------------------------------------------------------- 5b. first run on a fresh profile: the wizard (Task 4.1)
+
+# The settings folder goes aside, so the next start is a first run (no user.ini, no global.ini); it comes back after.
+$SavedConfigDir = "$ConfigDir.before-wizard"
+Check (-not (Test-Path -LiteralPath $SavedConfigDir)) 'wizard: no folder in the way of the moved settings' $SavedConfigDir
+Rename-Item -LiteralPath $ConfigDir -NewName (Split-Path -Leaf $SavedConfigDir)
+Write-Utf8 $updaterJson ('{"channel":"stable","lastCheck":' + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + '}')
+
+# A made-up OBS Studio program folder with one third-party plugin (an OBS module: a renamed copy of the app's own
+# performance-guard.dll, never loaded from there) and its data, and a plugin folder of the test's own.
+$FakeObsDir = Join-Path $LogDir 'cf-fake-obs-studio'
+$PluginTarget = Join-Path $LogDir 'cf-plugin-target'
+foreach ($d in @($FakeObsDir, $PluginTarget)) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force } }
+Write-Utf8 (Join-Path $FakeObsDir 'bin\64bit\obs64.exe') 'not run'
+$fixturePlugin = Join-Path $FakeObsDir 'obs-plugins\64bit\cf-fixture.dll'
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $fixturePlugin) | Out-Null
+Copy-Item -LiteralPath (Join-Path $AppDir 'obs-plugins\64bit\performance-guard.dll') -Destination $fixturePlugin
+Write-Utf8 (Join-Path $FakeObsDir 'data\obs-plugins\cf-fixture\locale\en-US.ini') 'Fixture="Fixture"'
+
+$env:CF_SMOKE_WIZARD = 'accept-all'
+$env:CF_SMOKE_OBS_PROGRAM_DIR = $FakeObsDir
+$env:CF_SMOKE_PLUGIN_TARGET = $PluginTarget
+$env:CF_SMOKE_PLUGIN_UNELEVATED = 'denied'
+try {
+    $first = Start-Process -FilePath $AppExe -WorkingDirectory (Split-Path -Parent $AppExe) -PassThru
+    $null = $first.Handle
+} finally {
+    foreach ($n in @('CF_SMOKE_WIZARD', 'CF_SMOKE_OBS_PROGRAM_DIR', 'CF_SMOKE_PLUGIN_TARGET', 'CF_SMOKE_PLUGIN_UNELEVATED')) {
+        Remove-Item -Path "Env:$n" -ErrorAction SilentlyContinue
+    }
+}
+function Get-WizardLog { return ((Get-ChildItem -LiteralPath (Join-Path $ConfigDir 'logs') -File -Filter '*.txt' -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n") }
+# Finish asks for OBS's own restart: the first process ends after applying the plan, and a new one starts.
+$restarted = $first.WaitForExit(300000)
+Check $restarted 'wizard: the app closes by itself after the wizard (OBS restart)' (Get-WizardLog | Select-String -Pattern 'first run' | Out-String)
+Check ($first.ExitCode -eq 0) 'wizard: the first process exits with code 0' "exit code $($first.ExitCode)"
+Check (Wait-AppStarted 60) 'wizard: the app started again (OBS restart)'
+$deadline = (Get-Date).AddSeconds(120)
+while ((Get-Date) -lt $deadline -and -not (Get-WizardLog).Contains('[certifried-bridge] first run: done')) { Start-Sleep -Milliseconds 500 }
+$wizLog = Get-WizardLog
+Check ($wizLog.Contains('[certifried-bridge] first run: the wizard opened (OBS Studio settings found, 1 plugin(s) offered')) 'wizard: it opened on the first run, with OBS Studio found and the fixture plugin offered'
+Check ($wizLog -match '\[certifried-bridge\] first run: backup \d{4}-\d{2}-\d{2}_\d{6}-before-first-run made') 'wizard: a backup <stamp>-before-first-run was made first'
+$fwBackups = @(Get-ChildItem -LiteralPath $BackupsDir -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d{4}-\d{2}-\d{2}_\d{6}-before-first-run(-\d+)?$' })
+Check ($fwBackups.Count -eq 1) 'wizard: one <stamp>-before-first-run backup' "$($fwBackups.Count) found"
+Check ($wizLog.Contains("[certifried-bridge] first run: Studio import state 'done'")) 'wizard: import.electron says the Studio import is done'
+Check ($wizLog.Contains('[certifried-bridge] first run: test switch: the unelevated plugin copy reports access denied')) 'wizard: the unelevated plugin copy was made to report access denied'
+Check ($wizLog.Contains('[certifried-bridge] first run: elevated plugin copy: copied, 1 of 1 copied')) 'wizard: the elevated helper copied the plugin'
+$copiedPlugin = Join-Path $PluginTarget 'cf-fixture\bin\64bit\cf-fixture.dll'
+Check ((Test-Path -LiteralPath $copiedPlugin -PathType Leaf) -and ((Get-FileHash -LiteralPath $copiedPlugin).Hash -eq (Get-FileHash -LiteralPath $fixturePlugin).Hash)) 'wizard: the plugin is in <plugins>\cf-fixture\bin\64bit' $copiedPlugin
+Check (Test-Path -LiteralPath (Join-Path $PluginTarget 'cf-fixture\data\locale\en-US.ini') -PathType Leaf) 'wizard: the plugin data is in <plugins>\cf-fixture\data'
+Check ($wizLog.Contains('[certifried-bridge] first run: plan saved (copy yes, apply tier yes, hybrid MP4 yes); restarting')) 'wizard: every page said yes'
+Check ($wizLog.Contains('[certifried-bridge] first run: the plan was applied (OBS Studio settings copied)')) 'wizard: the plan was applied at the close'
+Check ([System.IO.File]::ReadAllText($copiedFixture) -eq $fixtureJson) 'wizard: the OBS scene collection was copied'
+$scenes = [System.IO.File]::ReadAllText($copiedScriptsJson, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+Check (@($scenes.modules.'scripts-tool')[0].path -ceq $copiedScriptPath) 'wizard: the copied collection points at the copied scripts (the installer''s rule)'
+Check (@($scenes.modules.'scripts-tool')[1].path -ceq $otherScriptPath) 'wizard: a script path elsewhere is unchanged'
+Check ([System.IO.File]::ReadAllText($copiedScript) -ceq $scriptText) 'wizard: scripts\ copied'
+$profileIni = [System.IO.File]::ReadAllText((Join-Path $ConfigDir 'basic\profiles\Fixture\basic.ini'))
+Check ($profileIni -match '(?m)^RecFormat2=hybrid_mp4\r?$') 'wizard: the copied profile records to hybrid MP4' $profileIni
+Check ($profileIni -match '(?m)^StreamEncoder=(x264|nvenc|amd|qsv)\r?$') 'wizard: the tier''s stream encoder is in the copied profile' $profileIni
+Check ($profileIni -match '(?m)^BaseCX=(1280|1920)\r?$') 'wizard: the tier''s canvas is in the copied profile' $profileIni
+Check ($wizLog.Contains('[certifried-bridge] first run: the browser dock profile was copied')) 'wizard: the browser dock profile was copied at the restart'
+$wizBrowser = Join-Path $ConfigDir 'plugin_config\obs-browser\Default'
+Check (Test-Path -LiteralPath (Join-Path $wizBrowser 'Local Storage\leveldb\000003.log') -PathType Leaf) 'wizard: obs-browser Local Storage copied'
+Check (-not (Test-Path -LiteralPath (Join-Path $wizBrowser 'Cache\Cache_Data\data_0'))) 'wizard: obs-browser cache not copied'
+Check ($wizLog.Contains('[certifried-bridge] first run: done')) 'wizard: the summary was shown once'
+Check (-not (Test-Path -LiteralPath (Join-Path $ConfigDir 'plugin_config\certifried-bridge\first-run.json'))) 'wizard: nothing is left for a later start'
+Check (((Get-TreeHashes $ObsDir) -join "`n") -ceq $obsBefore) 'wizard: %APPDATA%\obs-studio is byte-identical'
+Check (((Get-TreeHashes $ElectronConfigDir) -join "`n") -ceq $electronConfigBefore) 'wizard: %APPDATA%\CertiFried Studio is byte-identical'
+
+$app = @(Get-AppProcesses)[0]
+for ($i = 0; ($i -lt 120) -and ($app.MainWindowHandle -eq [IntPtr]::Zero) -and -not $app.HasExited; $i++) { Start-Sleep -Milliseconds 500; $app.Refresh() }
+$null = $app.CloseMainWindow()
+$exited = $app.WaitForExit(60000)
+if (-not $exited) { Stop-App }
+Check $exited 'wizard: the restarted app exits when its window is closed'
+$left = @(Get-EngineProcesses)
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+while ($left.Count -gt 0 -and $sw.ElapsedMilliseconds -lt 10000) { Start-Sleep -Milliseconds 250; $left = @(Get-EngineProcesses) }
+Stop-App
+Remove-Item -LiteralPath $ConfigDir -Recurse -Force
+Rename-Item -LiteralPath $SavedConfigDir -NewName (Split-Path -Leaf $ConfigDir)
+Remove-Item -LiteralPath $FakeObsDir -Recurse -Force
+Remove-Item -LiteralPath $PluginTarget -Recurse -Force
 
 # ---------------------------------------------------------------- 6. uninstall
 

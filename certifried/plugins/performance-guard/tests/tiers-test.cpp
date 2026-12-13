@@ -3,6 +3,7 @@
 #include <string>
 
 #include "check.hpp"
+#include "fix-rules.hpp"
 #include "tiers.hpp"
 
 using namespace cf::guard;
@@ -164,6 +165,30 @@ static void names()
 	CHECK(std::string(vendorId(GpuVendor::Intel)) == "intel");
 }
 
+// Task 4.1: performance_guard_recommend's JSON, which the bridge's first-run wizard reads (certifried-bridge
+// src/firstrun/firstrun-rules.cpp parseRecommendation: these exact keys, sizes as [w, h]).
+static void recommendationJsonShape()
+{
+	CHECK(recommendationJson(std::nullopt) == "{\"recommendation\":null}");
+	Recommendation r;
+	r.tier = 3;
+	r.encoder = Encoder::NvencH264;
+	r.canvasWidth = 1920;
+	r.canvasHeight = 1080;
+	r.outputWidth = 1280;
+	r.outputHeight = 720;
+	r.fps = 60;
+	r.downscaleFilter = DownscaleFilter::Lanczos;
+	r.bitrateKbps = 6000;
+	r.reasons = {"One \"quoted\".", "Two."};
+	CHECK(recommendationJson(r) ==
+	      "{\"tier\":3,\"encoder\":\"nvenc_h264\",\"canvas\":[1920,1080],\"output\":[1280,720],\"fps\":60,"
+	      "\"downscaleFilter\":\"lanczos\",\"bitrateKbps\":6000,\"reasons\":[\"One \\\"quoted\\\".\",\"Two.\"]}");
+	// A real recommendation round-trips through the same shape.
+	const std::string j = recommendationJson(recommend(facts(GpuVendor::Other, 0, {})));
+	CHECK(j.rfind("{\"tier\":1,\"encoder\":\"x264\",\"canvas\":[1280,720],\"output\":[1280,720],\"fps\":30,", 0) == 0);
+}
+
 int main()
 {
 	tierBoundaries();
@@ -171,5 +196,6 @@ int main()
 	encoderOrder();
 	reasons();
 	names();
+	recommendationJsonShape();
 	return CHECK_RESULT();
 }

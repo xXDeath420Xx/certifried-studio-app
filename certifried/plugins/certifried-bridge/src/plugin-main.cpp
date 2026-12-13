@@ -6,7 +6,8 @@
 // microphone, an OBS audio source tapped as 16 kHz mono PCM16 (Task 2.9, audio/mic-tap.hpp); and Studio's sounds and
 // PC feedback tones, played natively on the chosen Windows output device (Task 2.10, audio/sound-player.hpp); and
 // obs-websocket's config.json, the server on with a password, 127.0.0.1 only unless the person allows other devices
-// (Task 2.11, services/ws-config.hpp; rules W01, W02).
+// (Task 2.11, services/ws-config.hpp; rules W01, W02); and the first-run wizard (Task 4.1, firstrun/wizard.hpp; rule
+// F01).
 
 #include "audio/mic-tap.hpp"
 #include "audio/sound-player.hpp"
@@ -16,6 +17,7 @@
 #include "engine/host-methods.hpp"
 #include "engine/host-shell.hpp"
 #include "engine/supervisor.hpp"
+#include "firstrun/wizard.hpp"
 #include "services/clipboard.hpp"
 #include "services/diagnostics.hpp"
 #include "services/dialogs.hpp"
@@ -843,6 +845,8 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 		if (g_engine) {
 			linksAtStart();
 		}
+		// Task 4.1: the summary of the first run's import, once.
+		cf::firstrun::onFinishedLoading();
 		break;
 	case OBS_FRONTEND_EVENT_EXIT:
 		// Task 3.4: a diagnostics file still being made stops at its next file.
@@ -874,6 +878,10 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 		// Before the updater: an update started at exit replaces studio-engine's files.
 		stopEngine(cf::Supervisor::kQuitGrace);
 		g_prompts.reset();
+		// Task 4.1: the first-run wizard's plan (OBS Studio's settings, the profile changes), now that OBS and the
+		// bridge have saved everything they write at a close (saveAll, the dock places above); OBS's own restart
+		// (rule F01) follows. The callbacks run newest first, so the bridge's comes after every other plugin's.
+		cf::firstrun::onExit();
 		if (g_dialog) {
 			delete g_dialog.data();
 		}
@@ -990,6 +998,23 @@ bool obs_module_load(void)
 		g_pluginDir = g_configRoot / L"plugin_config" / L"certifried-bridge";
 	}
 	obs_frontend_add_event_callback(onFrontendEvent, nullptr);
+
+	// Task 4.1: the first-run wizard's proc (rule F01 calls it in OBSInit), and what the last run left for this start
+	// (OBS Studio's browser dock profile, before OBS starts the browser).
+	{
+		cf::firstrun::Context fr;
+		fr.configRoot = g_configRoot;
+		fr.appDir = fs::path(appExe()).parent_path().parent_path().parent_path();
+		fr.portable = !g_configRoot.empty() && portableMode();
+		if (!g_configRoot.empty() && cf::Supervisor::filesPresent(engineConfig())) {
+			// The wizard asks on the Qt UI thread, where g_engine lives.
+			fr.engineRequest = [](const std::string &method, const nlohmann::json &params,
+					      std::function<void(bool, const nlohmann::json &)> done) {
+				return g_engine && g_engine->request(method, params, std::move(done));
+			};
+		}
+		cf::firstrun::onModuleLoad(std::move(fr));
+	}
 
 	// Task 2.11: obs-websocket's config.json gets the server on, auth on and a password (the person's own port and
 	// password are kept). obs-websocket, a core module, has already read it; rule W02 makes it read it again at its

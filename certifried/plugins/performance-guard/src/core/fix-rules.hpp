@@ -15,6 +15,7 @@
 
 #include "findings.hpp"
 #include "pc-facts.hpp"
+#include "tiers.hpp"
 
 namespace cf::guard {
 
@@ -177,5 +178,11 @@ const char *statusText(StatusLevel level);
 std::string latestJson(const std::optional<PcFacts> &facts, const std::vector<Finding> &findings);
 // A JSON string literal, quotes included.
 std::string jsonString(std::string_view s);
+
+// performance_guard_recommend(out string json) (Task 4.1, the bridge's first-run wizard "Best settings for this PC"):
+//   {"tier": 1-4, "encoder": string, "canvas": [w, h], "output": [w, h], "fps": number,
+//    "downscaleFilter": "bicubic"|"lanczos", "bitrateKbps": number, "reasons": [string, ...]}
+// (tiers.hpp Recommendation; encoder ids as pc-facts.hpp), or {"recommendation":null} until the PC has been probed.
+std::string recommendationJson(const std::optional<Recommendation> &r);
 
 } // namespace cf::guard
