@@ -55,6 +55,8 @@ target_sources(
     src/services/zip-writer.hpp
     src/tray/tray-rules.cpp
     src/tray/tray-rules.hpp
+    src/updater/detached-start.cpp
+    src/updater/detached-start.hpp
     src/updater/releases.cpp
     src/updater/releases.hpp
     src/updater/update-store.cpp

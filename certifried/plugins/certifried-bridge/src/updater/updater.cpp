@@ -1,4 +1,5 @@
 #include "updater.hpp"
+#include "detached-start.hpp"
 
 #include <obs-module.h>
 
@@ -10,7 +11,6 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
-#include <QProcess>
 #include <QPromise>
 #include <QThreadPool>
 #include <QUrl>
@@ -792,7 +792,9 @@ bool Updater::launchInstaller(const fs::path &exe, const CfVersion &target, bool
 	// Started as this user, never elevated by us: for an all-users install Setup asks Windows for administrator
 	// rights itself and keeps this unelevated process to start the app again as this user (ExecAsOriginalUser).
 	qint64 pid = 0;
-	const bool ok = QProcess::startDetached(qpath(exe), args, qpath(exe.parent_path()), &pid);
+	// No handles inherited (Task 3.5): Setup holding obs-websocket's sockets kept this app from exiting while Setup
+	// waited for it to exit.
+	const bool ok = startDetachedNoInherit(qpath(exe), args, qpath(exe.parent_path()), &pid);
 	if (!ok) {
 		fs::remove(attemptJson_, ec);
 	}
