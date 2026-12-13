@@ -201,17 +201,18 @@ struct TierVideo {
 	VideoSize output;
 };
 // What Apply writes for the canvas and the output:
-//   - a fresh profile (nothing imported): the tier's canvas and output, as before;
-//   - an imported profile (copied from OBS Studio, here or by Setup) keeps its canvas, so its scenes are never
-//     rescaled; the output is the tier's output fitted into that canvas (fitInto: never larger than the canvas, aspect
-//     kept). shrinkCanvas (the tier page's checkbox, offerShrinkCanvas) sets the tier's canvas and output instead;
-//   - an imported profile with no canvas of its own (profile is nullopt) gets neither: OBS gives it the screen's size
-//     when it loads it, as it would have.
-TierVideo tierVideo(const TierRecommendation &r, bool importedProfile, const std::optional<VideoSize> &profile,
+//   - a fresh profile (made by this first run, profileKeepsCanvas false): the tier's canvas and output, as before;
+//   - a profile that keeps its canvas (imported from OBS Studio, here or by Setup, or one the person already uses when
+//     the wizard runs again from the Tools menu): its scenes are never rescaled; the output is the tier's output
+//     fitted into that canvas (fitInto: never larger than the canvas, aspect kept). shrinkCanvas (the tier page's
+//     checkbox, offerShrinkCanvas) sets the tier's canvas and output instead;
+//   - such a profile with no canvas of its own (profile is nullopt) gets neither: OBS gives it the screen's size when
+//     it loads it, as it would have.
+TierVideo tierVideo(const TierRecommendation &r, bool keepCanvas, const std::optional<VideoSize> &profile,
 		    bool shrinkCanvas);
-// The tier page offers "Also shrink the canvas" only for an imported profile whose canvas is wider or taller than the
-// tier's.
-bool offerShrinkCanvas(const TierRecommendation &r, bool importedProfile, const std::optional<VideoSize> &profile);
+// The tier page offers "Also shrink the canvas" only for a profile that keeps its canvas when that canvas is wider or
+// taller than the tier's.
+bool offerShrinkCanvas(const TierRecommendation &r, bool keepCanvas, const std::optional<VideoSize> &profile);
 // OBS's Simple output mode encoder name of a guard encoder id ("nvenc", "amd", "qsv", "x264"); nullptr when it has none.
 const char *simpleEncoderName(std::string_view encoderId);
 // Advanced output mode: OBS encoder type ids of a guard encoder id, the preferred first (the wizard takes the first one
@@ -265,9 +266,9 @@ struct PendingPlan {
 	bool applyTier = false;    // "Best settings for this PC": Apply (never without this explicit choice)
 	bool hybridMp4 = false;    // "Recordings": switch a plain MP4 recording to hybrid MP4
 	std::optional<TierRecommendation> recommendation; // required when applyTier
-	// Task 4.4a (tierVideo): the profile Apply changes came from OBS Studio (copied now or by Setup), so it keeps its
-	// canvas; and the person ticked "Also shrink the canvas". Missing in first-run.json: imported, not ticked.
-	bool importedProfile = true;
+	// Task 4.4a (tierVideo): the profile Apply changes keeps its canvas (profileKeepsCanvas), and the person ticked
+	// "Also shrink the canvas". Missing in first-run.json: keeps it, not ticked.
+	bool keepCanvas = true;
 	bool shrinkCanvas = false;
 };
 struct NextStart {
@@ -277,7 +278,7 @@ struct NextStart {
 };
 std::string nextStartJson(const NextStart &n);
 // {"v":1, "pending": null | {...}, "browserPending": bool, "lines": [...]}; anything else (also a plan with applyTier and
-// no valid recommendation, or importedProfile / shrinkCanvas that are not booleans) is nullopt.
+// no valid recommendation, or keepCanvas / shrinkCanvas that are not booleans) is nullopt.
 std::optional<NextStart> parseNextStart(std::string_view json);
 
 // ---- When the wizard opens (fix round 1, controller ruling C1)
@@ -295,6 +296,11 @@ WizardMode firstRunWizardMode(bool obsFirstRun, bool setupCopiedObs, bool done);
 // a plan to apply at the close (OBS Studio's settings, the tier, hybrid MP4), or plugins copied in this wizard (they
 // load at the next start). Nothing of that: no restart.
 bool planNeedsClose(const PendingPlan &plan);
+// Task 4.4a fix round 1 (controller ruling): only a profile made by this first run is fresh (gets the tier's canvas):
+// OBS's own first run (Full, not from the Tools menu) with no OBS Studio copy now and no Setup copy before. A profile
+// copied from OBS Studio, the one Setup copied, and a profile the person already uses when the wizard runs again from
+// the Tools menu keep their canvas.
+bool profileKeepsCanvas(WizardMode mode, bool fromMenu, bool copySettings, bool setupCopiedObs);
 bool restartAfterFinish(const PendingPlan &plan, std::size_t pluginsCopied);
 // A plan found at a start never reached the close of the session that made it (it crashed, was ended, or the power
 // went): it is dropped, never applied at a later close over what the person made since, and the summary says so and how

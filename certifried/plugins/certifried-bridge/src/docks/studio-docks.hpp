@@ -50,6 +50,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -136,9 +137,13 @@ public:
 	void setLeaveHandler(std::function<void()> onLeave) { onLeave_ = std::move(onLeave); }
 	void runScript(const std::string &script);
 
-	// Task 4.4a: the app closes. Its timers stop, and it never makes or remakes a browser again (browser-settle.hpp: a
-	// browser widget made now could be deleted before CEF's thread ran the task that makes its browser).
+	// Task 4.4a: the app closes. Its timers stop, it never makes or remakes a browser again, and its browser widgets
+	// (also replaced ones) are hidden explicitly (fix round 1, review I1): a browser widget shown for the first time
+	// during the close (a dock layout change while docks are removed) would queue its making on CEF's thread after the
+	// close's barrier (browser-settle.hpp). An explicitly hidden widget is never shown by its parent again.
 	void freeze();
+	// obs-browser has queued the task that makes this page's browser (its window container exists); the widget shows.
+	bool browserQueued() const;
 
 	bool loaded() const { return loaded_; }
 	bool denied() const { return denied_; }
@@ -177,6 +182,7 @@ private:
 	std::function<void()> onAction_;
 	std::function<void()> onLeave_;
 	QCefWidget *browser_ = nullptr;
+	std::vector<QPointer<QCefWidget>> retired_; // replaced browser widgets, deleted after a barrier (checkStarted)
 	QTimer *retry_ = nullptr;
 	QTimer *fallback_ = nullptr;
 	QTimer *stall_ = nullptr; // the page has not started loading: its browser may need making again
@@ -244,12 +250,14 @@ public:
 	void runSmokeProbe(bool startHelper = false);
 	// Smoke test: shows the server dock `id` (so its page loads).
 	void showServerDock(const std::string &id);
-	// CI's first-run wizard test only (CF_SMOKE_WIZARD=accept-all, Task 4.4a): once CEF runs (started here if needed),
-	// keeps CEF's thread busy for busyMs (postCefBarrier), then shows a dock "certifried-smoke-slow" floating that opens
-	// `url` (a local page that never answers) in a private in-memory store, so the app closes while its browser is
-	// being made and then loads. `then(opened)` runs afterwards on the Qt thread. False (then is never called) when it
-	// cannot start.
-	bool openSmokeDock(const std::string &url, std::uint32_t busyMs, std::function<void(bool busy, bool opened)> then);
+	// CI's first-run wizard test only (CF_SMOKE_WIZARD=accept-all, Task 4.4a fix round 1): once CEF runs (started here
+	// if needed), docks two test docks on the right in one tab group, "certifried-smoke-slow" in front and
+	// "certifried-smoke-tab" behind it; once the layout has settled, keeps CEF's thread busy for busyMs
+	// (postCefBarrier) and opens `url` (a local page that never answers) in both, in a private in-memory store, so
+	// their browsers' making is queued behind the busy task and the close begins while it still is.
+	// `then(busy, docks, tabbed)` runs afterwards on the Qt thread. False (then is never called) when it cannot start.
+	bool openSmokeDocks(const std::string &url, std::uint32_t busyMs,
+			    std::function<void(bool busy, int docks, bool tabbed)> then);
 	// What docks.json remembers.
 	DockMemory &memory() { return memory_; }
 	void saveMemory();
@@ -295,7 +303,8 @@ private:
 	std::vector<std::function<void()>> pending_; // waiting for CEF to start
 	QPointer<QTimer> cefPoll_;
 	QPointer<DockPage> studio_;
-	QPointer<DockPage> smoke_; // openSmokeDock (CI only)
+	std::vector<QPointer<DockPage>> smoke_;  // openSmokeDocks (CI only), front tab first
+	std::shared_ptr<std::atomic<bool>> smokeBusy_; // its busy task ran
 	std::map<std::string, ServerEntry> server_; // by id
 	std::string notice_;
 	bool reconnecting_ = false; // a reconnect was asked for; the buttons wait for Studio's answer

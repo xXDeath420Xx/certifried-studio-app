@@ -833,13 +833,13 @@ VideoSize fitInto(VideoSize canvas, VideoSize limit)
 	return out;
 }
 
-TierVideo tierVideo(const TierRecommendation &r, bool importedProfile, const std::optional<VideoSize> &profile,
+TierVideo tierVideo(const TierRecommendation &r, bool keepCanvas, const std::optional<VideoSize> &profile,
 		    bool shrinkCanvas)
 {
 	TierVideo v;
 	const VideoSize tierCanvas{r.canvasW, r.canvasH};
 	const VideoSize tierOutput{r.outputW, r.outputH};
-	if (!importedProfile || (shrinkCanvas && offerShrinkCanvas(r, importedProfile, profile))) {
+	if (!keepCanvas || (shrinkCanvas && offerShrinkCanvas(r, keepCanvas, profile))) {
 		v.setCanvas = true;
 		v.canvas = tierCanvas;
 		v.setOutput = true;
@@ -854,9 +854,9 @@ TierVideo tierVideo(const TierRecommendation &r, bool importedProfile, const std
 	return v;
 }
 
-bool offerShrinkCanvas(const TierRecommendation &r, bool importedProfile, const std::optional<VideoSize> &profile)
+bool offerShrinkCanvas(const TierRecommendation &r, bool keepCanvas, const std::optional<VideoSize> &profile)
 {
-	return importedProfile && profile && (profile->w > r.canvasW || profile->h > r.canvasH);
+	return keepCanvas && profile && (profile->w > r.canvasW || profile->h > r.canvasH);
 }
 
 std::vector<ConfigChange> tierChanges(const TierRecommendation &r, const TierVideo &video, bool advanced,
@@ -1063,7 +1063,7 @@ std::string nextStartJson(const NextStart &n)
 		pending = json{{"copySettings", n.pending->copySettings},
 			       {"applyTier", n.pending->applyTier},
 			       {"hybridMp4", n.pending->hybridMp4},
-			       {"importedProfile", n.pending->importedProfile},
+			       {"keepCanvas", n.pending->keepCanvas},
 			       {"shrinkCanvas", n.pending->shrinkCanvas},
 			       {"recommendation", n.pending->recommendation ? recommendationToJson(*n.pending->recommendation)
 									    : json(nullptr)}};
@@ -1099,7 +1099,7 @@ std::optional<NextStart> parseNextStart(std::string_view text)
 		if (!requiredBool(*pending, "copySettings", plan.copySettings) ||
 		    !requiredBool(*pending, "applyTier", plan.applyTier) ||
 		    !requiredBool(*pending, "hybridMp4", plan.hybridMp4) ||
-		    !optionalBool(*pending, "importedProfile", plan.importedProfile) ||
+		    !optionalBool(*pending, "keepCanvas", plan.keepCanvas) ||
 		    !optionalBool(*pending, "shrinkCanvas", plan.shrinkCanvas)) {
 			return std::nullopt;
 		}
@@ -1127,6 +1127,12 @@ WizardMode firstRunWizardMode(bool obsFirstRun, bool setupCopiedObs, bool done)
 		return WizardMode::Full;
 	}
 	return setupCopiedObs ? WizardMode::AfterSetupCopy : WizardMode::None;
+}
+
+bool profileKeepsCanvas(WizardMode mode, bool fromMenu, bool copySettings, bool setupCopiedObs)
+{
+	const bool fresh = mode == WizardMode::Full && !fromMenu && !copySettings && !setupCopiedObs;
+	return !fresh;
 }
 
 bool planNeedsClose(const PendingPlan &plan)

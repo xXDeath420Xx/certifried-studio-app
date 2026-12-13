@@ -131,6 +131,8 @@ public:
 		});
 	}
 
+	int widgets() const { return widgets_; }
+
 	// Deleted (later, never inside its own poll) once it finished.
 	void deleteWhenDone() { deleteWhenDone_ = true; }
 
@@ -148,6 +150,7 @@ private:
 	{
 		runQueuedCalls();
 		before_ = queuedBrowserWidgets();
+		widgets_ = static_cast<int>(before_.size());
 		ran_ = postCefBarrier();
 		if (!ran_) {
 			finish(SettleResult::NoBrowser);
@@ -170,7 +173,9 @@ private:
 		}
 		poll_->stop();
 		runQueuedCalls();
-		if (settleRoundDone(before_, queuedBrowserWidgets())) {
+		const std::set<std::uintptr_t> after = queuedBrowserWidgets();
+		widgets_ = static_cast<int>(after.size());
+		if (settleRoundDone(before_, after)) {
 			finish(SettleResult::Settled);
 		} else if (rounds_ >= kMaxSettleRounds || std::chrono::steady_clock::now() >= deadline_) {
 			finish(SettleResult::TimedOut);
@@ -201,6 +206,7 @@ private:
 	std::set<std::uintptr_t> before_;
 	std::shared_ptr<std::atomic<bool>> ran_;
 	int rounds_ = 0;
+	int widgets_ = 0;
 	bool finished_ = false;
 	bool deleteWhenDone_ = false;
 };
@@ -271,7 +277,7 @@ const char *settleResultName(SettleResult r)
 	return "?";
 }
 
-SettleResult settleBrowsersNow(std::chrono::milliseconds timeout, int *rounds)
+SettleResult settleBrowsersNow(std::chrono::milliseconds timeout, int *rounds, int *widgets)
 {
 	SettleResult result = SettleResult::TimedOut;
 	int n = 0;
@@ -290,6 +296,9 @@ SettleResult settleBrowsersNow(std::chrono::milliseconds timeout, int *rounds)
 	}
 	if (rounds) {
 		*rounds = n;
+	}
+	if (widgets) {
+		*widgets = settler.widgets();
 	}
 	return finished ? result : SettleResult::TimedOut;
 }

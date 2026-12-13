@@ -47,8 +47,8 @@ const char *settleResultName(SettleResult r);
 
 // Blocks with Qt's events running (CEF's thread makes a browser's window as a child of a Qt window, so it may wait for
 // this thread; user input is held back) until the browser widgets settled or `timeout` passed. `rounds` gets the
-// barrier rounds run.
-SettleResult settleBrowsersNow(std::chrono::milliseconds timeout, int *rounds = nullptr);
+// barrier rounds run, `widgets` the browser widgets that had queued their making when it ended.
+SettleResult settleBrowsersNow(std::chrono::milliseconds timeout, int *rounds = nullptr, int *widgets = nullptr);
 
 // The same without blocking: `then(result, rounds)` runs later on the Qt thread. Deleting `context` cancels it (then is
 // never called).

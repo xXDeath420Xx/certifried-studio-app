@@ -135,7 +135,7 @@ void TierPage::initializePage()
 		return;
 	}
 	const TierRecommendation &r = *s.recommendation;
-	offerShrink_ = offerShrinkCanvas(r, s.importedProfile, s.profileCanvas);
+	offerShrink_ = offerShrinkCanvas(r, s.keepCanvas, s.profileCanvas);
 	if (offerShrink_) {
 		shrink_->setText(QStringLiteral("Also shrink the canvas to %1x%2. Your scenes will be rescaled.")
 					 .arg(r.canvasW)
@@ -158,7 +158,7 @@ void TierPage::refresh()
 	}
 	const TierRecommendation &r = *s.recommendation;
 	const bool shrink = offerShrink_ && shrink_->isChecked();
-	const TierVideo video = tierVideo(r, s.importedProfile, s.profileCanvas, shrink);
+	const TierVideo video = tierVideo(r, s.keepCanvas, s.profileCanvas, shrink);
 	std::string text = "This PC is in quality tier " + std::to_string(r.tier) + " of 4.\n\n" +
 			   recommendationText(r, video, s.profileCanvas);
 	if (!r.reasons.empty()) {

@@ -417,6 +417,28 @@ void testTierVideo()
 			CHECK(v.setCanvas && v.canvas == (VideoSize{1920, 1080}) && v.setOutput && v.output == (VideoSize{1920, 1080}));
 		}
 	}
+	// Fix round 1 (controller ruling): only a profile made by this first run is fresh. OBS's own first run with nothing
+	// copied: fresh. A copy from OBS Studio, Setup's copy, the wizard after Setup's copy, and the wizard run again from
+	// the Tools menu on a profile the person already uses: the canvas stays; only the checkbox shrinks it.
+	CHECK(!profileKeepsCanvas(WizardMode::Full, false, false, false));
+	CHECK(profileKeepsCanvas(WizardMode::Full, false, true, false));
+	CHECK(profileKeepsCanvas(WizardMode::Full, false, false, true));
+	CHECK(profileKeepsCanvas(WizardMode::AfterSetupCopy, false, false, true));
+	CHECK(profileKeepsCanvas(WizardMode::AfterSetupCopy, false, false, false));
+	CHECK(profileKeepsCanvas(WizardMode::Full, true, false, false)); // "Run the first-run wizard again"
+	CHECK(profileKeepsCanvas(WizardMode::Full, true, true, true));
+	{
+		// The re-run on the app's own 2560x1440 profile: kept, output fitted; the checkbox is offered and shrinks it.
+		const bool keep = profileKeepsCanvas(WizardMode::Full, true, false, false);
+		const TierVideo v = tierVideo(*r, keep, VideoSize{2560, 1440}, false);
+		CHECK(!v.setCanvas && v.setOutput && v.output == (VideoSize{1920, 1080}));
+		CHECK(offerShrinkCanvas(*r, keep, VideoSize{2560, 1440}));
+		const TierVideo s = tierVideo(*r, keep, VideoSize{2560, 1440}, true);
+		CHECK(s.setCanvas && s.canvas == (VideoSize{1920, 1080}));
+		// The same profile on OBS's own first run with nothing copied (made by this run): the tier's canvas.
+		const TierVideo f = tierVideo(*r, profileKeepsCanvas(WizardMode::Full, false, false, false), VideoSize{2560, 1440}, false);
+		CHECK(f.setCanvas && f.canvas == (VideoSize{1920, 1080}));
+	}
 	// An imported profile without a canvas of its own: neither is written (OBS sets them when it loads it).
 	{
 		CHECK(!offerShrinkCanvas(*r, true, std::nullopt));
@@ -484,19 +506,19 @@ void testNextStart()
 	if (withPlan && withPlan->pending) {
 		const PendingPlan &p = *withPlan->pending;
 		CHECK(p.copySettings && p.applyTier && p.hybridMp4);
-		CHECK(p.importedProfile && !p.shrinkCanvas); // the defaults
+		CHECK(p.keepCanvas && !p.shrinkCanvas); // the defaults
 		CHECK(p.recommendation && p.recommendation->encoder == "x264" && p.recommendation->bitrateKbps == 3000);
 	}
 	// Task 4.4a: the canvas choices round-trip; missing ones read as imported, not ticked; wrong types are refused.
-	plan.importedProfile = false;
+	plan.keepCanvas = false;
 	plan.shrinkCanvas = true;
 	n.pending = plan;
 	const auto canvasPlan = parseNextStart(nextStartJson(n));
-	CHECK(canvasPlan && canvasPlan->pending && !canvasPlan->pending->importedProfile && canvasPlan->pending->shrinkCanvas);
+	CHECK(canvasPlan && canvasPlan->pending && !canvasPlan->pending->keepCanvas && canvasPlan->pending->shrinkCanvas);
 	const auto oldPlan = parseNextStart(R"({"v":1,"browserPending":false,"lines":[],"pending":{"copySettings":true,"applyTier":false,"hybridMp4":false}})");
-	CHECK(oldPlan && oldPlan->pending && oldPlan->pending->importedProfile && !oldPlan->pending->shrinkCanvas);
+	CHECK(oldPlan && oldPlan->pending && oldPlan->pending->keepCanvas && !oldPlan->pending->shrinkCanvas);
 	CHECK(!parseNextStart(R"({"v":1,"browserPending":false,"lines":[],"pending":{"copySettings":true,"applyTier":false,"hybridMp4":false,"shrinkCanvas":"yes"}})"));
-	CHECK(!parseNextStart(R"({"v":1,"browserPending":false,"lines":[],"pending":{"copySettings":true,"applyTier":false,"hybridMp4":false,"importedProfile":1}})"));
+	CHECK(!parseNextStart(R"({"v":1,"browserPending":false,"lines":[],"pending":{"copySettings":true,"applyTier":false,"hybridMp4":false,"keepCanvas":1}})"));
 	// Apply without a valid recommendation is refused as a whole; a bad plan never half-applies.
 	CHECK(!parseNextStart(R"({"v":1,"browserPending":false,"lines":[],"pending":{"copySettings":true,"applyTier":true,"hybridMp4":false,"recommendation":{"tier":9}}})"));
 	CHECK(!parseNextStart(R"({"v":1,"browserPending":false,"lines":[],"pending":{"copySettings":"yes","applyTier":false,"hybridMp4":false}})"));

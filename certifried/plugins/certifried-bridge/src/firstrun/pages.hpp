@@ -48,6 +48,7 @@ struct PluginOffer {
 struct WizardState {
 	Context ctx;
 	WizardMode mode = WizardMode::Full; // AfterSetupCopy: no OBS settings copy (Setup did it)
+	bool fromMenu = false;              // Tools > CertiFried Studio > "Run the first-run wizard again"
 	bool acceptAll = false; // CF_SMOKE_WIZARD=accept-all
 	ObsSource obs;
 	PluginOffer plugins;
@@ -62,9 +63,9 @@ struct WizardState {
 	// page 3
 	std::optional<TierRecommendation> recommendation;
 	bool applyTier = false;
-	// Task 4.4a: the profile Apply changes came from OBS Studio (copied now, or by Setup), so it keeps its canvas
-	// (tierVideo); its canvas as page 1 found it; "Also shrink the canvas" ticked (only offered when it is larger).
-	bool importedProfile = true;
+	// Task 4.4a: the profile Apply changes keeps its canvas (profileKeepsCanvas, tierVideo); its canvas as page 1 found
+	// it; "Also shrink the canvas" ticked (only offered when it is larger).
+	bool keepCanvas = true;
 	std::optional<VideoSize> profileCanvas;
 	bool shrinkCanvas = false;
 	// page 4: shown only when the copied profile records to plain MP4

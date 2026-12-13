@@ -248,7 +248,7 @@ int main()
 	writeFile(root2 / L"basic" / L"profiles" / L"Untitled" / L"basic.ini", "[Output]\nMode=Advanced\n");
 	writeFile(root2 / L"basic" / L"profiles" / L"Untitled" / L"streamEncoder.json", "{\"rate_control\":\"CBR\"}");
 	PendingPlan own;
-	own.importedProfile = false; // the app's own fresh profile: the tier's canvas, as before
+	own.keepCanvas = false; // the app's own fresh profile: the tier's canvas, as before
 	own.applyTier = true;
 	own.hybridMp4 = true; // nothing to switch: the app's own profile has no plain MP4
 	own.recommendation = parseRecommendation(
@@ -268,7 +268,7 @@ int main()
 	writeFile(root3 / L"user.ini", "[Basic]\nProfileDir=Big\n");
 	writeFile(root3 / L"basic" / L"profiles" / L"Big" / L"basic.ini", "[Video]\nBaseCX=2560\nBaseCY=1440\n");
 	PendingPlan shrink = own;
-	shrink.importedProfile = true;
+	shrink.keepCanvas = true;
 	shrink.shrinkCanvas = true;
 	applyPlanAtClose(shrink, stock, root3, {"obs_nvenc_h264_tex"});
 	const std::string ini3 = readFile(root3 / L"basic" / L"profiles" / L"Big" / L"basic.ini");

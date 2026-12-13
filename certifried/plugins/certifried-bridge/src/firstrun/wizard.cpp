@@ -138,72 +138,50 @@ private:
 	int connections_ = 0;
 };
 
-// CEF's thread busy, as when it makes several dock browsers at once; and how long the test dock's request may take to
-// reach the page before the restart (CI's runner is slow).
-constexpr std::uint32_t kSmokeBusyMs = 1500;
-constexpr int kSmokeRequestWaitMs = 15000;
-
-// CI's accept-all run only: right before the restart, CEF's thread is kept busy and a test dock opens on the page that
-// never answers, so the restart closes the app while that dock's browser is still being made and then loading (the
-// owner's crash, Task 4.4). `then(server)` follows on the Qt thread (server null when the page could not listen).
-void smokeCloseWhileLoading(std::function<void(QPointer<NeverAnswers>)> then)
-{
-	auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
-	QPointer<NeverAnswers> server = new NeverAnswers(main);
-	if (!server->listen(QHostAddress::LocalHost, 0)) {
-		blog(LOG_WARNING, "[certifried-bridge] first run: test: the local page could not listen");
-		delete server.data();
-		then(nullptr);
-		return;
-	}
-	const std::string url = "http://127.0.0.1:" + std::to_string(server->serverPort()) + "/never-answers";
-	auto opened = [server, then](bool busy, bool dock) {
-		blog(LOG_INFO,
-		     "[certifried-bridge] first run: test: a browser dock opened on a page that never answers while CEF's "
-		     "thread was busy (busy %s, dock %s)",
-		     busy ? "yes" : "no", dock ? "yes" : "no");
-		then(server);
-	};
-	if (!g_ctx.smokeDock || !g_ctx.smokeDock(url, kSmokeBusyMs, opened)) {
-		opened(false, false);
-	}
-}
+// CEF's thread busy, as when it makes several dock browsers at once. Shorter than the close's own wait (5 s), longer
+// than CI's runner needs from Finish to the close.
+constexpr std::uint32_t kSmokeBusyMs = 3000;
 
 // The restart closes the main window, and with it every browser dock. Task 4.4a: a browser dock deleted while
 // obs-browser's task that makes its browser still waits on CEF's thread crashes the app (docks/browser-settle.hpp), so
 // the restart waits for a barrier behind those tasks first (at most kRestartSettle).
-void requestRestart(QPointer<NeverAnswers> smoke)
+void requestRestart()
 {
 	auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
-	settleBrowsersThen(main, kRestartSettle, [smoke](SettleResult result, int rounds) {
+	settleBrowsersThen(main, kRestartSettle, [](SettleResult result, int rounds) {
 		blog(result == SettleResult::TimedOut ? LOG_WARNING : LOG_INFO,
 		     "[certifried-bridge] first run: browser docks before the restart: %s (%d round(s))",
 		     settleResultName(result), rounds);
-		if (!smoke) {
-			restartNow();
-			return;
-		}
-		// The test: its dock's request reaches the page first, so the app closes while that page loads.
-		auto *wait = new QTimer(smoke);
-		wait->setInterval(100);
-		auto waited = std::make_shared<int>(0);
-		QObject::connect(wait, &QTimer::timeout, wait, [smoke, wait, waited]() {
-			*waited += 100;
-			if (smoke && smoke->connections() == 0 && *waited < kSmokeRequestWaitMs) {
-				return;
-			}
-			wait->stop();
-			blog(LOG_INFO, "[certifried-bridge] first run: test: restarting while the test dock loads (request %s)",
-			     smoke && smoke->connections() > 0 ? "seen" : "not seen");
-			wait->deleteLater();
-			try {
-				restartNow();
-			} catch (...) {
-				blog(LOG_WARNING, "[certifried-bridge] first run: the restart could not be asked for");
-			}
-		});
-		wait->start();
+		restartNow();
 	});
+}
+
+// CI's accept-all run only (fix round 1, review I2): CEF's thread is kept busy, two tabbed test docks open on the page
+// that never answers (their browsers' making queued behind the busy task), and the restart is asked for at once,
+// without the restart's own wait. So the close begins while the docks' browsers are still queued, and the close's
+// barrier (Docks::close) is the only protection: without it the app crashes as on the owner's PC (3 of 3 local runs,
+// task-4.4a-report.md fix round 1).
+void smokeCloseWhileQueued()
+{
+	auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+	auto *server = new NeverAnswers(main);
+	if (!server->listen(QHostAddress::LocalHost, 0)) {
+		blog(LOG_WARNING, "[certifried-bridge] first run: test: the local page could not listen");
+		delete server;
+		restartNow();
+		return;
+	}
+	const std::string url = "http://127.0.0.1:" + std::to_string(server->serverPort()) + "/never-answers";
+	auto opened = [](bool busy, int docks, bool tabbed) {
+		blog(LOG_INFO,
+		     "[certifried-bridge] first run: test: %d browser dock(s) opened on a page that never answers while CEF's "
+		     "thread was busy (busy %s, tabbed %s); restarting without waiting",
+		     docks, busy ? "yes" : "no", tabbed ? "yes" : "no");
+		restartNow();
+	};
+	if (!g_ctx.smokeDocks || !g_ctx.smokeDocks(url, kSmokeBusyMs, opened)) {
+		opened(false, 0, false);
+	}
 }
 
 std::tm localNow()
@@ -338,7 +316,7 @@ void Wizard::finish()
 	if (plan.applyTier) {
 		plan.recommendation = s.recommendation;
 	}
-	plan.importedProfile = s.importedProfile;
+	plan.keepCanvas = s.keepCanvas;
 	plan.shrinkCanvas = plan.applyTier && s.shrinkCanvas;
 	const bool needsClose = planNeedsClose(plan);
 	if (!restartAfterFinish(plan, s.pluginsCopied)) {
@@ -373,11 +351,12 @@ void Wizard::finish()
 		     s.pluginsCopied);
 	}
 
-	// Once every browser dock's browser has been made (Task 4.4a), OBS's own restart (restartNow).
+	// Once every browser dock's browser has been made (Task 4.4a), OBS's own restart (restartNow). CI's accept-all run
+	// closes while a dock's browser is still queued instead (smokeCloseWhileQueued).
 	if (s.acceptAll) {
-		smokeCloseWhileLoading([](QPointer<NeverAnswers> server) { requestRestart(server); });
+		smokeCloseWhileQueued();
 	} else {
-		requestRestart(nullptr);
+		requestRestart();
 	}
 }
 
@@ -398,6 +377,7 @@ void openWizard(WizardMode mode, bool menu)
 	auto state = std::make_shared<WizardState>();
 	state->ctx = g_ctx;
 	state->mode = mode;
+	state->fromMenu = menu;
 	state->acceptAll = acceptAllMode();
 	state->obs = findObsSource(state->acceptAll);
 	state->plugins = findPlugins(state->obs, g_ctx, state->acceptAll);

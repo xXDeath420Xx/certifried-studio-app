@@ -563,7 +563,7 @@ CloseResult applyPlanAtClose(const PendingPlan &plan, const fs::path &stockDir, 
 		}
 		// Controller ruling (Task 4.4a): an imported profile keeps its canvas (its scenes are not rescaled) unless the
 		// person ticked "Also shrink the canvas"; the canvas as it is now, after the copy.
-		video = tierVideo(*plan.recommendation, plan.importedProfile, profileCanvas(*ini), plan.shrinkCanvas);
+		video = tierVideo(*plan.recommendation, plan.keepCanvas, profileCanvas(*ini), plan.shrinkCanvas);
 		for (const ConfigChange &c : tierChanges(*plan.recommendation, video, advanced, encoderId)) {
 			changes.push_back(c);
 		}

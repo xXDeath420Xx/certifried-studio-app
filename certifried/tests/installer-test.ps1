@@ -756,14 +756,15 @@ Check ($profileIni -match '(?m)^StreamEncoder=(x264|nvenc|amd|qsv)\r?$') 'wizard
 Check ($profileIni -match '(?m)^BaseCX=2560\r?$' -and $profileIni -match '(?m)^BaseCY=1440\r?$') 'wizard: the copied profile keeps its 2560x1440 canvas' $profileIni
 Check (($profileIni -match '(?m)^OutputCX=1280\r?$' -and $profileIni -match '(?m)^OutputCY=720\r?$') -or ($profileIni -match '(?m)^OutputCX=1920\r?$' -and $profileIni -match '(?m)^OutputCY=1080\r?$')) 'wizard: the tier''s output is in the copied profile' $profileIni
 Check ($wizLog -match '\[certifried-bridge\] first run: Its canvas stays 2560x1440, so your scenes keep their layout; the output \(what you stream and record\) is now (1280x720|1920x1080)\.') 'wizard: the summary says the canvas stayed and names the output'
-# Task 4.4a: the restart closed the first process while a browser dock was being made and loading (CEF's thread kept
-# busy, a test dock on a local page that never answers): it waited for the docks' browsers, then exited cleanly.
+# Task 4.4a (fix round 1, review I2): the restart closed the first process while the browsers of two tabbed test docks
+# were still queued on CEF's thread (CEF kept busy for 3 s, no wait before the restart). Only the close's barrier
+# protects that; without it the app crashes (checked locally, task-4.4a-report.md fix round 1).
 $firstLogFile = @(Get-ChildItem -LiteralPath (Join-Path $ConfigDir 'logs') -File -Filter '*.txt' | Sort-Object Name)[0]
 $firstLog = Get-Content -LiteralPath $firstLogFile.FullName -Raw
-Check ($firstLog.Contains("[certifried-bridge] first run: test: a browser dock opened on a page that never answers while CEF's thread was busy (busy yes, dock yes)")) 'wizard: a browser dock started loading right before the restart, while CEF''s thread was busy'
-Check ($firstLog.Contains('[certifried-bridge] first run: browser docks before the restart: settled')) 'wizard: the restart waited until every dock''s browser was made'
-Check ($firstLog.Contains('[certifried-bridge] first run: test: restarting while the test dock loads (request seen)')) 'wizard: the app closed while the test dock''s page was loading'
-Check ($firstLog -match '\[certifried-bridge\] browser docks at the close: (settled|no browser running)') 'wizard: the docks'' browsers were made before they were removed at the close'
+Check ($firstLog.Contains("[certifried-bridge] first run: test: 2 browser dock(s) opened on a page that never answers while CEF's thread was busy (busy yes, tabbed yes); restarting without waiting")) 'wizard: two tabbed test docks opened while CEF''s thread was busy'
+$pendingMatch = [regex]::Match($firstLog, "\[certifried-bridge\] first run: test: (\d+) browser dock\(s\) still waiting on CEF's thread as the close begins")
+Check ($pendingMatch.Success -and [int]$pendingMatch.Groups[1].Value -ge 1) 'wizard: the close began while a test dock''s browser was still queued on CEF''s thread' $(if ($pendingMatch.Success) { $pendingMatch.Value } else { 'no such line' })
+Check ($firstLog -match '\[certifried-bridge\] browser docks at the close: settled \(\d+ round\(s\), \d+ browser widget\(s\)\)') 'wizard: the close waited until every queued browser was made before removing the docks'
 Check ($firstLog.Contains('Number of memory leaks:')) 'wizard: the first process reached the end of its shutdown (no crash at the close)'
 $wizCrashes = @(Get-ChildItem -LiteralPath (Join-Path $ConfigDir 'crashes') -File -ErrorAction SilentlyContinue)
 Check ($wizCrashes.Count -eq 0) 'wizard: no crash report' (($wizCrashes | ForEach-Object Name) -join ', ')

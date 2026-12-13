@@ -395,9 +395,9 @@ bool ObsPage::validatePage()
 	// The profile the app opens after the plan: the copied one, else its own (after Setup's copy: the copied one too).
 	const auto ini = s.copySettings ? stockCurrentProfileIni(s.obs) : ownCurrentProfileIni(s.ctx.configRoot);
 	s.offerHybrid = ini && plainMp4RecordingKey(*ini).has_value();
-	// Task 4.4a: a profile from OBS Studio keeps its canvas when the tier is applied (tierVideo). Only the app's own
-	// profile, with nothing imported into this settings folder, is fresh.
-	s.importedProfile = s.copySettings || s.mode == WizardMode::AfterSetupCopy || setupCopiedObs(s.ctx.configRoot);
+	// Task 4.4a: only a profile made by this first run is fresh; any other keeps its canvas when the tier is applied
+	// (tierVideo).
+	s.keepCanvas = profileKeepsCanvas(s.mode, s.fromMenu, s.copySettings, setupCopiedObs(s.ctx.configRoot));
 	s.profileCanvas = ini ? profileCanvas(*ini) : std::nullopt;
 	return true;
 }

@@ -21,8 +21,8 @@
 // CF_SMOKE_WIZARD=accept-all (CI): the wizard answers every page with its "yes" (copy, every plugin, Apply, hybrid MP4;
 // the canvas checkbox stays off) and finishes by itself; CF_SMOKE_OBS_PROGRAM_DIR and CF_SMOKE_PLUGIN_TARGET then stand
 // for OBS Studio's program folder and the plugin folder. Without CF_SMOKE_WIZARD those two are ignored. Task 4.4a: at
-// Finish it also keeps CEF's thread busy for a moment and opens a test dock on a local page that never answers, right
-// before the restart, so the close happens while a browser dock is being made and loading (the owner's crash).
+// Finish it also opens two tabbed test docks on a local page that never answers while CEF's thread is kept busy for
+// 3 s and restarts at once, so the close begins while the docks' browsers are still queued (the owner's crash).
 //
 // Qt UI thread only, except where noted.
 
@@ -46,9 +46,10 @@ struct Context {
 	// Called at the close when OBS Studio's settings (and so its user.ini dock layout) were copied: the bridge forgets
 	// where its docks were placed, so the next start places them as on a first start (fix round 1).
 	std::function<void()> settingsCopied;
-	// CF_SMOKE_WIZARD=accept-all only (Task 4.4a): Docks::openSmokeDock.
-	std::function<bool(const std::string &url, std::uint32_t busyMs, std::function<void(bool busy, bool opened)> then)>
-		smokeDock;
+	// CF_SMOKE_WIZARD=accept-all only (Task 4.4a): Docks::openSmokeDocks.
+	std::function<bool(const std::string &url, std::uint32_t busyMs,
+			   std::function<void(bool busy, int docks, bool tabbed)> then)>
+		smokeDocks;
 };
 
 // obs_module_load: registers cf_first_run, and does what the last run left for this start before the browser runs

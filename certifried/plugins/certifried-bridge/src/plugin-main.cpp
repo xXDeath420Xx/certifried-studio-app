@@ -1076,11 +1076,11 @@ bool obs_module_load(void)
 				blog(LOG_INFO, "[certifried-bridge] first run: the CertiFried docks are placed again at the next start");
 			}
 		};
-		// Task 4.4a, CI's accept-all wizard run only: a browser dock that is still loading when the restart closes the
-		// app (wizard.cpp, smokeCloseWhileLoading).
-		fr.smokeDock = [](const std::string &url, std::uint32_t busyMs,
-				  std::function<void(bool busy, bool opened)> then) {
-			return g_docks && g_docks->openSmokeDock(url, busyMs, std::move(then));
+		// Task 4.4a, CI's accept-all wizard run only: browser docks whose making is still queued when the restart
+		// closes the app (wizard.cpp, smokeCloseWhileQueued).
+		fr.smokeDocks = [](const std::string &url, std::uint32_t busyMs,
+				   std::function<void(bool busy, int docks, bool tabbed)> then) {
+			return g_docks && g_docks->openSmokeDocks(url, busyMs, std::move(then));
 		};
 		cf::firstrun::onModuleLoad(std::move(fr));
 		if (!g_configRoot.empty()) {
