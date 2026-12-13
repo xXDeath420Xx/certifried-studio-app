@@ -1,6 +1,8 @@
 // Task 3.4: the plugins view's rules (third-party = outside the app folder, declared OBS version, modules the crash logs
 // name) and the GPU priority explanation's rules (what OBS's log says, when "Restart elevated" is offered).
 
+#include <windows.h>
+
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -48,6 +50,23 @@ static void paths()
 	CHECK(moduleIsThirdParty(L"C:/ProgramData/obs-studio/plugins/obs-ndi/bin/64bit/obs-ndi.dll", exeDir, app));
 	CHECK(moduleIsThirdParty(L"../../../CertiFried Studio App2/x.dll", exeDir, app)); // ".." out of the app folder
 	CHECK(moduleIsThirdParty(L"", exeDir, app));
+	// CI's second run: official modules came with 8.3 paths (C:\Users\RUNNER~1\...) while the app folder is long.
+	{
+		std::vector<wchar_t> buf(32768);
+		const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+		std::vector<wchar_t> lb(32768);
+		const DWORD ln = GetLongPathNameW(buf.data(), lb.data(), static_cast<DWORD>(lb.size()));
+		const std::wstring longExe(lb.data(), ln);
+		std::vector<wchar_t> sb(32768);
+		const DWORD sn = GetShortPathNameW(longExe.c_str(), sb.data(), static_cast<DWORD>(sb.size()));
+		const std::wstring shortExe = sn > 0 ? std::wstring(sb.data(), sn) : longExe;
+		const std::wstring longDir = longExe.substr(0, longExe.find_last_of(L'\\'));
+		const std::wstring longParent = longDir.substr(0, longDir.find_last_of(L'\\'));
+		CHECK(n > 0 && ln > 0);
+		CHECK(!moduleIsThirdParty(shortExe, longDir, longParent));
+		std::printf("8.3 case: %s\n",
+			    shortExe == longExe ? "no short names on this volume" : "short path checked");
+	}
 	// Unicode folder names compare case-insensitively too.
 	CHECK(isUnderDir(L"D:\\\u00C9MISSION\\a.dll", L"d:\\\u00E9mission"));
 }

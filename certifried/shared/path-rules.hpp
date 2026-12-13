@@ -75,7 +75,18 @@ inline std::wstring absoluteFrom(const std::wstring &path, const std::wstring &b
 	}
 	std::vector<wchar_t> buf(32768);
 	const DWORD n = GetFullPathNameW(p.c_str(), static_cast<DWORD>(buf.size()), buf.data(), nullptr);
-	return n > 0 && n < buf.size() ? normalizePath(std::wstring(buf.data(), n)) : std::wstring();
+	if (n == 0 || n >= buf.size()) {
+		return {};
+	}
+	std::wstring full(buf.data(), n);
+	// 8.3 short names (C:\Users\RUNNER~1\...: a process started from a short working folder gets short module paths)
+	// in their long form, so they compare with the app folder; a file that does not exist keeps its form.
+	std::vector<wchar_t> longBuf(32768);
+	const DWORD ln = GetLongPathNameW(full.c_str(), longBuf.data(), static_cast<DWORD>(longBuf.size()));
+	if (ln > 0 && ln < longBuf.size()) {
+		full.assign(longBuf.data(), ln);
+	}
+	return normalizePath(full);
 }
 
 // True when both name the same folder or file (same rules, no trailing-separator difference).
