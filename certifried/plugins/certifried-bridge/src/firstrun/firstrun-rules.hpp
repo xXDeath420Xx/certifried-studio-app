@@ -181,15 +181,47 @@ std::optional<TierRecommendation> parseRecommendation(std::string_view json);
 struct ConfigChange {
 	std::string section, key, value;
 };
+
+// ---- The canvas and output the tier sets (controller ruling, Task 4.4a)
+
+struct VideoSize {
+	std::uint32_t w = 0, h = 0;
+	bool operator==(const VideoSize &o) const { return w == o.w && h == o.h; }
+};
+// [Video] BaseCX and BaseCY of a profile's basic.ini (its canvas): both whole numbers in 2..16384, else nullopt.
+std::optional<VideoSize> profileCanvas(std::string_view basicIni);
+// `box` scaled down into `limit` with its aspect ratio kept (never up), both sides even and at least 2: the output for a
+// canvas that is larger than the tier's output; a canvas that fits already is its own output.
+VideoSize fitInto(VideoSize canvas, VideoSize limit);
+
+struct TierVideo {
+	bool setCanvas = false; // [Video] BaseCX/BaseCY
+	VideoSize canvas;
+	bool setOutput = false; // [Video] OutputCX/OutputCY and ScaleType
+	VideoSize output;
+};
+// What Apply writes for the canvas and the output:
+//   - a fresh profile (nothing imported): the tier's canvas and output, as before;
+//   - an imported profile (copied from OBS Studio, here or by Setup) keeps its canvas, so its scenes are never
+//     rescaled; the output is the tier's output fitted into that canvas (fitInto: never larger than the canvas, aspect
+//     kept). shrinkCanvas (the tier page's checkbox, offerShrinkCanvas) sets the tier's canvas and output instead;
+//   - an imported profile with no canvas of its own (profile is nullopt) gets neither: OBS gives it the screen's size
+//     when it loads it, as it would have.
+TierVideo tierVideo(const TierRecommendation &r, bool importedProfile, const std::optional<VideoSize> &profile,
+		    bool shrinkCanvas);
+// The tier page offers "Also shrink the canvas" only for an imported profile whose canvas is wider or taller than the
+// tier's.
+bool offerShrinkCanvas(const TierRecommendation &r, bool importedProfile, const std::optional<VideoSize> &profile);
 // OBS's Simple output mode encoder name of a guard encoder id ("nvenc", "amd", "qsv", "x264"); nullptr when it has none.
 const char *simpleEncoderName(std::string_view encoderId);
 // Advanced output mode: OBS encoder type ids of a guard encoder id, the preferred first (the wizard takes the first one
 // this app has registered).
 std::vector<std::string> advancedEncoderIds(std::string_view encoderId);
-// The profile changes for Apply: canvas, output, frame rate, downscale filter, and the stream encoder and bitrate.
-// Simple mode: [SimpleOutput] StreamEncoder and VBitrate. Advanced mode: [AdvOut] Encoder (when advancedEncoderId is not
-// empty); its bitrate lives in streamEncoder.json (withStreamBitrate).
-std::vector<ConfigChange> tierChanges(const TierRecommendation &r, bool advanced, const std::string &advancedEncoderId);
+// The profile changes for Apply: the canvas and output as `video` says (tierVideo), the frame rate, and the stream
+// encoder and bitrate. Simple mode: [SimpleOutput] StreamEncoder and VBitrate. Advanced mode: [AdvOut] Encoder (when
+// advancedEncoderId is not empty); its bitrate lives in streamEncoder.json (withStreamBitrate).
+std::vector<ConfigChange> tierChanges(const TierRecommendation &r, const TierVideo &video, bool advanced,
+				      const std::string &advancedEncoderId);
 // The profile's streamEncoder.json (Advanced mode) with "bitrate" set; an empty file counts as {}. nullopt when the text
 // is not a JSON object (it is then left alone).
 std::optional<std::string> withStreamBitrate(std::string_view streamEncoderJson, std::uint32_t kbps);
@@ -233,6 +265,10 @@ struct PendingPlan {
 	bool applyTier = false;    // "Best settings for this PC": Apply (never without this explicit choice)
 	bool hybridMp4 = false;    // "Recordings": switch a plain MP4 recording to hybrid MP4
 	std::optional<TierRecommendation> recommendation; // required when applyTier
+	// Task 4.4a (tierVideo): the profile Apply changes came from OBS Studio (copied now or by Setup), so it keeps its
+	// canvas; and the person ticked "Also shrink the canvas". Missing in first-run.json: imported, not ticked.
+	bool importedProfile = true;
+	bool shrinkCanvas = false;
 };
 struct NextStart {
 	std::optional<PendingPlan> pending; // still to do at a close
@@ -241,7 +277,7 @@ struct NextStart {
 };
 std::string nextStartJson(const NextStart &n);
 // {"v":1, "pending": null | {...}, "browserPending": bool, "lines": [...]}; anything else (also a plan with applyTier and
-// no valid recommendation) is nullopt.
+// no valid recommendation, or importedProfile / shrinkCanvas that are not booleans) is nullopt.
 std::optional<NextStart> parseNextStart(std::string_view json);
 
 // ---- When the wizard opens (fix round 1, controller ruling C1)

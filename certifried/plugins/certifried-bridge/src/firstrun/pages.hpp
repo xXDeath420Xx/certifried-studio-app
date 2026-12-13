@@ -62,6 +62,11 @@ struct WizardState {
 	// page 3
 	std::optional<TierRecommendation> recommendation;
 	bool applyTier = false;
+	// Task 4.4a: the profile Apply changes came from OBS Studio (copied now, or by Setup), so it keeps its canvas
+	// (tierVideo); its canvas as page 1 found it; "Also shrink the canvas" ticked (only offered when it is larger).
+	bool importedProfile = true;
+	std::optional<VideoSize> profileCanvas;
+	bool shrinkCanvas = false;
 	// page 4: shown only when the copied profile records to plain MP4
 	bool offerHybrid = false;
 	bool hybridMp4 = false;
@@ -124,10 +129,14 @@ public:
 	int nextId() const override;
 
 private:
+	void refresh(); // the text for the current choices, and the checkbox only with Apply
+
 	std::shared_ptr<WizardState> state_;
 	QLabel *text_ = nullptr;
 	QRadioButton *apply_ = nullptr;
 	QRadioButton *skip_ = nullptr;
+	QCheckBox *shrink_ = nullptr; // "Also shrink the canvas to WxH. Your scenes will be rescaled." (default off)
+	bool offerShrink_ = false;
 };
 
 class RecordingPage : public QWizardPage {
@@ -145,7 +154,9 @@ private:
 
 // The guard's recommendation, or nullopt (guard not loaded, PC not probed yet, or an answer that does not parse).
 std::optional<TierRecommendation> guardRecommendation(std::string *why);
-// The settings a tier recommendation stands for, in plain words.
-std::string recommendationText(const TierRecommendation &r);
+// The settings Apply writes, in plain words: `video` (tierVideo) for the canvas and output, `current` the profile's
+// canvas now.
+std::string recommendationText(const TierRecommendation &r, const TierVideo &video,
+			       const std::optional<VideoSize> &current);
 
 } // namespace cf::firstrun

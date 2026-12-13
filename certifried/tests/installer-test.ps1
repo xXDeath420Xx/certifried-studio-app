@@ -295,7 +295,8 @@ $fixtureJson = '{"name":"Fixture"}'
 # wizard, and that box would keep the app from closing when its window is closed (step 1b).
 [System.IO.File]::WriteAllText((Join-Path $ObsDir 'user.ini'), "[General]`r`nFirstRun=true`r`n`r`n[Basic]`r`nProfile=Fixture`r`nProfileDir=Fixture`r`n")
 # Task 4.1: a profile that records to plain MP4, which the first-run wizard offers to switch to hybrid MP4 (step 5b).
-Write-Utf8 (Join-Path $ObsDir 'basic\profiles\Fixture\basic.ini') "[General]`r`nName=Fixture`r`n`r`n[Output]`r`nMode=Simple`r`n`r`n[SimpleOutput]`r`nRecFormat2=mp4`r`nVBitrate=2500`r`n"
+# A 2560x1440 canvas, larger than any tier's (Task 4.4a: the wizard's tier keeps an imported profile's canvas).
+Write-Utf8 (Join-Path $ObsDir 'basic\profiles\Fixture\basic.ini') "[General]`r`nName=Fixture`r`n`r`n[Output]`r`nMode=Simple`r`n`r`n[SimpleOutput]`r`nRecFormat2=mp4`r`nVBitrate=2500`r`n`r`n[Video]`r`nBaseCX=2560`r`nBaseCY=1440`r`nOutputCX=2560`r`nOutputCY=1440`r`n"
 
 # R29 d: a collection that loads a script from stock OBS's scripts folder, the way OBS saves it
 # (forward slashes, UTF-8), plus a script elsewhere and non-ASCII text that must stay as they are.
@@ -710,6 +711,7 @@ $env:CF_SMOKE_WIZARD = 'accept-all'
 $env:CF_SMOKE_OBS_PROGRAM_DIR = $FakeObsDir
 $env:CF_SMOKE_PLUGIN_TARGET = $PluginTarget
 $env:CF_SMOKE_PLUGIN_UNELEVATED = 'denied'
+$wizardStart = Get-Date
 try {
     $first = Start-Process -FilePath $AppExe -WorkingDirectory (Split-Path -Parent $AppExe) -PassThru
     $null = $first.Handle
@@ -749,7 +751,24 @@ Check ([System.IO.File]::ReadAllText($copiedScript) -ceq $scriptText) 'wizard: s
 $profileIni = [System.IO.File]::ReadAllText((Join-Path $ConfigDir 'basic\profiles\Fixture\basic.ini'))
 Check ($profileIni -match '(?m)^RecFormat2=hybrid_mp4\r?$') 'wizard: the copied profile records to hybrid MP4' $profileIni
 Check ($profileIni -match '(?m)^StreamEncoder=(x264|nvenc|amd|qsv)\r?$') 'wizard: the tier''s stream encoder is in the copied profile' $profileIni
-Check ($profileIni -match '(?m)^BaseCX=(1280|1920)\r?$') 'wizard: the tier''s canvas is in the copied profile' $profileIni
+# Task 4.4a (controller ruling): an imported profile keeps its canvas; the tier sets the output (never larger than the
+# canvas: the tier's 1280x720 or 1920x1080 inside 2560x1440), the frame rate, the encoder and the bitrate.
+Check ($profileIni -match '(?m)^BaseCX=2560\r?$' -and $profileIni -match '(?m)^BaseCY=1440\r?$') 'wizard: the copied profile keeps its 2560x1440 canvas' $profileIni
+Check (($profileIni -match '(?m)^OutputCX=1280\r?$' -and $profileIni -match '(?m)^OutputCY=720\r?$') -or ($profileIni -match '(?m)^OutputCX=1920\r?$' -and $profileIni -match '(?m)^OutputCY=1080\r?$')) 'wizard: the tier''s output is in the copied profile' $profileIni
+Check ($wizLog -match '\[certifried-bridge\] first run: Its canvas stays 2560x1440, so your scenes keep their layout; the output \(what you stream and record\) is now (1280x720|1920x1080)\.') 'wizard: the summary says the canvas stayed and names the output'
+# Task 4.4a: the restart closed the first process while a browser dock was being made and loading (CEF's thread kept
+# busy, a test dock on a local page that never answers): it waited for the docks' browsers, then exited cleanly.
+$firstLogFile = @(Get-ChildItem -LiteralPath (Join-Path $ConfigDir 'logs') -File -Filter '*.txt' | Sort-Object Name)[0]
+$firstLog = Get-Content -LiteralPath $firstLogFile.FullName -Raw
+Check ($firstLog.Contains("[certifried-bridge] first run: test: a browser dock opened on a page that never answers while CEF's thread was busy (busy yes, dock yes)")) 'wizard: a browser dock started loading right before the restart, while CEF''s thread was busy'
+Check ($firstLog.Contains('[certifried-bridge] first run: browser docks before the restart: settled')) 'wizard: the restart waited until every dock''s browser was made'
+Check ($firstLog.Contains('[certifried-bridge] first run: test: restarting while the test dock loads (request seen)')) 'wizard: the app closed while the test dock''s page was loading'
+Check ($firstLog -match '\[certifried-bridge\] browser docks at the close: (settled|no browser running)') 'wizard: the docks'' browsers were made before they were removed at the close'
+Check ($firstLog.Contains('Number of memory leaks:')) 'wizard: the first process reached the end of its shutdown (no crash at the close)'
+$wizCrashes = @(Get-ChildItem -LiteralPath (Join-Path $ConfigDir 'crashes') -File -ErrorAction SilentlyContinue)
+Check ($wizCrashes.Count -eq 0) 'wizard: no crash report' (($wizCrashes | ForEach-Object Name) -join ', ')
+$wizDumps = @(Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'CrashDumps') -File -Filter 'certifried-studio.exe*.dmp' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $wizardStart })
+Check ($wizDumps.Count -eq 0) 'wizard: no Windows crash dump of the app' (($wizDumps | ForEach-Object Name) -join ', ')
 Check ($wizLog.Contains('[certifried-bridge] first run: the browser dock profile was copied')) 'wizard: the browser dock profile was copied at the restart'
 $wizBrowser = Join-Path $ConfigDir 'plugin_config\obs-browser\Default'
 Check (Test-Path -LiteralPath (Join-Path $wizBrowser 'Local Storage\leveldb\000003.log') -PathType Leaf) 'wizard: obs-browser Local Storage copied'
@@ -830,6 +849,8 @@ Check ($c1Log.Contains('[certifried-bridge] first run: the plan was applied (OBS
 $c1Profile = [System.IO.File]::ReadAllText($fixtureProfile)
 Check ($c1Profile -match '(?m)^RecFormat2=hybrid_mp4\r?$') 'after Setup: the app''s profile now records to hybrid MP4' $c1Profile
 Check ($c1Profile -match '(?m)^StreamEncoder=(x264|nvenc|amd|qsv)\r?$') 'after Setup: the tier''s stream encoder is in the profile' $c1Profile
+Check ($c1Profile -match '(?m)^BaseCX=2560\r?$' -and $c1Profile -match '(?m)^BaseCY=1440\r?$') 'after Setup: the profile Setup copied keeps its 2560x1440 canvas (Task 4.4a)' $c1Profile
+Check (($c1Profile -match '(?m)^OutputCX=1280\r?$' -and $c1Profile -match '(?m)^OutputCY=720\r?$') -or ($c1Profile -match '(?m)^OutputCX=1920\r?$' -and $c1Profile -match '(?m)^OutputCY=1080\r?$')) 'after Setup: the tier''s output is in the profile' $c1Profile
 Check ($c1Log.Contains('[certifried-bridge] first run: done')) 'after Setup: the summary was shown once'
 Check (Test-Path -LiteralPath $WizardDoneMark -PathType Leaf) 'after Setup: marked done'
 Check (((Get-TreeHashes $ObsDir) -join "`n") -ceq $obsBefore) 'after Setup: %APPDATA%\obs-studio is byte-identical'

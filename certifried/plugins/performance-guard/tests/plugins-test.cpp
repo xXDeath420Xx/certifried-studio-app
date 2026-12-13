@@ -1,5 +1,6 @@
-// Task 3.4: the plugins view's rules (third-party = outside the app folder, declared OBS version, modules the crash logs
-// name) and the GPU priority explanation's rules (what OBS's log says, when "Restart elevated" is offered).
+// Task 3.4: the plugins view's rules (third-party = not shipped with the app, Task 4.4a; declared OBS version, modules
+// the crash logs name) and the GPU priority explanation's rules (what OBS's log says, when "Restart elevated" is
+// offered).
 
 #include <windows.h>
 
@@ -45,27 +46,58 @@ static void paths()
 	// libobs gives the app's own modules relative to the exe folder (CI's first run listed 25 of them as third-party).
 	const std::wstring exeDir = app + L"\\bin\\64bit";
 	CHECK(!moduleIsThirdParty(L"../../obs-plugins/64bit/certifried-bridge.dll", exeDir, app));
-	CHECK(!moduleIsThirdParty(L"..\\..\\obs-plugins\\64bit\\obs-ffmpeg.dll", exeDir, app));
-	CHECK(!moduleIsThirdParty(app + L"\\obs-plugins\\64bit\\x.dll", exeDir, app));
+	CHECK(!moduleIsThirdParty(L"..\\..\\obs-plugins\\64bit\\Performance-Guard.dll", exeDir, app));
+	CHECK(!moduleIsThirdParty(L"../../core/obs-ffmpeg/obs-ffmpeg.dll", exeDir, app));
+	CHECK(!moduleIsThirdParty(app + L"\\core\\win-capture\\win-capture.dll", exeDir, app));
 	CHECK(moduleIsThirdParty(L"C:/ProgramData/obs-studio/plugins/obs-ndi/bin/64bit/obs-ndi.dll", exeDir, app));
 	CHECK(moduleIsThirdParty(L"../../../CertiFried Studio App2/x.dll", exeDir, app)); // ".." out of the app folder
 	CHECK(moduleIsThirdParty(L"", exeDir, app));
-	// CI's second run: official modules came with 8.3 paths (C:\Users\RUNNER~1\...) while the app folder is long.
+	// Task 4.4a: inside the app folder but not shipped. A portable copy loads OBS Studio's plugins from <app>\plugins
+	// (the first-run wizard copies them there), and a DLL put into <app>\obs-plugins\64bit by hand is not the app's.
+	CHECK(moduleIsThirdParty(L"../../plugins/logi_obs_plugin_x64/logi_obs_plugin_x64.dll", exeDir, app));
+	CHECK(moduleIsThirdParty(app + L"\\plugins\\obs-ndi\\bin\\64bit\\obs-ndi.dll", exeDir, app));
+	CHECK(moduleIsThirdParty(L"../../obs-plugins/64bit/obs-ndi.dll", exeDir, app));
+	CHECK(moduleIsThirdParty(L"../../obs-plugins/64bit/certifried-bridge-old.dll", exeDir, app));
+	CHECK(moduleIsThirdParty(L"../../obs-plugins/certifried-bridge.dll", exeDir, app)); // not in 64bit
+	CHECK(moduleIsThirdParty(L"../../bin/64bit/x.dll", exeDir, app));
+	CHECK(moduleIsThirdParty(L"../../core-extra/x/x.dll", exeDir, app)); // "core" only as the whole folder name
+	CHECK(moduleIsThirdParty(L"../../plugins/core/x/x.dll", exeDir, app));
+	// A per-machine install, and an app folder with no trailing separator or with one.
+	const std::wstring pm = L"C:\\Program Files\\CertiFried Studio App";
+	CHECK(!moduleIsThirdParty(L"C:/Program Files/CertiFried Studio App/core/obs-x264/obs-x264.dll", pm + L"\\bin\\64bit",
+				  pm + L"\\"));
+	CHECK(moduleIsThirdParty(L"C:/ProgramData/obs-studio/plugins/x/bin/64bit/x.dll", pm + L"\\bin\\64bit", pm));
+	// No app folder: nothing is the app's.
+	CHECK(moduleIsThirdParty(app + L"\\core\\obs-x264\\obs-x264.dll", exeDir, L""));
+	CHECK(moduleIsThirdParty(app + L"\\core\\obs-x264\\obs-x264.dll", exeDir, L"relative\\app"));
+	// CI's second run: official modules came with 8.3 paths (C:\Users\RUNNER~1\...) while the app folder is long. A
+	// made-up app in a new temporary folder with a long name, so the volume may give it a short one.
 	{
-		std::vector<wchar_t> buf(32768);
-		const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
-		std::vector<wchar_t> lb(32768);
-		const DWORD ln = GetLongPathNameW(buf.data(), lb.data(), static_cast<DWORD>(lb.size()));
-		const std::wstring longExe(lb.data(), ln);
+		std::vector<wchar_t> tb(32768);
+		const DWORD tn = GetTempPathW(static_cast<DWORD>(tb.size()), tb.data());
+		CHECK(tn > 0 && tn < tb.size());
+		const std::wstring root = std::wstring(tb.data(), tn) + L"cf-plugins-test-" +
+					  std::to_wstring(GetCurrentProcessId()) + L" long folder name";
+		const std::wstring module = root + L"\\core\\obs-x264\\obs-x264.dll";
+		CreateDirectoryW(root.c_str(), nullptr);
+		CreateDirectoryW((root + L"\\core").c_str(), nullptr);
+		CreateDirectoryW((root + L"\\core\\obs-x264").c_str(), nullptr);
+		HANDLE h = CreateFileW(module.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+				       nullptr);
+		CHECK(h != INVALID_HANDLE_VALUE);
+		if (h != INVALID_HANDLE_VALUE) {
+			CloseHandle(h);
+		}
 		std::vector<wchar_t> sb(32768);
-		const DWORD sn = GetShortPathNameW(longExe.c_str(), sb.data(), static_cast<DWORD>(sb.size()));
-		const std::wstring shortExe = sn > 0 ? std::wstring(sb.data(), sn) : longExe;
-		const std::wstring longDir = longExe.substr(0, longExe.find_last_of(L'\\'));
-		const std::wstring longParent = longDir.substr(0, longDir.find_last_of(L'\\'));
-		CHECK(n > 0 && ln > 0);
-		CHECK(!moduleIsThirdParty(shortExe, longDir, longParent));
+		const DWORD sn = GetShortPathNameW(module.c_str(), sb.data(), static_cast<DWORD>(sb.size()));
+		const std::wstring shortModule = sn > 0 && sn < sb.size() ? std::wstring(sb.data(), sn) : module;
+		CHECK(!moduleIsThirdParty(shortModule, root + L"\\bin\\64bit", root));
 		std::printf("8.3 case: %s\n",
-			    shortExe == longExe ? "no short names on this volume" : "short path checked");
+			    shortModule == module ? "no short names on this volume" : "short path checked");
+		DeleteFileW(module.c_str());
+		RemoveDirectoryW((root + L"\\core\\obs-x264").c_str());
+		RemoveDirectoryW((root + L"\\core").c_str());
+		RemoveDirectoryW(root.c_str());
 	}
 	// Unicode folder names compare case-insensitively too.
 	CHECK(isUnderDir(L"D:\\\u00C9MISSION\\a.dll", L"d:\\\u00E9mission"));

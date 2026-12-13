@@ -782,17 +782,98 @@ std::vector<std::string> advancedEncoderIds(std::string_view id)
 	return {};
 }
 
-std::vector<ConfigChange> tierChanges(const TierRecommendation &r, bool advanced, const std::string &advancedEncoderId)
+std::optional<VideoSize> profileCanvas(std::string_view basicIni)
 {
-	std::vector<ConfigChange> out = {
-		{"Video", "BaseCX", std::to_string(r.canvasW)},
-		{"Video", "BaseCY", std::to_string(r.canvasH)},
-		{"Video", "OutputCX", std::to_string(r.outputW)},
-		{"Video", "OutputCY", std::to_string(r.outputH)},
-		{"Video", "FPSType", "0"},
-		{"Video", "FPSCommon", std::to_string(r.fps)},
-		{"Video", "ScaleType", r.filter},
+	auto number = [&](const char *key) -> std::optional<std::uint32_t> {
+		const auto v = iniValue(basicIni, "Video", key);
+		if (!v || v->empty() || v->size() > 5) {
+			return std::nullopt;
+		}
+		std::uint32_t n = 0;
+		for (const char c : *v) {
+			if (c < '0' || c > '9') {
+				return std::nullopt;
+			}
+			n = n * 10 + static_cast<std::uint32_t>(c - '0');
+		}
+		if (n < 2 || n > 16384) {
+			return std::nullopt;
+		}
+		return n;
 	};
+	const auto w = number("BaseCX");
+	const auto h = number("BaseCY");
+	if (!w || !h) {
+		return std::nullopt;
+	}
+	return VideoSize{*w, *h};
+}
+
+VideoSize fitInto(VideoSize canvas, VideoSize limit)
+{
+	if (canvas.w == 0 || canvas.h == 0 || limit.w == 0 || limit.h == 0) {
+		return canvas;
+	}
+	VideoSize out = canvas;
+	if (canvas.w > limit.w || canvas.h > limit.h) {
+		// The tighter side decides (64-bit products: sizes are at most 16384).
+		const std::uint64_t byWidth = static_cast<std::uint64_t>(limit.w) * canvas.h;  // limit.w / canvas.w ...
+		const std::uint64_t byHeight = static_cast<std::uint64_t>(limit.h) * canvas.w; // ... vs limit.h / canvas.h
+		if (byWidth <= byHeight) {
+			out.w = limit.w;
+			out.h = static_cast<std::uint32_t>(byWidth / canvas.w);
+		} else {
+			out.h = limit.h;
+			out.w = static_cast<std::uint32_t>(byHeight / canvas.h);
+		}
+	}
+	// Encoders need even sizes.
+	out.w = std::max<std::uint32_t>(2, out.w & ~1u);
+	out.h = std::max<std::uint32_t>(2, out.h & ~1u);
+	return out;
+}
+
+TierVideo tierVideo(const TierRecommendation &r, bool importedProfile, const std::optional<VideoSize> &profile,
+		    bool shrinkCanvas)
+{
+	TierVideo v;
+	const VideoSize tierCanvas{r.canvasW, r.canvasH};
+	const VideoSize tierOutput{r.outputW, r.outputH};
+	if (!importedProfile || (shrinkCanvas && offerShrinkCanvas(r, importedProfile, profile))) {
+		v.setCanvas = true;
+		v.canvas = tierCanvas;
+		v.setOutput = true;
+		v.output = fitInto(tierOutput, tierCanvas);
+		return v;
+	}
+	if (!profile) {
+		return v; // no canvas of its own: OBS sets it (and the output) when it loads the profile
+	}
+	v.setOutput = true;
+	v.output = fitInto(*profile, tierOutput);
+	return v;
+}
+
+bool offerShrinkCanvas(const TierRecommendation &r, bool importedProfile, const std::optional<VideoSize> &profile)
+{
+	return importedProfile && profile && (profile->w > r.canvasW || profile->h > r.canvasH);
+}
+
+std::vector<ConfigChange> tierChanges(const TierRecommendation &r, const TierVideo &video, bool advanced,
+				      const std::string &advancedEncoderId)
+{
+	std::vector<ConfigChange> out;
+	if (video.setCanvas) {
+		out.push_back({"Video", "BaseCX", std::to_string(video.canvas.w)});
+		out.push_back({"Video", "BaseCY", std::to_string(video.canvas.h)});
+	}
+	if (video.setOutput) {
+		out.push_back({"Video", "OutputCX", std::to_string(video.output.w)});
+		out.push_back({"Video", "OutputCY", std::to_string(video.output.h)});
+		out.push_back({"Video", "ScaleType", r.filter});
+	}
+	out.push_back({"Video", "FPSType", "0"});
+	out.push_back({"Video", "FPSCommon", std::to_string(r.fps)});
 	if (!advanced) {
 		if (const char *name = simpleEncoderName(r.encoder)) {
 			out.push_back({"SimpleOutput", "StreamEncoder", name});
@@ -952,6 +1033,20 @@ bool requiredBool(const json &obj, const char *key, bool &out)
 	return true;
 }
 
+// Missing: `out` keeps its default. Present: must be a boolean.
+bool optionalBool(const json &obj, const char *key, bool &out)
+{
+	const auto it = obj.find(key);
+	if (it == obj.end()) {
+		return true;
+	}
+	if (!it->is_boolean()) {
+		return false;
+	}
+	out = it->get<bool>();
+	return true;
+}
+
 } // namespace
 
 std::string nextStartJson(const NextStart &n)
@@ -968,6 +1063,8 @@ std::string nextStartJson(const NextStart &n)
 		pending = json{{"copySettings", n.pending->copySettings},
 			       {"applyTier", n.pending->applyTier},
 			       {"hybridMp4", n.pending->hybridMp4},
+			       {"importedProfile", n.pending->importedProfile},
+			       {"shrinkCanvas", n.pending->shrinkCanvas},
 			       {"recommendation", n.pending->recommendation ? recommendationToJson(*n.pending->recommendation)
 									    : json(nullptr)}};
 	}
@@ -1001,7 +1098,9 @@ std::optional<NextStart> parseNextStart(std::string_view text)
 		PendingPlan plan;
 		if (!requiredBool(*pending, "copySettings", plan.copySettings) ||
 		    !requiredBool(*pending, "applyTier", plan.applyTier) ||
-		    !requiredBool(*pending, "hybridMp4", plan.hybridMp4)) {
+		    !requiredBool(*pending, "hybridMp4", plan.hybridMp4) ||
+		    !optionalBool(*pending, "importedProfile", plan.importedProfile) ||
+		    !optionalBool(*pending, "shrinkCanvas", plan.shrinkCanvas)) {
 			return std::nullopt;
 		}
 		const auto rec = pending->find("recommendation");

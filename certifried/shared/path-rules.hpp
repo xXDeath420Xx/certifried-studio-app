@@ -1,8 +1,9 @@
 #pragma once
 
 // "Is this file inside that folder" for Windows paths (Task 3.4), header-only, no Qt, no libobs. Shared by the
-// performance guard's plugins view (third-party = outside the app folder), the bridge's diagnostics module list and
-// the bridge's updater (a per-machine install lives inside Program Files), so all three compare paths the same way:
+// performance guard's plugins view (third-party = not shipped with the app, isBundledModule), the bridge's diagnostics
+// module list and the bridge's updater (a per-machine install lives inside Program Files), so all three compare paths
+// the same way:
 // '/' and '\' alike, \\?\ prefixes dropped, case-insensitive (ordinal, as NTFS compares names), and with a trailing
 // separator, so "...\CertiFried Studio App2\x.dll" is not inside "...\CertiFried Studio App".
 
@@ -95,6 +96,39 @@ inline bool samePath(const std::wstring &a, const std::wstring &b)
 	const std::wstring x = normalizePath(a), y = normalizePath(b);
 	return !x.empty() && CompareStringOrdinal(x.c_str(), static_cast<int>(x.size()), y.c_str(),
 						  static_cast<int>(y.size()), TRUE) == CSTR_EQUAL;
+}
+
+// The app's own modules: the app's two in <app>\obs-plugins\64bit.
+inline const std::vector<std::wstring> &bundledOwnModules()
+{
+	static const std::vector<std::wstring> names = {L"certifried-bridge.dll", L"performance-guard.dll"};
+	return names;
+}
+
+// Task 4.4a: a module the app ships (the package's), as opposed to a third-party one. Shipped are every core module
+// (<app>\core\<name>\, the official zip's: libobs loads only the names on its compiled list from there) and the app's
+// own two in <app>\obs-plugins\64bit (bundledOwnModules). Everything else is third-party: <app>\plugins\ (where a
+// portable copy loads plugins from, and where the first-run wizard copies OBS Studio's plugins for it),
+// C:\ProgramData\obs-studio\plugins, any other DLL in <app>\obs-plugins\64bit, and any other folder. `full` is an
+// absolute path (absoluteFrom); an empty or relative appDir ships nothing.
+inline bool isBundledModule(const std::wstring &full, const std::wstring &appDir)
+{
+	std::wstring app = normalizePath(appDir);
+	if (app.empty() || !isAbsolutePath(app)) {
+		return false;
+	}
+	if (app.back() != L'\\') {
+		app += L'\\';
+	}
+	if (isUnderDir(full, app + L"core")) {
+		return true;
+	}
+	for (const std::wstring &own : bundledOwnModules()) {
+		if (samePath(full, app + L"obs-plugins\\64bit\\" + own)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 } // namespace cf_paths

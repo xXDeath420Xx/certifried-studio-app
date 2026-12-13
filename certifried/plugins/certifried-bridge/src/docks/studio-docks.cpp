@@ -1,5 +1,6 @@
 #include "docks/studio-docks.hpp"
 
+#include "docks/browser-settle.hpp"
 #include "docks/dock-place.hpp"
 
 #include <browser-panel.hpp>
@@ -16,6 +17,7 @@
 #include <QSaveFile>
 #include <QScreen>
 #include <QSystemTrayIcon>
+#include <QThread>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -34,6 +36,11 @@ constexpr int kMaxRemakes = 5;
 constexpr int kStartScriptMs = 250;
 constexpr int kStartScriptRuns = 60; // 15 s of shown runs
 constexpr int kReconnectWaitMs = 20000;
+// Task 4.4a: how long the close waits for CEF's thread to run the queued tasks that make the docks' browsers, and how
+// long a replaced browser widget waits before it is deleted.
+constexpr std::chrono::milliseconds kCloseSettle{5000};
+constexpr std::chrono::milliseconds kRetireSettle{10000};
+constexpr const char *kSmokeDockId = "certifried-smoke-slow";
 // The docks' old on-disk stores (betas up to 33.0.3-cf.57); the stores are now in memory only (Docks::cookies).
 constexpr const char *kStudioCookies = "certifried_studio_dock";
 constexpr const char *kServerCookies = "certifried_server_docks";
@@ -155,9 +162,21 @@ DockPage::DockPage(const std::string &name, bool studioPage, const QString &wait
 
 DockPage::~DockPage() = default;
 
+void DockPage::freeze()
+{
+	frozen_ = true;
+	for (QTimer *t : {retry_, fallback_, stall_, start_, guard_}) {
+		t->stop();
+	}
+	awaiting_ = false;
+}
+
 void DockPage::showEvent(QShowEvent *event)
 {
 	QWidget::showEvent(event);
+	if (frozen_) {
+		return;
+	}
 	if (failed_ || retryWhenShown_) {
 		// a page that failed while its dock was hidden or tabbed away (or is waiting for its next try): try it now
 		retry_->stop();
@@ -207,6 +226,9 @@ void DockPage::open(QCef *cef, QCefCookieManager *cookies, const std::string &ur
 		showStatus(kNoBrowser);
 		return;
 	}
+	if (frozen_) {
+		return; // the app closes
+	}
 	retry_->stop();
 	hideAction();
 	cef_ = cef;
@@ -245,6 +267,9 @@ void DockPage::open(QCef *cef, QCefCookieManager *cookies, const std::string &ur
 
 bool DockPage::makeBrowser()
 {
+	if (frozen_) {
+		return false;
+	}
 	browser_ = cef_ ? cef_->create_widget(this, url_, cookies_) : nullptr;
 	if (!browser_) {
 		return false;
@@ -272,7 +297,7 @@ bool DockPage::makeBrowser()
 // loading after kStallMs gets a new widget (at most kMaxRemakes times).
 void DockPage::checkStarted()
 {
-	if (!awaiting_ || started_ || failed_ || !browser_) {
+	if (frozen_ || !awaiting_ || started_ || failed_ || !browser_) {
 		return;
 	}
 	if (!browser_->isVisible()) {
@@ -286,8 +311,20 @@ void DockPage::checkStarted()
 	remakes_++;
 	blog(LOG_INFO, "[certifried-bridge] the dock '%s' has not started its page; making its browser again (%d)",
 	     name_.c_str(), remakes_);
-	delete browser_;
+	// Task 4.4a: a page that has not started is most often one whose browser is still being made: obs-browser's task
+	// for it may still wait on CEF's thread, with a raw pointer to this widget. So the old widget is only hidden and
+	// cut off now, and deleted once a barrier behind that task ran (browser-settle.hpp). Until then (or if CEF never
+	// answers) it stays a hidden child of this page, which goes after the close's own barrier.
+	QPointer<QCefWidget> old = browser_;
 	browser_ = nullptr;
+	QObject::disconnect(old, nullptr, this, nullptr);
+	layout()->removeWidget(old);
+	old->hide();
+	settleBrowsersThen(this, kRetireSettle, [old](SettleResult result, int) {
+		if (old && result != SettleResult::TimedOut) {
+			delete old.data();
+		}
+	});
 	if (makeBrowser()) {
 		stall_->start(kStallMs);
 	}
@@ -940,6 +977,37 @@ void Docks::showServerDock(const std::string &id)
 	}
 }
 
+bool Docks::openSmokeDock(const std::string &url, std::uint32_t busyMs,
+			  std::function<void(bool busy, bool opened)> then)
+{
+	if (closed_ || !cef_ || smoke_) {
+		return false;
+	}
+	whenBrowserReady([this, url, busyMs, then = std::move(then)]() {
+		bool busy = false, opened = false;
+		QCefCookieManager *store = cookies(serverCookies_, kServerCookies); // private, in memory only
+		if (store && !closed_) {
+			busy = postCefBarrier(busyMs) != nullptr;
+			smoke_ = addDock(kSmokeDockId, false, "CertiFried smoke test: a page that never answers", kOpening);
+			if (QDockWidget *dock = smoke_ ? dockWidget(kSmokeDockId) : nullptr) {
+				dock->setFloating(true);
+				dock->resize(480, 320);
+				dock->show();
+				smoke_->open(cef_, store, url, urlOrigin(url), url);
+				opened = smoke_->hasBrowser();
+			}
+		}
+		try {
+			if (then) {
+				then(busy, opened);
+			}
+		} catch (...) {
+			blog(LOG_WARNING, "[certifried-bridge] the smoke test dock's next step failed");
+		}
+	});
+	return true;
+}
+
 void Docks::close()
 {
 	if (closed_) {
@@ -949,6 +1017,24 @@ void Docks::close()
 	pending_.clear();
 	if (cefPoll_) {
 		delete cefPoll_.data();
+	}
+	// Task 4.4a: no page makes a browser from here on, and none of the docks' browser widgets goes while obs-browser's
+	// task that makes its browser still waits on CEF's thread (browser-settle.hpp). Only while Qt runs on this thread.
+	for (DockPage *page : {studio_.data(), smoke_.data()}) {
+		if (page) {
+			page->freeze();
+		}
+	}
+	for (const auto &entry : server_) {
+		if (entry.second.page) {
+			entry.second.page->freeze();
+		}
+	}
+	if (cef_ && qApp && QThread::currentThread() == qApp->thread() && !QCoreApplication::closingDown()) {
+		int rounds = 0;
+		const SettleResult settled = settleBrowsersNow(kCloseSettle, &rounds);
+		blog(settled == SettleResult::TimedOut ? LOG_WARNING : LOG_INFO,
+		     "[certifried-bridge] browser docks at the close: %s (%d round(s))", settleResultName(settled), rounds);
 	}
 	// Removing a dock deletes it, and its QCefWidget closes its browser while CEF still runs (as OBS does for its
 	// own browser docks before shutdown).
@@ -960,6 +1046,10 @@ void Docks::close()
 		obs_frontend_remove_dock(kStudioDockId);
 	}
 	studio_ = nullptr;
+	if (smoke_) {
+		obs_frontend_remove_dock(kSmokeDockId);
+	}
+	smoke_ = nullptr;
 	for (QCefCookieManager **store : {&studioCookies_, &serverCookies_}) {
 		if (*store) {
 			delete *store; // in memory only: nothing to flush

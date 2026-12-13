@@ -4,6 +4,8 @@
 #include <nlohmann/json.hpp>
 
 #include <chrono>
+#include <cstdint>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -528,6 +530,20 @@ int main()
 	CHECK(std::string(cf::kDockDeniedTitle) == "CertiFried · CertiFried");
 	CHECK(cf::deniedProbeScript().find("replaced or removed") != std::string::npos);
 	CHECK(cf::deniedProbeScript().find(cf::kDockStatePrefix) != std::string::npos);
+
+	// Task 4.4a: closing while browser docks load. A barrier round is done only when no widget queued its browser task
+	// after the barrier was posted (that task would run after the barrier, with the widget possibly gone).
+	{
+		const std::set<std::uintptr_t> none;
+		const std::set<std::uintptr_t> ab = {0x10, 0x20};
+		CHECK(cf::settleRoundDone(none, none));
+		CHECK(cf::settleRoundDone(ab, ab));
+		CHECK(cf::settleRoundDone(ab, {0x10}));     // one went meanwhile: nothing new queued
+		CHECK(!cf::settleRoundDone(none, {0x30}));  // a dock shown just before the close queued its task
+		CHECK(!cf::settleRoundDone(ab, {0x10, 0x30})); // one went, another one queued: the count alone would hide it
+		CHECK(!cf::settleRoundDone(ab, {0x10, 0x20, 0x30}));
+		CHECK(cf::kMaxSettleRounds >= 2);
+	}
 
 	return CHECK_RESULT();
 }

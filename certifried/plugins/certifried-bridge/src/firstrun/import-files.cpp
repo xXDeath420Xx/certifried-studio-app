@@ -547,6 +547,7 @@ CloseResult applyPlanAtClose(const PendingPlan &plan, const fs::path &stockDir, 
 		}
 	}
 	bool advancedBitrate = false;
+	TierVideo video;
 	if (plan.applyTier && plan.recommendation) {
 		const bool advanced = advancedOutputMode(*ini);
 		std::string encoderId;
@@ -560,7 +561,10 @@ CloseResult applyPlanAtClose(const PendingPlan &plan, const fs::path &stockDir, 
 			}
 			advancedBitrate = !encoderId.empty();
 		}
-		for (const ConfigChange &c : tierChanges(*plan.recommendation, advanced, encoderId)) {
+		// Controller ruling (Task 4.4a): an imported profile keeps its canvas (its scenes are not rescaled) unless the
+		// person ticked "Also shrink the canvas"; the canvas as it is now, after the copy.
+		video = tierVideo(*plan.recommendation, plan.importedProfile, profileCanvas(*ini), plan.shrinkCanvas);
+		for (const ConfigChange &c : tierChanges(*plan.recommendation, video, advanced, encoderId)) {
 			changes.push_back(c);
 		}
 	}
@@ -581,6 +585,17 @@ CloseResult applyPlanAtClose(const PendingPlan &plan, const fs::path &stockDir, 
 	}
 	if (plan.applyTier) {
 		r.lines.push_back("The best settings for this PC were applied to the profile \"" + *profileDir + "\".");
+		const auto size = [](const VideoSize &v) { return std::to_string(v.w) + "x" + std::to_string(v.h); };
+		if (video.setCanvas) {
+			r.lines.push_back("Its canvas is now " + size(video.canvas) + " and its output " + size(video.output) +
+					  ".");
+		} else if (video.setOutput) {
+			const auto kept = profileCanvas(*ini);
+			r.lines.push_back("Its canvas stays " + (kept ? size(*kept) : std::string("as it was")) +
+					  ", so your scenes keep their layout; the output (what you stream and record) "
+					  "is now " +
+					  size(video.output) + ".");
+		}
 	}
 	return r;
 }

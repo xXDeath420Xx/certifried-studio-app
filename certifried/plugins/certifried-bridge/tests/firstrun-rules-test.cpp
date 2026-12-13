@@ -271,7 +271,9 @@ void testRecommendation()
 		CHECK(r->tier == 3 && r->encoder == "nvenc_h264" && r->canvasW == 1920 && r->canvasH == 1080);
 		CHECK(r->outputW == 1920 && r->outputH == 1080 && r->fps == 60 && r->filter == "lanczos");
 		CHECK(r->bitrateKbps == 6000 && r->reasons.size() == 2);
-		const auto simple = tierChanges(*r, false, "");
+		// A fresh profile: the tier's canvas and output.
+		const TierVideo fresh = tierVideo(*r, false, std::nullopt, false);
+		const auto simple = tierChanges(*r, fresh, false, "");
 		CHECK(simple.size() == 9);
 		CHECK(simple[0].section == "Video" && simple[0].key == "BaseCX" && simple[0].value == "1920");
 		bool sawEncoder = false, sawBitrate = false, sawFps = false, sawScale = false;
@@ -282,7 +284,7 @@ void testRecommendation()
 			sawScale |= c.section == "Video" && c.key == "ScaleType" && c.value == "lanczos";
 		}
 		CHECK(sawEncoder && sawBitrate && sawFps && sawScale);
-		const auto adv = tierChanges(*r, true, "obs_nvenc_h264_tex");
+		const auto adv = tierChanges(*r, fresh, true, "obs_nvenc_h264_tex");
 		bool advEncoder = false, noSimple = true;
 		for (const ConfigChange &c : adv) {
 			advEncoder |= c.section == "AdvOut" && c.key == "Encoder" && c.value == "obs_nvenc_h264_tex";
@@ -290,7 +292,7 @@ void testRecommendation()
 		}
 		CHECK(advEncoder && noSimple);
 		// Advanced without a registered id of that encoder: the video settings only.
-		for (const ConfigChange &c : tierChanges(*r, true, "")) {
+		for (const ConfigChange &c : tierChanges(*r, fresh, true, "")) {
 			CHECK(c.section == "Video");
 		}
 	}
@@ -326,6 +328,104 @@ void testRecommendation()
 	CHECK(withStreamBitrate("", 3000) == std::optional<std::string>("{\"bitrate\":3000}"));
 	CHECK(!withStreamBitrate("[1,2]", 3000));
 	CHECK(!withStreamBitrate("{broken", 3000));
+}
+
+// Controller ruling (Task 4.4a): Apply on an imported profile keeps its canvas and sets only the output (never larger
+// than the canvas), the frame rate, the encoder and the bitrate; "Also shrink the canvas" is a separate choice.
+void testTierVideo()
+{
+	const auto r = parseRecommendation(
+		R"({"tier":4,"encoder":"nvenc_h264","canvas":[1920,1080],"output":[1920,1080],"fps":60,"downscaleFilter":"lanczos","bitrateKbps":8000,"reasons":[]})");
+	CHECK(r.has_value());
+	if (!r) {
+		return;
+	}
+	auto value = [](const std::vector<ConfigChange> &cs, const char *key) -> std::optional<std::string> {
+		for (const ConfigChange &c : cs) {
+			if (c.section == "Video" && c.key == key) {
+				return c.value;
+			}
+		}
+		return std::nullopt;
+	};
+
+	// The canvas of a profile's basic.ini: both numbers, in range, else none.
+	CHECK(profileCanvas("[Video]\r\nBaseCX=2560\r\nBaseCY=1440\r\n") == std::optional<VideoSize>(VideoSize{2560, 1440}));
+	CHECK(!profileCanvas("[Video]\nBaseCX=2560\n"));
+	CHECK(!profileCanvas("[Video]\nBaseCX=2560\nBaseCY=-1\n"));
+	CHECK(!profileCanvas("[Video]\nBaseCX=99999\nBaseCY=1440\n"));
+	CHECK(!profileCanvas("[Video]\nBaseCX=1\nBaseCY=1440\n"));
+	CHECK(!profileCanvas("[Video]\nBaseCX=2560x\nBaseCY=1440\n"));
+	CHECK(!profileCanvas("[Output]\nBaseCX=2560\nBaseCY=1440\n"));
+	CHECK(!profileCanvas(""));
+
+	// Fitting the output into a canvas: aspect kept, never larger, even sizes.
+	CHECK(fitInto({2560, 1440}, {1920, 1080}) == (VideoSize{1920, 1080}));
+	CHECK(fitInto({3440, 1440}, {1920, 1080}) == (VideoSize{1920, 802})); // ultrawide: width decides (803.7 -> 802)
+	CHECK(fitInto({1080, 1920}, {1920, 1080}) == (VideoSize{606, 1080})); // portrait: height decides (607.5 -> 606)
+	CHECK(fitInto({1280, 720}, {1920, 1080}) == (VideoSize{1280, 720}));  // fits already: its own size
+	CHECK(fitInto({1365, 767}, {1920, 1080}) == (VideoSize{1364, 766}));  // odd sizes made even
+	CHECK(fitInto({1920, 1080}, {1920, 1080}) == (VideoSize{1920, 1080}));
+
+	// 1. Imported, larger than the tier's canvas (the owner's 2560x1440): the canvas stays, the output is the tier's.
+	{
+		const std::optional<VideoSize> canvas = VideoSize{2560, 1440};
+		CHECK(offerShrinkCanvas(*r, true, canvas));
+		const TierVideo v = tierVideo(*r, true, canvas, false);
+		CHECK(!v.setCanvas && v.setOutput && v.output == (VideoSize{1920, 1080}));
+		const auto cs = tierChanges(*r, v, false, "");
+		CHECK(!value(cs, "BaseCX") && !value(cs, "BaseCY"));
+		CHECK(value(cs, "OutputCX") == std::optional<std::string>("1920"));
+		CHECK(value(cs, "OutputCY") == std::optional<std::string>("1080"));
+		CHECK(value(cs, "FPSCommon") == std::optional<std::string>("60"));
+		CHECK(value(cs, "ScaleType") == std::optional<std::string>("lanczos"));
+		bool encoder = false, bitrate = false;
+		for (const ConfigChange &c : cs) {
+			encoder |= c.section == "SimpleOutput" && c.key == "StreamEncoder" && c.value == "nvenc";
+			bitrate |= c.section == "SimpleOutput" && c.key == "VBitrate" && c.value == "8000";
+		}
+		CHECK(encoder && bitrate);
+		// 4. The checkbox ticked: the tier's canvas and output.
+		const TierVideo s = tierVideo(*r, true, canvas, true);
+		CHECK(s.setCanvas && s.canvas == (VideoSize{1920, 1080}) && s.setOutput && s.output == (VideoSize{1920, 1080}));
+		const auto ss = tierChanges(*r, s, false, "");
+		CHECK(value(ss, "BaseCX") == std::optional<std::string>("1920"));
+		CHECK(value(ss, "BaseCY") == std::optional<std::string>("1080"));
+	}
+	// An ultrawide imported canvas: kept; the output keeps its shape inside the tier's output.
+	{
+		const TierVideo v = tierVideo(*r, true, VideoSize{3440, 1440}, false);
+		CHECK(!v.setCanvas && v.setOutput && v.output == (VideoSize{1920, 802}));
+	}
+	// 2. Imported, smaller than the tier's canvas: kept, no checkbox, and the output is never larger than the canvas.
+	{
+		const std::optional<VideoSize> canvas = VideoSize{1280, 720};
+		CHECK(!offerShrinkCanvas(*r, true, canvas));
+		const TierVideo v = tierVideo(*r, true, canvas, false);
+		CHECK(!v.setCanvas && v.setOutput && v.output == (VideoSize{1280, 720}));
+		// A stray "shrink" (not offered) changes nothing: the canvas would grow.
+		const TierVideo t = tierVideo(*r, true, canvas, true);
+		CHECK(!t.setCanvas && t.output == (VideoSize{1280, 720}));
+		// Only taller than the tier's (a portrait canvas): offered.
+		CHECK(offerShrinkCanvas(*r, true, VideoSize{1080, 1920}));
+	}
+	// 3. A fresh profile (nothing imported): the tier's canvas and output, as before; no checkbox.
+	{
+		CHECK(!offerShrinkCanvas(*r, false, VideoSize{2560, 1440}));
+		for (const std::optional<VideoSize> &canvas : {std::optional<VideoSize>(), std::optional<VideoSize>(VideoSize{2560, 1440})}) {
+			const TierVideo v = tierVideo(*r, false, canvas, false);
+			CHECK(v.setCanvas && v.canvas == (VideoSize{1920, 1080}) && v.setOutput && v.output == (VideoSize{1920, 1080}));
+		}
+	}
+	// An imported profile without a canvas of its own: neither is written (OBS sets them when it loads it).
+	{
+		CHECK(!offerShrinkCanvas(*r, true, std::nullopt));
+		const TierVideo v = tierVideo(*r, true, std::nullopt, true);
+		CHECK(!v.setCanvas && !v.setOutput);
+		const auto cs = tierChanges(*r, v, false, "");
+		CHECK(!value(cs, "BaseCX") && !value(cs, "OutputCX") && !value(cs, "ScaleType"));
+		CHECK(value(cs, "FPSCommon") == std::optional<std::string>("60"));
+	}
 }
 
 void testStudioImport()
@@ -384,8 +484,19 @@ void testNextStart()
 	if (withPlan && withPlan->pending) {
 		const PendingPlan &p = *withPlan->pending;
 		CHECK(p.copySettings && p.applyTier && p.hybridMp4);
+		CHECK(p.importedProfile && !p.shrinkCanvas); // the defaults
 		CHECK(p.recommendation && p.recommendation->encoder == "x264" && p.recommendation->bitrateKbps == 3000);
 	}
+	// Task 4.4a: the canvas choices round-trip; missing ones read as imported, not ticked; wrong types are refused.
+	plan.importedProfile = false;
+	plan.shrinkCanvas = true;
+	n.pending = plan;
+	const auto canvasPlan = parseNextStart(nextStartJson(n));
+	CHECK(canvasPlan && canvasPlan->pending && !canvasPlan->pending->importedProfile && canvasPlan->pending->shrinkCanvas);
+	const auto oldPlan = parseNextStart(R"({"v":1,"browserPending":false,"lines":[],"pending":{"copySettings":true,"applyTier":false,"hybridMp4":false}})");
+	CHECK(oldPlan && oldPlan->pending && oldPlan->pending->importedProfile && !oldPlan->pending->shrinkCanvas);
+	CHECK(!parseNextStart(R"({"v":1,"browserPending":false,"lines":[],"pending":{"copySettings":true,"applyTier":false,"hybridMp4":false,"shrinkCanvas":"yes"}})"));
+	CHECK(!parseNextStart(R"({"v":1,"browserPending":false,"lines":[],"pending":{"copySettings":true,"applyTier":false,"hybridMp4":false,"importedProfile":1}})"));
 	// Apply without a valid recommendation is refused as a whole; a bad plan never half-applies.
 	CHECK(!parseNextStart(R"({"v":1,"browserPending":false,"lines":[],"pending":{"copySettings":true,"applyTier":true,"hybridMp4":false,"recommendation":{"tier":9}}})"));
 	CHECK(!parseNextStart(R"({"v":1,"browserPending":false,"lines":[],"pending":{"copySettings":"yes","applyTier":false,"hybridMp4":false}})"));
@@ -554,6 +665,7 @@ int main()
 	testScripts();
 	testBackups();
 	testRecommendation();
+	testTierVideo();
 	testStudioImport();
 	testNextStart();
 	testTrigger();

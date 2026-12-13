@@ -1,7 +1,7 @@
 #pragma once
 
 // Task 3.4, pure rules (no OBS, no Qt; Windows path comparison only):
-//   - the plugins view (spec 10.4): which modules are third-party (their file is outside the app folder), the OBS
+//   - the plugins view (spec 10.4): which modules are third-party (not shipped with the app), the OBS
 //     version a module declares (obs_module_ver), and which modules the last crash logs name;
 //   - the GPU priority explanation (spec 10.1): what OBS's log says about "D3D11 GPU priority", and when the dock offers
 //     "Restart elevated".
@@ -24,8 +24,10 @@ std::wstring normalizePath(const std::wstring &path);
 // an empty or relative dir contains nothing.
 bool isUnderDir(const std::wstring &path, const std::wstring &dir);
 
-// A module is third-party when its file is not inside the app folder. libobs gives module paths relative to the exe
-// folder ("../../obs-plugins/64bit/x.dll"), so a relative path is resolved against exeDir first. A path that cannot be
+// A module is third-party when the app does not ship it (cf_paths::isBundledModule, Task 4.4a): only the core modules
+// in <app>\core\ and the app's own two in <app>\obs-plugins\64bit are its own, so a plugin in <app>\plugins\ (a portable
+// copy's plugin folder) is third-party too. libobs gives module paths relative to the exe folder
+// ("../../core/obs-ffmpeg/obs-ffmpeg.dll"), so a relative path is resolved against exeDir first. A path that cannot be
 // resolved counts as third-party (it is shown rather than hidden).
 bool moduleIsThirdParty(const std::wstring &binaryPath, const std::wstring &exeDir, const std::wstring &appDir);
 

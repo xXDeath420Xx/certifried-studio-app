@@ -711,4 +711,9 @@ json parseSmokeProbeTitle(const std::string &title)
 	return j.is_object() ? j : json(json::value_t::discarded);
 }
 
+bool settleRoundDone(const std::set<std::uintptr_t> &queuedBefore, const std::set<std::uintptr_t> &queuedAfter)
+{
+	return std::includes(queuedBefore.begin(), queuedBefore.end(), queuedAfter.begin(), queuedAfter.end());
+}
+
 } // namespace cf

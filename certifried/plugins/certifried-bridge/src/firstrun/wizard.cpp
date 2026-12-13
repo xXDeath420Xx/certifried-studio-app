@@ -3,6 +3,7 @@
 
 #include "firstrun/wizard.hpp"
 
+#include "docks/browser-settle.hpp"
 #include "firstrun/import-files.hpp"
 #include "firstrun/pages.hpp"
 
@@ -10,9 +11,12 @@
 #include <obs-module.h>
 
 #include <QApplication>
+#include <QHostAddress>
 #include <QMainWindow>
 #include <QMessageBox>
 #include <QPointer>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QThread>
 #include <QTimer>
 #include <QWizard>
@@ -82,6 +86,124 @@ void showBox(QMessageBox::Icon icon, const QString &text)
 	box->setModal(false);
 	box->setWindowModality(Qt::NonModal);
 	box->show();
+}
+
+// Task 4.4a: how long the restart waits for CEF's thread to run every queued making of a browser (then it restarts
+// anyway; the bridge's own docks wait again at the close).
+constexpr std::chrono::milliseconds kRestartSettle{10000};
+
+// OBS's own restart (rule F02, registered at every start, so also after Setup's copy). Refused while an output runs:
+// the plan then waits for this session's close.
+void restartNow()
+{
+	calldata_t cd;
+	calldata_init(&cd);
+	const bool found = proc_handler_call(obs_get_proc_handler(), "certifried_restart_app", &cd);
+	const bool restarting = found && calldata_bool(&cd, "done");
+	calldata_free(&cd);
+	if (!restarting) {
+		blog(LOG_INFO, "[certifried-bridge] first run: no restart now (%s); the plan is applied when the app closes",
+		     found ? "an output is active" : "this build has no restart proc");
+		showBox(QMessageBox::Information,
+			QStringLiteral("CertiFried Studio brings in your settings when it closes. Close it and open it "
+				       "again when you are ready (not while you are live or recording)."));
+	}
+}
+
+// CI's accept-all run only (Task 4.4a): a local page on 127.0.0.1 that never answers. It keeps at most 16 connections
+// and drops whatever they send (never read as anything), so the test dock is still loading when the app closes.
+class NeverAnswers : public QTcpServer {
+public:
+	explicit NeverAnswers(QObject *parent) : QTcpServer(parent)
+	{
+		setMaxPendingConnections(16);
+		connect(this, &QTcpServer::newConnection, this, [this]() {
+			while (QTcpSocket *socket = nextPendingConnection()) {
+				if (connections_ >= 16) {
+					socket->abort();
+					socket->deleteLater();
+					continue;
+				}
+				if (connections_++ == 0) {
+					blog(LOG_INFO, "[certifried-bridge] first run: test: the page that never answers got a "
+						       "request");
+				}
+				connect(socket, &QTcpSocket::readyRead, socket, [socket]() { socket->readAll(); });
+			}
+		});
+	}
+	int connections() const { return connections_; }
+
+private:
+	int connections_ = 0;
+};
+
+// CEF's thread busy, as when it makes several dock browsers at once; and how long the test dock's request may take to
+// reach the page before the restart (CI's runner is slow).
+constexpr std::uint32_t kSmokeBusyMs = 1500;
+constexpr int kSmokeRequestWaitMs = 15000;
+
+// CI's accept-all run only: right before the restart, CEF's thread is kept busy and a test dock opens on the page that
+// never answers, so the restart closes the app while that dock's browser is still being made and then loading (the
+// owner's crash, Task 4.4). `then(server)` follows on the Qt thread (server null when the page could not listen).
+void smokeCloseWhileLoading(std::function<void(QPointer<NeverAnswers>)> then)
+{
+	auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+	QPointer<NeverAnswers> server = new NeverAnswers(main);
+	if (!server->listen(QHostAddress::LocalHost, 0)) {
+		blog(LOG_WARNING, "[certifried-bridge] first run: test: the local page could not listen");
+		delete server.data();
+		then(nullptr);
+		return;
+	}
+	const std::string url = "http://127.0.0.1:" + std::to_string(server->serverPort()) + "/never-answers";
+	auto opened = [server, then](bool busy, bool dock) {
+		blog(LOG_INFO,
+		     "[certifried-bridge] first run: test: a browser dock opened on a page that never answers while CEF's "
+		     "thread was busy (busy %s, dock %s)",
+		     busy ? "yes" : "no", dock ? "yes" : "no");
+		then(server);
+	};
+	if (!g_ctx.smokeDock || !g_ctx.smokeDock(url, kSmokeBusyMs, opened)) {
+		opened(false, false);
+	}
+}
+
+// The restart closes the main window, and with it every browser dock. Task 4.4a: a browser dock deleted while
+// obs-browser's task that makes its browser still waits on CEF's thread crashes the app (docks/browser-settle.hpp), so
+// the restart waits for a barrier behind those tasks first (at most kRestartSettle).
+void requestRestart(QPointer<NeverAnswers> smoke)
+{
+	auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+	settleBrowsersThen(main, kRestartSettle, [smoke](SettleResult result, int rounds) {
+		blog(result == SettleResult::TimedOut ? LOG_WARNING : LOG_INFO,
+		     "[certifried-bridge] first run: browser docks before the restart: %s (%d round(s))",
+		     settleResultName(result), rounds);
+		if (!smoke) {
+			restartNow();
+			return;
+		}
+		// The test: its dock's request reaches the page first, so the app closes while that page loads.
+		auto *wait = new QTimer(smoke);
+		wait->setInterval(100);
+		auto waited = std::make_shared<int>(0);
+		QObject::connect(wait, &QTimer::timeout, wait, [smoke, wait, waited]() {
+			*waited += 100;
+			if (smoke && smoke->connections() == 0 && *waited < kSmokeRequestWaitMs) {
+				return;
+			}
+			wait->stop();
+			blog(LOG_INFO, "[certifried-bridge] first run: test: restarting while the test dock loads (request %s)",
+			     smoke && smoke->connections() > 0 ? "seen" : "not seen");
+			wait->deleteLater();
+			try {
+				restartNow();
+			} catch (...) {
+				blog(LOG_WARNING, "[certifried-bridge] first run: the restart could not be asked for");
+			}
+		});
+		wait->start();
+	});
 }
 
 std::tm localNow()
@@ -216,6 +338,8 @@ void Wizard::finish()
 	if (plan.applyTier) {
 		plan.recommendation = s.recommendation;
 	}
+	plan.importedProfile = s.importedProfile;
+	plan.shrinkCanvas = plan.applyTier && s.shrinkCanvas;
 	const bool needsClose = planNeedsClose(plan);
 	if (!restartAfterFinish(plan, s.pluginsCopied)) {
 		logLines(lines);
@@ -249,19 +373,11 @@ void Wizard::finish()
 		     s.pluginsCopied);
 	}
 
-	// OBS's own restart (rule F02, registered at every start, so also after Setup's copy). Refused while an output
-	// runs: the plan then waits for this session's close.
-	calldata_t cd;
-	calldata_init(&cd);
-	const bool found = proc_handler_call(obs_get_proc_handler(), "certifried_restart_app", &cd);
-	const bool restarting = found && calldata_bool(&cd, "done");
-	calldata_free(&cd);
-	if (!restarting) {
-		blog(LOG_INFO, "[certifried-bridge] first run: no restart now (%s); the plan is applied when the app closes",
-		     found ? "an output is active" : "this build has no restart proc");
-		showBox(QMessageBox::Information,
-			QStringLiteral("CertiFried Studio brings in your settings when it closes. Close it and open it "
-				       "again when you are ready (not while you are live or recording)."));
+	// Once every browser dock's browser has been made (Task 4.4a), OBS's own restart (restartNow).
+	if (s.acceptAll) {
+		smokeCloseWhileLoading([](QPointer<NeverAnswers> server) { requestRestart(server); });
+	} else {
+		requestRestart(nullptr);
 	}
 }
 

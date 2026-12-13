@@ -20,6 +20,8 @@
 #include <nlohmann/json.hpp>
 
 #include <chrono>
+#include <cstdint>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -232,5 +234,18 @@ inline constexpr const char *kSmokeProbePrefix = "cf-smoke-probe:";
 std::string smokeProbeScript(bool startHelper = false);
 // The JSON after the prefix, or a discarded value when `title` is not a probe answer.
 nlohmann::json parseSmokeProbeTitle(const std::string &title);
+
+// ---- Closing while browser docks load (Task 4.4a, browser-settle.hpp)
+//
+// obs-browser makes a browser dock's browser in a task it queues on CEF's thread the first time the widget shows
+// (QCefWidgetInternal::Init, which then gives the widget its window container). The task holds a raw pointer to the
+// widget, and the widget's destructor only closes a browser that exists. So a widget deleted before its task ran leaves
+// a task that later makes a browser for freed memory under a destroyed window: CEF's check fails and the app crashes at
+// its close (the owner's PC, Task 4.4). Before browser widgets go, a barrier task is queued on CEF's thread behind those
+// tasks, in rounds: a round is done when no widget queued its task after the round's barrier was posted, that is when
+// the widgets that have queued it (their ids; the window container is how a widget shows it) after the barrier ran are
+// among those that had before it was posted. Otherwise another round.
+inline constexpr int kMaxSettleRounds = 8;
+bool settleRoundDone(const std::set<std::uintptr_t> &queuedBefore, const std::set<std::uintptr_t> &queuedAfter);
 
 } // namespace cf

@@ -121,8 +121,9 @@ struct CloseResult {
 };
 // copySettings: copyObsSettings. Then the profile the app loads next ([Basic] ProfileDir of the config root's user.ini,
 // else global.ini): hybridMp4 switches a plain MP4 recording (plainMp4RecordingKey of that profile, as it is now);
-// applyTier writes tierChanges (Advanced mode: the first of advancedEncoderIds() in registeredEncoders, and the bitrate
-// in streamEncoder.json).
+// applyTier writes tierChanges with tierVideo for that profile's canvas as it is then (an imported profile keeps it unless
+// plan.shrinkCanvas) (Advanced mode: the first of advancedEncoderIds() in registeredEncoders, and the bitrate in
+// streamEncoder.json).
 CloseResult applyPlanAtClose(const PendingPlan &plan, const std::filesystem::path &stockDir,
 			     const std::filesystem::path &configRoot, const std::vector<std::string> &registeredEncoders);
 

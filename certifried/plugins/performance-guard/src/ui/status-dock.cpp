@@ -287,7 +287,7 @@ void StatusDock::rebuildPlugins()
 	const QString count =
 		extras_.thirdPartyPlugins == 0
 			? QStringLiteral("No third-party plugins are loaded.")
-			: QStringLiteral("%1 third-party plugin(s) loaded from outside CertiFried Studio's folder.")
+			: QStringLiteral("%1 third-party plugin(s) loaded (not part of CertiFried Studio).")
 				  .arg(static_cast<qulonglong>(extras_.thirdPartyPlugins));
 	plugins_->addWidget(wrapLabel(count, parent, true));
 	for (const std::string &name : extras_.crashFlagged) {

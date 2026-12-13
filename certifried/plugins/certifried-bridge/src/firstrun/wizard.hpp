@@ -13,17 +13,22 @@
 // Finish backs up the config root (<stamp>-before-first-run, newest 5 kept), copies the chosen plugins, and writes the
 // plan (first-run.json). The OBS settings and the profile changes need the app closed (the frontend writes user.ini,
 // global.ini and the scene collection while it closes), so they are applied at OBS_FRONTEND_EVENT_EXIT, after OBS saved
-// everything, and OBS's own restart (proc certifried_restart_app, rule F01) brings the app back with them. The browser
-// dock profile is copied at the next start, before the browser runs. A summary shows once after that.
+// everything, and OBS's own restart (proc certifried_restart_app, rule F02) brings the app back with them. The restart
+// is asked for once every browser widget's queued making ran on CEF's thread (docks/browser-settle.hpp, Task 4.4a: a
+// browser dock deleted before that crashed the app at the close). The browser dock profile is copied at the next
+// start, before the browser runs. A summary shows once after that.
 //
-// CF_SMOKE_WIZARD=accept-all (CI): the wizard answers every page with its "yes" (copy, every plugin, Apply, hybrid MP4)
-// and finishes by itself; CF_SMOKE_OBS_PROGRAM_DIR and CF_SMOKE_PLUGIN_TARGET then stand for OBS Studio's program folder
-// and the plugin folder. Without CF_SMOKE_WIZARD those two are ignored.
+// CF_SMOKE_WIZARD=accept-all (CI): the wizard answers every page with its "yes" (copy, every plugin, Apply, hybrid MP4;
+// the canvas checkbox stays off) and finishes by itself; CF_SMOKE_OBS_PROGRAM_DIR and CF_SMOKE_PLUGIN_TARGET then stand
+// for OBS Studio's program folder and the plugin folder. Without CF_SMOKE_WIZARD those two are ignored. Task 4.4a: at
+// Finish it also keeps CEF's thread busy for a moment and opens a test dock on a local page that never answers, right
+// before the restart, so the close happens while a browser dock is being made and loading (the owner's crash).
 //
 // Qt UI thread only, except where noted.
 
 #include <nlohmann/json.hpp>
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -41,6 +46,9 @@ struct Context {
 	// Called at the close when OBS Studio's settings (and so its user.ini dock layout) were copied: the bridge forgets
 	// where its docks were placed, so the next start places them as on a first start (fix round 1).
 	std::function<void()> settingsCopied;
+	// CF_SMOKE_WIZARD=accept-all only (Task 4.4a): Docks::openSmokeDock.
+	std::function<bool(const std::string &url, std::uint32_t busyMs, std::function<void(bool busy, bool opened)> then)>
+		smokeDock;
 };
 
 // obs_module_load: registers cf_first_run, and does what the last run left for this start before the browser runs

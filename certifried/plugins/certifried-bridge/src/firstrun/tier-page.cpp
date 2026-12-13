@@ -3,12 +3,17 @@
 // chosen until the person picks Apply: an imported profile is never overwritten without this explicit choice. The
 // change itself is written when the app closes, to the profile it opens next (import-files.hpp applyPlanAtClose).
 // Without the guard (another build, or it did not load) the page says so and nothing is applied.
+//
+// Controller ruling (Task 4.4a, tierVideo): a profile from OBS Studio keeps its canvas, and Apply sets only the output
+// (fitted into that canvas), the frame rate, the encoder and the bitrate. When that canvas is larger than the tier's, a
+// separate checkbox (off by default, only with Apply) also shrinks it; the scenes are then rescaled.
 
 #include "firstrun/pages.hpp"
 
 #include <obs-module.h>
 
 #include <QButtonGroup>
+#include <QCheckBox>
 #include <QLabel>
 #include <QRadioButton>
 #include <QVBoxLayout>
@@ -63,12 +68,24 @@ std::optional<TierRecommendation> guardRecommendation(std::string *why)
 	return r;
 }
 
-std::string recommendationText(const TierRecommendation &r)
+std::string recommendationText(const TierRecommendation &r, const TierVideo &video,
+			       const std::optional<VideoSize> &current)
 {
-	return "Stream encoder: " + std::string(encoderName(r.encoder)) + ".\nCanvas " + std::to_string(r.canvasW) + "x" +
-	       std::to_string(r.canvasH) + ", output " + std::to_string(r.outputW) + "x" + std::to_string(r.outputH) +
-	       ", " + std::to_string(r.fps) + " frames a second, " + std::to_string(r.bitrateKbps) +
-	       " kbps, downscale filter " + (r.filter == "lanczos" ? "Lanczos" : "Bicubic") + ".";
+	const auto size = [](const VideoSize &v) { return std::to_string(v.w) + "x" + std::to_string(v.h); };
+	std::string text = "Stream encoder: " + std::string(encoderName(r.encoder)) + ".\n";
+	if (video.setCanvas) {
+		text += "Canvas " + size(video.canvas) + ", output " + size(video.output);
+	} else if (video.setOutput) {
+		text += "Canvas " + (current ? size(*current) : std::string("unchanged")) +
+			" (kept from your profile, so your scenes keep their layout), output " + size(video.output);
+	} else {
+		text += "Canvas and output unchanged (OBS sets them for your profile)";
+	}
+	text += ", " + std::to_string(r.fps) + " frames a second, " + std::to_string(r.bitrateKbps) + " kbps";
+	if (video.setOutput) {
+		text += ", downscale filter " + std::string(r.filter == "lanczos" ? "Lanczos" : "Bicubic");
+	}
+	return text + ".";
 }
 
 TierPage::TierPage(std::shared_ptr<WizardState> state, QWidget *parent) : QWizardPage(parent), state_(std::move(state))
@@ -87,7 +104,20 @@ TierPage::TierPage(std::shared_ptr<WizardState> state, QWidget *parent) : QWizar
 	skip_->setChecked(true);
 	layout->addWidget(apply_);
 	layout->addWidget(skip_);
+	shrink_ = new QCheckBox(this);
+	shrink_->hide();
+	layout->addWidget(shrink_);
 	layout->addStretch(1);
+	// Qt slots: nothing may escape them.
+	auto refreshSafely = [this]() {
+		try {
+			refresh();
+		} catch (...) {
+			blog(LOG_WARNING, "[certifried-bridge] first run: the tier page could not update its text");
+		}
+	};
+	connect(apply_, &QRadioButton::toggled, this, refreshSafely);
+	connect(shrink_, &QCheckBox::toggled, this, refreshSafely);
 }
 
 void TierPage::initializePage()
@@ -95,6 +125,9 @@ void TierPage::initializePage()
 	WizardState &s = *state_;
 	std::string why;
 	s.recommendation = guardRecommendation(&why);
+	offerShrink_ = false;
+	shrink_->setChecked(false); // off by default, every time the page opens
+	shrink_->hide();
 	if (!s.recommendation) {
 		text_->setText(QString::fromStdString(why));
 		apply_->setEnabled(false);
@@ -102,7 +135,32 @@ void TierPage::initializePage()
 		return;
 	}
 	const TierRecommendation &r = *s.recommendation;
-	std::string text = "This PC is in quality tier " + std::to_string(r.tier) + " of 4.\n\n" + recommendationText(r);
+	offerShrink_ = offerShrinkCanvas(r, s.importedProfile, s.profileCanvas);
+	if (offerShrink_) {
+		shrink_->setText(QStringLiteral("Also shrink the canvas to %1x%2. Your scenes will be rescaled.")
+					 .arg(r.canvasW)
+					 .arg(r.canvasH));
+		shrink_->show();
+	}
+	apply_->setEnabled(true);
+	if (s.acceptAll) {
+		apply_->setChecked(true); // CI's accept-all run: the explicit Apply (the canvas checkbox stays off)
+	}
+	refresh();
+}
+
+void TierPage::refresh()
+{
+	const WizardState &s = *state_;
+	shrink_->setEnabled(offerShrink_ && apply_->isChecked());
+	if (!s.recommendation) {
+		return;
+	}
+	const TierRecommendation &r = *s.recommendation;
+	const bool shrink = offerShrink_ && shrink_->isChecked();
+	const TierVideo video = tierVideo(r, s.importedProfile, s.profileCanvas, shrink);
+	std::string text = "This PC is in quality tier " + std::to_string(r.tier) + " of 4.\n\n" +
+			   recommendationText(r, video, s.profileCanvas);
 	if (!r.reasons.empty()) {
 		text += "\n\nWhy:";
 		for (const std::string &reason : r.reasons) {
@@ -114,15 +172,12 @@ void TierPage::initializePage()
 			       : "\n\nApply changes this app's profile when CertiFried Studio restarts at the end of this "
 				 "wizard.";
 	text_->setText(QString::fromStdString(text));
-	apply_->setEnabled(true);
-	if (s.acceptAll) {
-		apply_->setChecked(true); // CI's accept-all run: the explicit Apply
-	}
 }
 
 bool TierPage::validatePage()
 {
 	state_->applyTier = state_->recommendation.has_value() && apply_->isChecked();
+	state_->shrinkCanvas = state_->applyTier && offerShrink_ && shrink_->isChecked();
 	return true;
 }
 

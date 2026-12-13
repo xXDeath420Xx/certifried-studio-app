@@ -288,8 +288,9 @@ std::wstring widenUtf8(const char *s)
 	return s ? QString::fromUtf8(s).toStdWString() : std::wstring();
 }
 
-// modules.txt: every loaded module, the OBS version it declares (its obs_module_ver()), and whether its file is
-// outside the app folder (third-party, spec 10.4). UI thread (obs_enum_modules).
+// modules.txt: every loaded module, the OBS version it declares (its obs_module_ver()), and whether the app ships it
+// (third-party otherwise, spec 10.4; cf_paths::isBundledModule, the performance guard's rule). UI thread
+// (obs_enum_modules).
 std::string moduleListText()
 {
 	struct Ctx {
@@ -323,9 +324,9 @@ std::string moduleListText()
 							: std::string("unknown");
 			const std::wstring full = path ? cf_paths::absoluteFrom(widenUtf8(path), c->exeDir)
 						       : std::wstring();
-			const bool third = full.empty() || !cf_paths::isUnderDir(full, c->appDir);
+			const bool third = full.empty() || !cf_paths::isBundledModule(full, c->appDir);
 			c->text += std::string(file ? file : "?") + " | " + (name ? name : "") + " | built for OBS " +
-				   version + " | " + (third ? "third-party (outside the app folder)" : "app folder") +
+				   version + " | " + (third ? "third-party (not shipped with the app)" : "shipped with the app") +
 				   " | " + (path ? path : "") + "\r\n";
 		},
 		&ctx);
@@ -1074,6 +1075,12 @@ bool obs_module_load(void)
 			} else {
 				blog(LOG_INFO, "[certifried-bridge] first run: the CertiFried docks are placed again at the next start");
 			}
+		};
+		// Task 4.4a, CI's accept-all wizard run only: a browser dock that is still loading when the restart closes the
+		// app (wizard.cpp, smokeCloseWhileLoading).
+		fr.smokeDock = [](const std::string &url, std::uint32_t busyMs,
+				  std::function<void(bool busy, bool opened)> then) {
+			return g_docks && g_docks->openSmokeDock(url, busyMs, std::move(then));
 		};
 		cf::firstrun::onModuleLoad(std::move(fr));
 		if (!g_configRoot.empty()) {

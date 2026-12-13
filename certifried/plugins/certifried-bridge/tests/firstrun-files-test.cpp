@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <bcrypt.h>
 
+#include <algorithm>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -118,7 +119,8 @@ int main()
 				    "        ]\n    },\n    \"name\": \"Scripts \xE2\x9C\x93\"\n}";
 	writeFile(stock / L"basic" / L"scenes" / L"Scripts.json", scripts);
 	writeFile(stock / L"basic" / L"profiles" / L"Main" / L"basic.ini",
-		  "[General]\r\nName=Main\r\n\r\n[Output]\r\nMode=Simple\r\n\r\n[SimpleOutput]\r\nRecFormat2=mp4\r\nVBitrate=2500\r\n");
+		  "[General]\r\nName=Main\r\n\r\n[Output]\r\nMode=Simple\r\n\r\n[SimpleOutput]\r\nRecFormat2=mp4\r\nVBitrate=2500\r\n\r\n"
+		  "[Video]\r\nBaseCX=2560\r\nBaseCY=1440\r\nOutputCX=2560\r\nOutputCY=1440\r\n");
 	writeFile(stock / L"global.ini", "[General]\r\nLastVersion=1\r\n");
 	writeFile(stock / L"user.ini", "[General]\r\nFirstRun=true\r\n[Basic]\r\nProfile=Main\r\nProfileDir=Main\r\n");
 	writeFile(stock / L"scripts" / L"fixture.lua", "-- fixture\n");
@@ -219,8 +221,14 @@ int main()
 	CHECK(iniValue(ini, "SimpleOutput", "RecFormat2") == std::optional<std::string>("hybrid_mp4"));
 	CHECK(iniValue(ini, "SimpleOutput", "StreamEncoder") == std::optional<std::string>("x264"));
 	CHECK(iniValue(ini, "SimpleOutput", "VBitrate") == std::optional<std::string>("3000"));
-	CHECK(iniValue(ini, "Video", "BaseCX") == std::optional<std::string>("1280"));
+	// Task 4.4a: the copied profile keeps its 2560x1440 canvas (its scenes are not rescaled); the output is the tier's.
+	CHECK(iniValue(ini, "Video", "BaseCX") == std::optional<std::string>("2560"));
+	CHECK(iniValue(ini, "Video", "BaseCY") == std::optional<std::string>("1440"));
+	CHECK(iniValue(ini, "Video", "OutputCX") == std::optional<std::string>("1280"));
 	CHECK(iniValue(ini, "Video", "OutputCY") == std::optional<std::string>("720"));
+	CHECK(std::any_of(c.lines.begin(), c.lines.end(), [](const std::string &l) {
+		return l.find("canvas stays 2560x1440") != std::string::npos && l.find("is now 1280x720") != std::string::npos;
+	}));
 	CHECK(iniValue(ini, "Video", "FPSCommon") == std::optional<std::string>("30"));
 	CHECK(iniValue(ini, "General", "Name") == std::optional<std::string>("Main"));
 	CHECK(ini.find("\r\n") != std::string::npos && ini.find("\n\n") == std::string::npos); // CRLF kept
@@ -240,6 +248,7 @@ int main()
 	writeFile(root2 / L"basic" / L"profiles" / L"Untitled" / L"basic.ini", "[Output]\nMode=Advanced\n");
 	writeFile(root2 / L"basic" / L"profiles" / L"Untitled" / L"streamEncoder.json", "{\"rate_control\":\"CBR\"}");
 	PendingPlan own;
+	own.importedProfile = false; // the app's own fresh profile: the tier's canvas, as before
 	own.applyTier = true;
 	own.hybridMp4 = true; // nothing to switch: the app's own profile has no plain MP4
 	own.recommendation = parseRecommendation(
@@ -249,9 +258,30 @@ int main()
 	const std::string ini2 = readFile(root2 / L"basic" / L"profiles" / L"Untitled" / L"basic.ini");
 	CHECK(iniValue(ini2, "AdvOut", "Encoder") == std::optional<std::string>("obs_nvenc_h264_tex"));
 	CHECK(iniValue(ini2, "Video", "ScaleType") == std::optional<std::string>("lanczos"));
+	CHECK(iniValue(ini2, "Video", "BaseCX") == std::optional<std::string>("1920"));
+	CHECK(iniValue(ini2, "Video", "OutputCY") == std::optional<std::string>("1080"));
 	CHECK(!iniValue(ini2, "AdvOut", "RecFormat2"));
 	CHECK(readFile(root2 / L"basic" / L"profiles" / L"Untitled" / L"streamEncoder.json") ==
 	      "{\"bitrate\":6000,\"rate_control\":\"CBR\"}");
+	// "Also shrink the canvas" on an imported 2560x1440 profile: the tier's canvas and output.
+	const fs::path root3 = base / L"root3";
+	writeFile(root3 / L"user.ini", "[Basic]\nProfileDir=Big\n");
+	writeFile(root3 / L"basic" / L"profiles" / L"Big" / L"basic.ini", "[Video]\nBaseCX=2560\nBaseCY=1440\n");
+	PendingPlan shrink = own;
+	shrink.importedProfile = true;
+	shrink.shrinkCanvas = true;
+	applyPlanAtClose(shrink, stock, root3, {"obs_nvenc_h264_tex"});
+	const std::string ini3 = readFile(root3 / L"basic" / L"profiles" / L"Big" / L"basic.ini");
+	CHECK(iniValue(ini3, "Video", "BaseCX") == std::optional<std::string>("1920"));
+	CHECK(iniValue(ini3, "Video", "BaseCY") == std::optional<std::string>("1080"));
+	CHECK(iniValue(ini3, "Video", "OutputCX") == std::optional<std::string>("1920"));
+	// An imported profile with no canvas of its own: neither written, the rest of the tier is.
+	writeFile(root3 / L"basic" / L"profiles" / L"Big" / L"basic.ini", "[General]\nName=Big\n");
+	shrink.shrinkCanvas = false;
+	applyPlanAtClose(shrink, stock, root3, {"obs_nvenc_h264_tex"});
+	const std::string ini4 = readFile(root3 / L"basic" / L"profiles" / L"Big" / L"basic.ini");
+	CHECK(!iniValue(ini4, "Video", "BaseCX") && !iniValue(ini4, "Video", "OutputCX"));
+	CHECK(iniValue(ini4, "Video", "FPSCommon") == std::optional<std::string>("60"));
 	// A user.ini that names an unsafe profile folder changes nothing.
 	writeFile(root2 / L"user.ini", "[Basic]\nProfileDir=..\\..\\x\n");
 	const CloseResult c3 = applyPlanAtClose(own, stock, root2, {"obs_x264"});

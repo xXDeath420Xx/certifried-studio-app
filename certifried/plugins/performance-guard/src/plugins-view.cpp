@@ -179,8 +179,8 @@ void showPluginsDialog(QWidget *parent, const std::vector<PluginEntry> &plugins)
 	auto *intro = new QLabel(
 		QStringLiteral(
 			"CertiFried Studio also loads plugins installed for OBS Studio. A plugin built for another "
-			"OBS version can make the app crash. This list shows each plugin from outside CertiFried "
-			"Studio's own folder and the OBS version it was built for. A plugin named in one of the last "
+			"OBS version can make the app crash. This list shows each plugin that did not come with "
+			"CertiFried Studio and the OBS version it was built for. A plugin named in one of the last "
 			"3 crash reports is marked. Nothing here is changed: to remove a plugin, use its own "
 			"uninstaller or delete its folder while CertiFried Studio is closed."),
 		dialog);

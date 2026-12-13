@@ -136,6 +136,10 @@ public:
 	void setLeaveHandler(std::function<void()> onLeave) { onLeave_ = std::move(onLeave); }
 	void runScript(const std::string &script);
 
+	// Task 4.4a: the app closes. Its timers stop, and it never makes or remakes a browser again (browser-settle.hpp: a
+	// browser widget made now could be deleted before CEF's thread ran the task that makes its browser).
+	void freeze();
+
 	bool loaded() const { return loaded_; }
 	bool denied() const { return denied_; }
 	const QString &pageTitle() const { return pageTitle_; }
@@ -202,6 +206,7 @@ private:
 	int retries_ = 0;
 	int remakes_ = 0;
 	bool loggedLoad_ = false;
+	bool frozen_ = false;
 	int urlEvents_ = 0;
 	int titleEvents_ = 0;
 };
@@ -239,6 +244,12 @@ public:
 	void runSmokeProbe(bool startHelper = false);
 	// Smoke test: shows the server dock `id` (so its page loads).
 	void showServerDock(const std::string &id);
+	// CI's first-run wizard test only (CF_SMOKE_WIZARD=accept-all, Task 4.4a): once CEF runs (started here if needed),
+	// keeps CEF's thread busy for busyMs (postCefBarrier), then shows a dock "certifried-smoke-slow" floating that opens
+	// `url` (a local page that never answers) in a private in-memory store, so the app closes while its browser is
+	// being made and then loads. `then(opened)` runs afterwards on the Qt thread. False (then is never called) when it
+	// cannot start.
+	bool openSmokeDock(const std::string &url, std::uint32_t busyMs, std::function<void(bool busy, bool opened)> then);
 	// What docks.json remembers.
 	DockMemory &memory() { return memory_; }
 	void saveMemory();
@@ -246,8 +257,9 @@ public:
 	// settled in this session are written to docks.json. Before that they are kept in memory only.
 	bool hasUnsavedPlaces() const { return !placedNow_.empty(); }
 	void savePlaces();
-	// OBS_FRONTEND_EVENT_EXIT: the docks are removed (their browsers closed while CEF still runs), then the cookie
-	// stores and the QCef object are freed.
+	// OBS_FRONTEND_EVENT_EXIT: no page makes a browser any more, every browser widget's queued task that makes its
+	// browser runs first (browser-settle.hpp, at most kCloseSettle; Task 4.4a), then the docks are removed (their
+	// browsers closed while CEF still runs), then the cookie stores and the QCef object are freed.
 	void close();
 
 private:
@@ -283,6 +295,7 @@ private:
 	std::vector<std::function<void()>> pending_; // waiting for CEF to start
 	QPointer<QTimer> cefPoll_;
 	QPointer<DockPage> studio_;
+	QPointer<DockPage> smoke_; // openSmokeDock (CI only)
 	std::map<std::string, ServerEntry> server_; // by id
 	std::string notice_;
 	bool reconnecting_ = false; // a reconnect was asked for; the buttons wait for Studio's answer

@@ -71,7 +71,7 @@ bool isUnderDir(const std::wstring &path, const std::wstring &dir)
 bool moduleIsThirdParty(const std::wstring &binaryPath, const std::wstring &exeDir, const std::wstring &appDir)
 {
 	const std::wstring full = cf_paths::absoluteFrom(binaryPath, exeDir);
-	return full.empty() || !cf_paths::isUnderDir(full, appDir);
+	return full.empty() || !cf_paths::isBundledModule(full, appDir);
 }
 
 std::string formatApiVersion(uint32_t version)

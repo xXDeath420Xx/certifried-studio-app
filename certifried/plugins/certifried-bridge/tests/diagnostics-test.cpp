@@ -182,7 +182,7 @@ int main()
 	in.configRoot = root;
 	in.outDir = out;
 	in.appVersion = "33.0.3-cf.96";
-	in.moduleList = "certifried-bridge.dll | CertiFried bridge | OBS 33.0.3 | app folder\r\n";
+	in.moduleList = "certifried-bridge.dll | CertiFried bridge | OBS 33.0.3 | shipped with the app\r\n";
 	in.guardJson = "{\"facts\":null,\"findings\":[]}";
 	in.extraSecrets = {engineToken};
 	in.profileDir = L"C:\\Users\\testuser";
