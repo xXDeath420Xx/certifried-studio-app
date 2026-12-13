@@ -6,6 +6,7 @@ Performance measurement log for CertiFried Studio runs.
 |------|-------|-----------|------------------|------------------|------------------|------------------|----------------|------|
 | 2026-12-10 | baseline-stock-obs | 1196.4 | 0 | 0 | 0 | 1.569 | 5734.8 | 2026-12-10-baseline-stock-obs.json |
 | 2026-12-12 | stage2-idle | 1199.8 | 0 | 0 | n/a | 1.249 | 4575.8 | 2026-12-12-stage2-idle.json |
+| 2026-12-13 | stage3-idle | 1193.1 | 0 | 0 | n/a | 1.162 | 4646.5 | 2026-12-13-stage3-idle.json |
 
 ## Stage 1 owner acceptance (plan Task 11), 2026-12-11
 
@@ -86,3 +87,34 @@ Problems found:
 Notes:
 - `measure.mjs` has no `--duration`/`--require-ram-below` on `run`. It was run as `run --label stage2-idle --minutes 20 --password-from-obs-config %APPDATA%\certifried-studio-app`, then `compare <baseline> <result> --require-ram-below`.
 - Evidence (screenshots, manifests, voice WAVs, polls, scripts) is kept locally under `.superpowers/sdd/2026-12-11-certifried-studio-app-stages2-5/task-2.13-evidence/`.
+| 2026-12-13 | stage3-idle | 1193.1 | 0 | 0 | n/a | 1.162 | 4646.5 | 2026-12-13-stage3-idle.json |
+
+## Task 3.5 stage 3 acceptance, 2026-12-13
+
+Run on the owner's PC while the owner was not live: no OBS, app or other streaming program was running, and Electron Studio's log said OBS was unreachable. Electron Studio was quit from its tray (it installed its already-downloaded 0.2.33 update on that quit, its normal path), and afterwards started again through WMI and hidden to the tray (connected, deviceId 2). Every guard fix, the optional-source mark and the scratch recordings ran on a scratch profile and a scratch scene collection, which were removed afterwards. No stream, replay buffer or virtual camera was started. Nothing was promoted.
+
+| check | result | evidence |
+|-------|--------|----------|
+| stage 3 beta published | PASS | Run 49101871332 (fab5e4299, publish): `v33.0.3-cf.100`, Setup sha256 `3419b9ee…c50f9a`. Fix beta `v33.0.3-cf.101` (run 49105535239, a05f8b4dd), Setup sha256 `08a4422b…b7ca32`. Docs-only update-test beta `v33.0.3-cf.102` (run 49108780547, e1fe85c9f), Setup sha256 `2d8ae703…0e4d`. All runs green, ctest 32/32 then 33/33, smoke PASS. |
+| update cf.86 → cf.100 with the app's updater | FAIL (bug), fixed in cf.101 | Setup waited 60 s for the app and stopped with nothing changed (Task 2.15 wait worked as designed). The app itself could not exit: obs-websocket's unload took 61 s (03:37:47 → 03:38:48) and finished 20 ms after Setup gave up. Cause: `QProcess::startDetached` gives Setup every inheritable handle of the app (Qt 6.11 passes `bInheritHandles=TRUE`), including obs-websocket's asio sockets. cf.100 was then installed by hand after the app had exited. |
+| update cf.101 → cf.102 with the app's updater | PASS | `last-install.log`: waiting for 1 process, `the app's processes exited; waited 0.5 s`, backup `2026-12-13_045213-before-33.0.3-cf.102`, `Installation process succeeded`, `Restarted`. The app was back as cf.102 in 28 s. obs-websocket unloaded at once (04:52:12.630). |
+| Performance dock facts (RTX 5080) | PASS | `facts gpu="NVIDIA GeForce RTX 5080" vendor=nvidia vramMB=15977 … encoders=nvenc_h264,nvenc_hevc,nvenc_av1,amf_h264,amf_hevc,x264 tested=5/5`. Dock: "Quality tier 4 of 4: 1920x1080 at 60 fps, 6000 kbps, stream encoder NVIDIA NVENC H.264" (R34: H.264 even with AV1 present). |
+| temperature from NVML | PASS | Dock and stats line 33-35 °C; `nvidia-smi` read 30 °C the same hour. |
+| Windows checks match the PC | PASS | HAGS on (HwSchMode 2) = attention; Game Mode on (default); Game DVR background recording off (HistoricalCaptureEnabled 0); power plan Ultimate Performance; C: 372.9 GB free; driver 621.47. |
+| encoder test-create | as expected | `tested=5/5`. Creating an encoder in libobs opens no hardware session, so this proves only that the five encoder types register (Task 3.2 minor). |
+| fix button end to end (`browser_fps_cap`) | PASS | Apply: 4 scratch browser sources `fps_custom true, fps 30, shutdown true`; Undo: back to `fps_custom false, shutdown false`. Log `applied by the person` / `undone by the person`. |
+| not-live fix end to end (`switch_encoder`) | PASS | During a scratch recording with x264 placebo on a noise page: notice `encode_overload`, the dock red, and switch_encoder / lower_output_res / lower_fps "Available after you stop" with Apply disabled (a click changed nothing). Right after the stop: Apply x264 → NVIDIA NVENC H.264, profile journal written; Undo restored x264 and cleared the journal. |
+| collection-load revert | PASS | Cap applied, app exited: the collection kept the journal; next start: `undid the fixes saved with this scene collection: 0 item(s) shown, 4 browser source(s) restored`. A collection switch also saved the originals. |
+| "Optional when the PC is struggling" | PASS (mark only) | The entry is in the source menu, checks, logs `a source was marked as optional` and saves `cf_optional: true`. `hide_optional_sources` itself was not offered: it needs render lag, GPU saturation or VRAM pressure, none of which occurred. |
+| Restart elevated / GPU priority explanation | not shown (as designed) | `graphics priority: failed; running elevated: no`, but no render lag was seen, so the section does not appear (R38 rule needs both). Accept/decline stays owner-only (R40). |
+| plugins view | PASS | `third-party plugins: 0`; the dialog lists none of the app's own modules. |
+| diagnostics zip has no secrets | PASS | 10 files. The websocket password, the stream key, Studio's OBS password, device token and dock key were searched literally, base64, URL-encoded and JSON-escaped: 0 matches each (positive control "RTX 5080": 11). The profile path appears only as `%USERPROFILE%`. |
+| measurement `stage3-idle` (Studio dock and 3 CertiFried docks open, Electron Studio closed) | PASS | 1193.1 s, 0% skipped frames, 1.162 ms average render (baseline 1.569). Total average private memory **4646.5 MB vs baseline 5734.8 MB** (−1088.3 MB, −19.0%; +70.7 MB vs stage2-idle). `compare --require-ram-below`: PASS. |
+| owner's profile and collection unchanged | PASS | SHA-256 of every file in `basic\profiles\Default` and `basic\scenes` identical before and after. |
+| `%APPDATA%\obs-studio` and `%APPDATA%\CertiFried Studio` untouched | PASS | 8507 files, 593,824,702 bytes, scenes hash `5A525633…156E`; Electron manifest identical (81 files) from its quit to its restart. |
+
+Problems found:
+- **Updater installs never finished from the app (fixed in cf.101).** See above. Updates started by cf.100 or older still stop safely after 60 s each time the app is closed with an update pending; install cf.101 or later by hand once.
+- **Every cf.100+ exit reports bmalloc leaks** (`Number of memory leaks: 3` to `5`; cf.86 had 0). Probably the performance guard's pinned module or its watchers keep libobs allocations past shutdown.
+- **A misleading warning at every start:** `the frontend has no certifried_frontend_busy proc` is logged because the dock asks before rule G01 registers the proc (post_load runs before `InitPrimitives`). Later calls find it (switch_encoder worked), so only the log line is wrong.
+- **Creating a profile while a 2560x1440 collection is loaded rescales it** (OBS 31+ keeps relative positions and rewrites the absolute ones for the new canvas, then saves them on the collection switch). It came back exactly when the owner's profile loaded again; the `.bak` copy was put back from the original. Test procedures should switch to the scratch collection first.
