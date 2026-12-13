@@ -122,14 +122,12 @@ int main(int argc, char **argv)
 
 		cf::DockMemory memory;
 		cf::rememberInherit(memory, "chat", kChat);
-		CHECK(cf::inheritDockPlace(w.main.get(), chat, cf::inheritCandidates(memory, "chat", kChat)) ==
-		      cf::InheritResult::Inherited);
-		CHECK(cf::inheritDockPlace(w.main.get(), activity,
-					   cf::inheritCandidates(memory, "activity", kActivity)) ==
-		      cf::InheritResult::Inherited);
-		CHECK(cf::inheritDockPlace(w.main.get(), controls,
-					   cf::inheritCandidates(memory, "controls", kControls)) ==
-		      cf::InheritResult::Inherited);
+		CHECK(cf::inheritDockPlace(w.main.get(), chat, cf::inheritCandidates(memory, "chat", kChat),
+					   cf::takenCustomDocks(memory, "chat")) == cf::InheritResult::Inherited);
+		CHECK(cf::inheritDockPlace(w.main.get(), activity, cf::inheritCandidates(memory, "activity", kActivity),
+					   cf::takenCustomDocks(memory, "activity")) == cf::InheritResult::Inherited);
+		CHECK(cf::inheritDockPlace(w.main.get(), controls, cf::inheritCandidates(memory, "controls", kControls),
+					   cf::takenCustomDocks(memory, "controls")) == cf::InheritResult::Inherited);
 		QApplication::processEvents();
 
 		// the object names are their own again
@@ -146,8 +144,8 @@ int main(int argc, char **argv)
 		CHECK(shown(controls));
 		CHECK(controls->geometry() == customFloating);
 		// a second try finds no saved place left and changes nothing
-		CHECK(cf::inheritDockPlace(w.main.get(), chat, {cf::customDockObjectName(kChat)}) ==
-		      cf::InheritResult::NoPlace);
+		CHECK(cf::inheritDockPlace(w.main.get(), chat, {cf::customDockObjectName(kChat)},
+					   {cf::customDockObjectName(kChat)}) == cf::InheritResult::NoPlace);
 		CHECK(!chat->isFloating() && shown(chat) && w.main->dockWidgetArea(chat) == Qt::RightDockWidgetArea);
 		CHECK(chat->objectName() == QStringLiteral("certifried-chat"));
 		activity->show(); // to see the tab group
@@ -177,11 +175,11 @@ int main(int argc, char **argv)
 		QDockWidget *chat = w.module("chat", kChat);
 		w.main->show();
 		QApplication::processEvents();
-		CHECK(cf::inheritDockPlace(w.main.get(), chat, {"Something else_extraBrowser"}) ==
+		CHECK(cf::inheritDockPlace(w.main.get(), chat, {"Something else_extraBrowser"}, {}) ==
 		      cf::InheritResult::NoPlace);
 		CHECK(chat->isFloating() && !shown(chat));
 		CHECK(chat->objectName() == QStringLiteral("certifried-chat"));
-		CHECK(cf::inheritDockPlace(w.main.get(), chat, {}) == cf::InheritResult::NoPlace);
+		CHECK(cf::inheritDockPlace(w.main.get(), chat, {}, {}) == cf::InheritResult::NoPlace);
 		// shown and floating, or shown and docked: kept as it was
 		QDockWidget *activity = w.module("activity", kActivity);
 		activity->show();
@@ -191,9 +189,9 @@ int main(int argc, char **argv)
 		controls->show();
 		QApplication::processEvents();
 		const QRect before = activity->geometry();
-		CHECK(cf::inheritDockPlace(w.main.get(), activity, {"Nothing_extraBrowser"}) ==
+		CHECK(cf::inheritDockPlace(w.main.get(), activity, {"Nothing_extraBrowser"}, {}) ==
 		      cf::InheritResult::NoPlace);
-		CHECK(cf::inheritDockPlace(w.main.get(), controls, {"Nothing_extraBrowser"}) ==
+		CHECK(cf::inheritDockPlace(w.main.get(), controls, {"Nothing_extraBrowser"}, {}) ==
 		      cf::InheritResult::NoPlace);
 		QApplication::processEvents();
 		CHECK(activity->isFloating() && shown(activity) && activity->geometry() == before);
@@ -202,17 +200,47 @@ int main(int argc, char **argv)
 		CHECK(activity->objectName() == QStringLiteral("certifried-activity"));
 	}
 
-	// The custom dock is still there (the first start, or it was not taken out yet): nothing changes.
+	// The custom dock Studio took is still there (the first start, or it was not taken out yet): nothing changes.
 	{
 		Window w;
 		QDockWidget *custom = w.custom(kChat);
 		QDockWidget *chat = w.module("chat", kChat);
 		w.main->show();
 		QApplication::processEvents();
-		CHECK(cf::inheritDockPlace(w.main.get(), chat, {cf::customDockObjectName(kChat)}) ==
+		cf::DockMemory memory;
+		cf::rememberInherit(memory, "chat", kChat);
+		CHECK(cf::inheritDockPlace(w.main.get(), chat, cf::inheritCandidates(memory, "chat", kChat),
+					   cf::takenCustomDocks(memory, "chat")) ==
 		      cf::InheritResult::CustomStillThere);
 		CHECK(chat->isFloating() && !shown(chat));
 		CHECK(shown(custom));
+	}
+
+	// The person's own custom dock with the server dock's title, which Studio did not take: never waited for, never
+	// touched. The built-in dock takes the place of the dock Studio did take (an older title), or else has no place.
+	{
+		Window w;
+		QDockWidget *mine = w.custom(kChat);
+		QDockWidget *chat = w.module("chat", kChat);
+		// a place holder for "CertiFried Activity_extraBrowser" (and others)
+		CHECK(w.main->restoreState(firstStartLayout()));
+		w.main->show();
+		QApplication::processEvents();
+		const QRect mineBefore = mine->geometry();
+		cf::DockMemory nothingTaken;
+		CHECK(cf::inheritDockPlace(w.main.get(), chat, cf::inheritCandidates(nothingTaken, "chat", kChat),
+					   cf::takenCustomDocks(nothingTaken, "chat")) == cf::InheritResult::NoPlace);
+		CHECK(chat->isFloating() && !shown(chat));
+		CHECK(chat->objectName() == QStringLiteral("certifried-chat"));
+		cf::DockMemory tookOther;
+		cf::rememberInherit(tookOther, "chat", kActivity); // Studio took a chat dock titled like this one
+		CHECK(cf::inheritDockPlace(w.main.get(), chat, cf::inheritCandidates(tookOther, "chat", kChat),
+					   cf::takenCustomDocks(tookOther, "chat")) == cf::InheritResult::Inherited);
+		QApplication::processEvents();
+		CHECK(!chat->isFloating() && w.main->dockWidgetArea(chat) == Qt::RightDockWidgetArea && !shown(chat));
+		CHECK(chat->objectName() == QStringLiteral("certifried-chat"));
+		CHECK(mine->objectName() == QString::fromStdString(cf::customDockObjectName(kChat)));
+		CHECK(shown(mine) && mine->geometry() == mineBefore);
 	}
 
 	// No imported docks at all (the first run): docked on the right, tabbed together, shown.

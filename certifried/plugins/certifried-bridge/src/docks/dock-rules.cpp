@@ -510,6 +510,38 @@ bool isPlaced(const DockMemory &memory, const std::string &id)
 	return std::find(memory.placed.begin(), memory.placed.end(), id) != memory.placed.end();
 }
 
+std::vector<std::string> takenCustomDocks(const DockMemory &memory, const std::string &id)
+{
+	std::vector<std::string> out;
+	for (const DockInherit &i : memory.inherit) {
+		if (i.id == id && std::find(out.begin(), out.end(), i.objectName) == out.end()) {
+			out.push_back(i.objectName);
+		}
+	}
+	return out;
+}
+
+void notePlaced(std::vector<std::string> &pending, const std::string &id)
+{
+	if (validDockId(id) && std::find(pending.begin(), pending.end(), id) == pending.end() &&
+	    pending.size() < kMaxPlaced) {
+		pending.push_back(id);
+	}
+}
+
+bool isSettled(const DockMemory &memory, const std::vector<std::string> &pending, const std::string &id)
+{
+	return isPlaced(memory, id) || std::find(pending.begin(), pending.end(), id) != pending.end();
+}
+
+void commitPlaced(DockMemory &memory, std::vector<std::string> &pending)
+{
+	for (const std::string &id : pending) {
+		markPlaced(memory, id);
+	}
+	pending.clear();
+}
+
 std::string dockMemoryText(const DockMemory &memory)
 {
 	json docks = json::array();

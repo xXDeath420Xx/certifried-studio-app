@@ -605,6 +605,15 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 	case OBS_FRONTEND_EVENT_EXIT:
 		// After OBS saved its custom browser docks (saveAll): the CertiFried ones Studio took are taken out.
 		removeTakenDocks(true);
+		// Task 2.14: saveAll also put the dock layout (DockState) in user.ini's settings, holding the places the server
+		// docks took this session. user.ini is written first, then docks.json says those places are settled: after a
+		// crash before this point, the next start takes them again.
+		if (g_docks && g_docks->hasUnsavedPlaces()) {
+			if (config_t *cfg = obs_frontend_get_user_config()) {
+				config_save_safe(cfg, "tmp", nullptr);
+			}
+			g_docks->savePlaces();
+		}
 		// The docks' browsers close while CEF still runs; the tray submenu goes with the menus.
 		if (g_tray) {
 			g_tray->close();

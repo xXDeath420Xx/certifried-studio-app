@@ -770,6 +770,7 @@ void Docks::setServerDocks(const std::vector<ServerDock> &docks, const std::stri
 		// made again later, it is a new dock (its place in the layout went with it)
 		memory_.placed.erase(std::remove(memory_.placed.begin(), memory_.placed.end(), it->first),
 				     memory_.placed.end());
+		placedNow_.erase(std::remove(placedNow_.begin(), placedNow_.end(), it->first), placedNow_.end());
 		it = server_.erase(it);
 	}
 
@@ -793,21 +794,22 @@ void Docks::placeServerDocks(const std::set<std::string> &fresh)
 	// a new dock goes into the tab group of a CertiFried dock already docked (the first one, in Studio's order)
 	QDockWidget *tabWith = nullptr;
 	for (const ServerDock &d : memory_.serverDocks) {
-		QDockWidget *dock = isPlaced(memory_, d.id) ? dockWidget(serverDockObjectName(d.id)) : nullptr;
+		QDockWidget *dock = isSettled(memory_, placedNow_, d.id) ? dockWidget(serverDockObjectName(d.id))
+									 : nullptr;
 		if (dock && !dock->isFloating() && main->dockWidgetArea(dock) != Qt::NoDockWidgetArea) {
 			tabWith = dock;
 			break;
 		}
 	}
 	QDockWidget *firstNew = nullptr;
-	bool changed = false;
 	for (const ServerDock &d : memory_.serverDocks) {
 		const auto entry = server_.find(d.id);
 		QDockWidget *dock = dockWidget(serverDockObjectName(d.id));
-		if (isPlaced(memory_, d.id) || entry == server_.end() || !entry->second.page || !dock) {
+		if (isSettled(memory_, placedNow_, d.id) || entry == server_.end() || !entry->second.page || !dock) {
 			continue;
 		}
-		const InheritResult result = inheritDockPlace(main, dock, inheritCandidates(memory_, d.id, d.title));
+		const InheritResult result = inheritDockPlace(main, dock, inheritCandidates(memory_, d.id, d.title),
+							      takenCustomDocks(memory_, d.id));
 		if (result == InheritResult::CustomStillThere) {
 			continue; // the custom dock it replaces is still there (taken out at exit): asked again next start
 		}
@@ -822,15 +824,22 @@ void Docks::placeServerDocks(const std::set<std::string> &fresh)
 			blog(LOG_INFO, "[certifried-bridge] the new CertiFried dock '%s' is docked on the right",
 			     d.id.c_str());
 		}
-		markPlaced(memory_, d.id);
-		changed = true;
+		// saved at the clean exit, with the layout that holds the place (savePlaces): a crash before then lets the
+		// next start take the place again
+		notePlaced(placedNow_, d.id);
 	}
 	if (firstNew) {
 		firstNew->raise(); // the first one's tab in front
 	}
-	if (changed) {
-		saveMemory();
+}
+
+void Docks::savePlaces()
+{
+	if (placedNow_.empty()) {
+		return;
 	}
+	commitPlaced(memory_, placedNow_);
+	saveMemory();
 }
 
 void Docks::showNotSetUp(ServerEntry &entry)

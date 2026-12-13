@@ -5,18 +5,37 @@
 #include <QRect>
 #include <QString>
 
+#include <algorithm>
+
 namespace cf {
 
-InheritResult inheritDockPlace(QMainWindow *main, QDockWidget *dock, const std::vector<std::string> &candidates)
+namespace {
+
+bool otherDockNamed(QMainWindow *main, QDockWidget *dock, const std::string &name)
+{
+	QDockWidget *live = main->findChild<QDockWidget *>(QString::fromStdString(name));
+	return live && live != dock;
+}
+
+} // namespace
+
+InheritResult inheritDockPlace(QMainWindow *main, QDockWidget *dock, const std::vector<std::string> &candidates,
+			       const std::vector<std::string> &taken)
 {
 	if (!main || !dock || candidates.empty()) {
 		return InheritResult::NoPlace;
 	}
-	for (const std::string &name : candidates) {
-		QDockWidget *live = main->findChild<QDockWidget *>(QString::fromStdString(name));
-		if (live && live != dock) {
+	for (const std::string &name : taken) {
+		if (otherDockNamed(main, dock, name)) {
 			return InheritResult::CustomStillThere;
 		}
+	}
+	// A dock that exists has no place holder to give (and is never touched): only the names of docks that are gone.
+	std::vector<std::string> gone;
+	std::copy_if(candidates.begin(), candidates.end(), std::back_inserter(gone),
+		     [&](const std::string &name) { return !otherDockNamed(main, dock, name); });
+	if (gone.empty()) {
+		return InheritResult::NoPlace;
 	}
 	// restoreDockWidget fills a place holder of the dock's object name, and only for a dock that is not in the layout.
 	// Taking the dock out leaves a place holder of its own under its current name (QDockAreaLayoutInfo::takeAt), so it
@@ -32,7 +51,7 @@ InheritResult inheritDockPlace(QMainWindow *main, QDockWidget *dock, const std::
 	dock->setObjectName(parked);
 	main->removeDockWidget(dock);
 	bool inherited = false;
-	for (const std::string &name : candidates) {
+	for (const std::string &name : gone) {
 		dock->setObjectName(QString::fromStdString(name));
 		if (main->restoreDockWidget(dock)) {
 			inherited = true;

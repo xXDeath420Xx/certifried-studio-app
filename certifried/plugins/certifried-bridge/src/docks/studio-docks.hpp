@@ -241,6 +241,10 @@ public:
 	// What docks.json remembers.
 	DockMemory &memory() { return memory_; }
 	void saveMemory();
+	// Task 2.14: OBS_FRONTEND_EVENT_EXIT, after OBS saved its dock layout (and the caller wrote user.ini): the places
+	// settled in this session are written to docks.json. Before that they are kept in memory only.
+	bool hasUnsavedPlaces() const { return !placedNow_.empty(); }
+	void savePlaces();
 	// OBS_FRONTEND_EVENT_EXIT: the docks are removed (their browsers closed while CEF still runs), then the cookie
 	// stores and the QCef object are freed.
 	void close();
@@ -271,6 +275,7 @@ private:
 	Setup setup_;
 	std::unique_ptr<QObject> context_; // parent of the Docks' timers: deleting it cancels them
 	DockMemory memory_;
+	std::vector<std::string> placedNow_; // places settled in this session, saved at the clean exit (savePlaces)
 	QCef *cef_ = nullptr;
 	QCefCookieManager *studioCookies_ = nullptr;
 	QCefCookieManager *serverCookies_ = nullptr;

@@ -18,13 +18,16 @@ class QMainWindow;
 namespace cf {
 
 enum class InheritResult {
-	CustomStillThere, // a dock with one of the names still exists (not taken out yet): nothing was changed
+	CustomStillThere, // a dock Studio took (`taken`) still exists (not taken out yet): nothing was changed
 	Inherited,        // the dock took the first saved place found
 	NoPlace,          // no saved place under any name: the dock is back where it was
 };
 
 // `dock` is in `main`'s layout. Its object name is the same afterwards. Nothing is changed when `candidates` is empty.
-InheritResult inheritDockPlace(QMainWindow *main, QDockWidget *dock, const std::vector<std::string> &candidates);
+// `taken`: the custom docks Studio took for this dock (dock-rules takenCustomDocks); only these are waited for. A candidate
+// name that belongs to a dock that still exists but was not taken (the person's own dock with that title) is skipped.
+InheritResult inheritDockPlace(QMainWindow *main, QDockWidget *dock, const std::vector<std::string> &candidates,
+			       const std::vector<std::string> &taken);
 
 // A server dock with no saved place (the first time it exists): docked on the right, in a tab next to `tabWith` when
 // that one is docked, and shown.

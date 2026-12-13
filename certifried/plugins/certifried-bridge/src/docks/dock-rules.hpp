@@ -150,9 +150,20 @@ std::vector<std::string> inheritCandidates(const DockMemory &memory, const std::
 // Remembers that server dock `id` replaces the custom dock `title` (no-op for a bad id or title, a known pair, or a
 // full list).
 void rememberInherit(DockMemory &memory, const std::string &id, const std::string &title);
+// The custom docks Studio took for server dock `id` (memory.inherit's object names). Only these count as "the custom
+// dock it replaces is still there": a custom dock the person made with the same title is never waited for.
+std::vector<std::string> takenCustomDocks(const DockMemory &memory, const std::string &id);
 // The dock's place is settled: in `placed`, and its inherit entries are dropped.
 void markPlaced(DockMemory &memory, const std::string &id);
 bool isPlaced(const DockMemory &memory, const std::string &id);
+
+// Places settled in this session (`pending`, at most 16 valid ids) reach docks.json only at the clean exit, after OBS
+// saved the dock layout that holds them (commitPlaced): when the session that took a place crashes, the next start takes
+// it again (its inherit entries are kept until then).
+void notePlaced(std::vector<std::string> &pending, const std::string &id);
+bool isSettled(const DockMemory &memory, const std::vector<std::string> &pending, const std::string &id);
+// markPlaced for each pending id, then `pending` is empty.
+void commitPlaced(DockMemory &memory, std::vector<std::string> &pending);
 
 std::string dockMemoryText(const DockMemory &memory);
 // Anything unreadable gives an empty memory; never throws.

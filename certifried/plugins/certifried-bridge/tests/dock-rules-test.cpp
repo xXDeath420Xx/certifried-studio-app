@@ -425,6 +425,37 @@ int main()
 		CHECK(full.inherit.size() == 16 && full.placed.size() == 16);
 		// docks.json never holds an address
 		CHECK(cf::dockMemoryText(m).find("http") == std::string::npos);
+
+		// the custom docks Studio took for a dock: memory.inherit only, never the same-title fallback
+		cf::DockMemory t;
+		CHECK(cf::takenCustomDocks(t, "chat").empty());
+		cf::rememberInherit(t, "chat", "My chat");
+		cf::rememberInherit(t, "activity", "Feed");
+		CHECK(cf::takenCustomDocks(t, "chat") == std::vector<std::string>{"My chat_extraBrowser"});
+		CHECK(cf::takenCustomDocks(t, "controls").empty());
+
+		// Task 2.14 review: a place settled in this session stays out of docks.json until the clean exit commits it
+		std::vector<std::string> pending;
+		const std::string before = cf::dockMemoryText(t);
+		cf::notePlaced(pending, "chat");
+		cf::notePlaced(pending, "chat");
+		cf::notePlaced(pending, "Bad Id");
+		CHECK(pending == std::vector<std::string>{"chat"});
+		CHECK(cf::isSettled(t, pending, "chat") && !cf::isPlaced(t, "chat"));
+		CHECK(!cf::isSettled(t, pending, "activity"));
+		CHECK(cf::dockMemoryText(t) == before); // a save during the session (crash after it) writes no mark
+		CHECK(cf::takenCustomDocks(t, "chat").size() == 1); // kept: the next start can take the place again
+		cf::commitPlaced(t, pending);
+		CHECK(pending.empty());
+		const cf::DockMemory saved = cf::parseDockMemory(cf::dockMemoryText(t));
+		CHECK(cf::isPlaced(saved, "chat") && !cf::isPlaced(saved, "activity"));
+		CHECK(cf::takenCustomDocks(saved, "chat").empty() &&
+		      cf::takenCustomDocks(saved, "activity").size() == 1);
+		std::vector<std::string> many;
+		for (int i = 0; i < 40; i++) {
+			cf::notePlaced(many, "p" + std::to_string(i));
+		}
+		CHECK(many.size() == 16);
 	}
 
 	// external browser launches from the docks: at most one per 2 s, the rest dropped
