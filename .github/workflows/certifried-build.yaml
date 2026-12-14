@@ -125,7 +125,11 @@ jobs:
           path: .deps
           key: deps-windows-x64-${{ hashFiles('CMakePresets.json', 'cmake/windows/buildspec.cmake', 'cmake/common/buildspec_common.cmake') }}
 
-      # Unmodified windows-x64 preset plus our overrides (PATCHES.md). No client IDs, no GPU_PRIORITY_VAL.
+      # Unmodified windows-x64 preset plus our overrides (PATCHES.md). No GPU_PRIORITY_VAL.
+      # Twitch "Connect Account" (owner request 2026-12-14): CertiFried's own Twitch app and sign-in server
+      # (CertiFriedUtility dashboard/routes/auth-studio-app.js). A Twitch client id is public by design: it is in
+      # every Twitch sign-in URL. The secret stays on the server. TWITCH_HASH 0 = the id is not obfuscated.
+      # Restream and YouTube stay unset, so those sign-ins are not compiled in.
       - name: Configure
         run: |
           cmake --preset windows-x64 `
@@ -133,7 +137,9 @@ jobs:
             -DENABLE_SERVICE_UPDATES=OFF `
             "-DCF_UPDATE_REPO=${{ github.repository }}" `
             "-DOBS_VERSION_OVERRIDE=${{ steps.version.outputs.version }}" `
-            "-DOAUTH_BASE_URL=http://127.0.0.1/oauth-disabled/" `
+            "-DOAUTH_BASE_URL=https://certifriedmultitool.com/auth/studio-app/" `
+            "-DTWITCH_CLIENTID=5qh4d2ik4nia07ervv8lfgu57db90r" `
+            "-DTWITCH_HASH=0" `
             "-DCOMPAT_URL="
           if ($LASTEXITCODE -ne 0) { throw "configure failed: $LASTEXITCODE" }
 

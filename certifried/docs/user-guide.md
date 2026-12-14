@@ -7,15 +7,16 @@ Contents:
 1. [Install](#install)
 2. [The first run](#the-first-run)
 3. [The Studio dock](#the-studio-dock)
-4. [Voice commands: choosing the microphone](#voice-commands-choosing-the-microphone)
-5. [Sounds](#sounds)
-6. [The Performance dock](#the-performance-dock)
-7. [Diagnostics file](#diagnostics-file)
-8. [Updates and rolling back](#updates-and-rolling-back)
-9. [The Veyra source](#the-veyra-source)
-10. [The older CertiFried Studio app](#the-older-certifried-studio-app)
-11. [Uninstall](#uninstall)
-12. [Where things are kept](#where-things-are-kept)
+4. [Your Twitch account](#your-twitch-account)
+5. [Voice commands: choosing the microphone](#voice-commands-choosing-the-microphone)
+6. [Sounds](#sounds)
+7. [The Performance dock](#the-performance-dock)
+8. [Diagnostics file](#diagnostics-file)
+9. [Updates and rolling back](#updates-and-rolling-back)
+10. [The Veyra source](#the-veyra-source)
+11. [The older CertiFried Studio app](#the-older-certifried-studio-app)
+12. [Uninstall](#uninstall)
+13. [Where things are kept](#where-things-are-kept)
 
 ## Install
 
@@ -59,6 +60,16 @@ While Studio starts or restarts, the dock shows a short message such as "Studio 
 Your CertiFried chat, activity and controls docks come from the server. They keep the places of the docks they replace, so your layout stays as it was. If one shows **Set up CertiFried docks** or **Reconnect docks**, click it to connect it again.
 
 Other devices can't control the app through OBS's websocket unless you allow it: **Tools > CertiFried Studio > Allow other devices to control the app (websocket)**. It takes effect after you restart the app.
+
+## Your Twitch account
+
+Sign in to Twitch once and the app fills in your stream key and adds Twitch's **Chat**, **Activity Feed**, **Stream Information** and **Stats** docks, as OBS does.
+
+1. Open **Settings > Stream**. Choose **Twitch** as the service.
+2. Click **Connect Account**. A sign-in window opens on Twitch's own page.
+3. Sign in to Twitch and approve **CertiFried**. It asks only to read your stream key. The window closes by itself.
+
+The sign-in goes through CertiFried's server (certifriedmultitool.com) instead of OBS's, because OBS's sign-in only works in OBS itself. Nothing is sent until you click **Connect Account**. If you signed in to Twitch in OBS before, sign in once more here: that sign-in belonged to OBS and does not carry over. To sign out, click **Disconnect Account** in the same place.
 
 ## Voice commands: choosing the microphone
 
