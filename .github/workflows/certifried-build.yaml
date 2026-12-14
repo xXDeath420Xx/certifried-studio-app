@@ -81,11 +81,9 @@ jobs:
       # Studio inside the app (plan Task 2.5): the pinned public Studio commit on a verified Node 22, with the helper
       # programs Studio ships (certifried/build/engine.mjs says where each comes from). Before the long build, so a pin
       # or download problem fails fast. Also Veyra (plan Task 5.3): veyra-headless.exe and the DLLs it links from the
-      # fork build in certifried/engine/veyra-pin.json, digest checked; a run pin's artifact needs a token (any token
-      # reads a public repository's artifacts).
+      # fork release in certifried/engine/veyra-pin.json, digest checked. A tag pin needs no token, so none is given to
+      # this step (the Studio build scripts it runs never see the job token); a run pin would need one.
       - name: Studio engine
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           node certifried/build/engine.mjs --out out/engine
           if ($LASTEXITCODE -ne 0) { throw "studio engine failed: $LASTEXITCODE" }

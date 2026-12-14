@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import {
   parseVeyraPin, formatVeyraPin, veyraReleaseUrl, parseDependents, isApiSet, forbiddenRuntime, dllClosure, veyraShipList,
   checkVeyraRun, pickVeyraArtifact, fetchVeyraZip, verifyVeyraAsset, tarExe, compareForkTags, latestForkRelease, veyraBump,
-  VEYRA_ARTIFACT,
+  veyraSourceText, licenceFor, VEYRA_ARTIFACT,
 } from './veyra-lib.mjs';
 
 const tmp = (prefix) => mkdtempSync(join(tmpdir(), prefix));
@@ -22,7 +22,7 @@ const GOOD = { repo: 'xXDeath420Xx/Veyra-NRVideo', runId: 48923974963, asset: 'V
 test('veyra-pin.json parses: the fork, a run or a tag, a zip, a digest', () => {
   const p = parseVeyraPin(pinFile());
   assert.equal(p.repo, 'xXDeath420Xx/Veyra-NRVideo');
-  assert.ok(Number.isSafeInteger(p.runId) || /^certifried-v\d+\.\d+\.\d+-\d+$/.test(p.tag));
+  assert.ok(Number.isSafeInteger(p.runId) || /^certifried-(v\d+\.\d+\.\d+-\d+|headless-[0-9a-f]{7,40})$/.test(p.tag));
   assert.match(p.asset, /\.zip$/);
   assert.match(p.sha256, /^[0-9a-f]{64}$/);
 });
@@ -48,7 +48,8 @@ test('pin: bad values are refused', () => {
   bad({ ...GOOD, runId: 1.5 }, /runId/);
   bad({ ...GOOD, runId: 2 ** 60 }, /runId/);
   const { runId, ...noRun } = GOOD;
-  for (const tag of ['v2.2.5', 'certifried-v2.2.5', 'certifried-v2.2-1', 'certifried-v2.2.5-1;rm', '../certifried-v2.2.5-1', 'certifried-v2.2.5-1 ']) {
+  for (const tag of ['v2.2.5', 'certifried-v2.2.5', 'certifried-v2.2-1', 'certifried-v2.2.5-1;rm', '../certifried-v2.2.5-1', 'certifried-v2.2.5-1 ',
+    'certifried-headless-', 'certifried-headless-a64c3a', 'certifried-headless-A64C3AF', 'certifried-headless-a64c3afg', `certifried-headless-${'a'.repeat(41)}`]) {
     bad({ ...noRun, tag }, /tag/);
   }
   for (const asset of ['x.exe', '../x.zip', 'a/b.zip', 'a\\b.zip', '.zip', '-x.zip', 'x .zip', 'C:x.zip', `${'a'.repeat(200)}.zip`]) {
@@ -57,6 +58,13 @@ test('pin: bad values are refused', () => {
   bad({ ...GOOD, sha256: 'A'.repeat(64) }, /sha256/);
   bad({ ...GOOD, sha256: 'a'.repeat(63) }, /sha256/);
   bad({ ...GOOD, sha256: undefined }, /sha256/);
+});
+
+test('pin: a certifried-headless-<commit> tag (the fork build the app ships, tagged at its source commit) is a tag pin', () => {
+  const { runId, ...noRun } = GOOD;
+  for (const tag of ['certifried-headless-a64c3af', `certifried-headless-${'0123456789'.repeat(4)}`]) {
+    assert.deepEqual(parseVeyraPin({ ...noRun, tag }), { ...noRun, tag });
+  }
 });
 
 test('pin: formatVeyraPin writes what parseVeyraPin reads, keys in a fixed order', () => {
@@ -156,15 +164,29 @@ test('dllClosure: a vendor runtime found next to the exe would be shipped, so it
 test('veyraShipList: the exe, its DLLs, the shaders and the licence texts; nothing else', () => {
   const files = ['veyra-headless.exe', 'veyra_qml_ui.exe', 'dovi.dll', 'avcodec-63.dll', 'Qt6Core.dll', 'opengl32sw.dll', 'LICENSE',
     'THIRD_PARTY_NOTICES.md', 'README.md', 'BUILD-INFO.json', 'CI-BUILD.txt', 'vc_redist.x64.exe', 'licenses/FFMPEG-COPYRIGHT.txt',
-    'licenses/capture/x.txt', 'shaders/a.dxil', 'shaders/dis/b.dxil', 'shaders/notes.txt', 'qml/Veyra/qmldir', 'virtualcam/veyra-virtualcam64.dll'];
+    'licenses/capture/x.txt', 'shaders/a.dxil', 'shaders/dis/b.dxil', 'shaders/notes.txt', 'qml/Veyra/qmldir', 'virtualcam/veyra-virtualcam64.dll',
+    'licenses/LIBDOVI-LICENSE.txt'];
   assert.deepEqual(veyraShipList(files, ['dovi.dll', 'avcodec-63.dll']), [
     'BUILD-INFO.json', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'avcodec-63.dll', 'dovi.dll', 'licenses/FFMPEG-COPYRIGHT.txt',
-    'licenses/capture/x.txt', 'shaders/a.dxil', 'shaders/dis/b.dxil', 'veyra-headless.exe',
+    'licenses/LIBDOVI-LICENSE.txt', 'licenses/capture/x.txt', 'shaders/a.dxil', 'shaders/dis/b.dxil', 'veyra-headless.exe',
   ]);
   assert.throws(() => veyraShipList(files.filter((f) => f !== 'veyra-headless.exe'), []), /veyra-headless\.exe/);
   assert.throws(() => veyraShipList(files.filter((f) => f !== 'LICENSE'), []), /LICENSE/);
   assert.throws(() => veyraShipList(files.filter((f) => !f.endsWith('.dxil')), []), /shader/);
   assert.throws(() => veyraShipList(files, ['libxess.dll']), /libxess\.dll.*XeSS/);
+});
+
+test('veyraShipList: every shipped DLL needs its licence text in the package; an unknown DLL fails', () => {
+  const base = ['veyra-headless.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'shaders/a.dxil'];
+  const all = ['avcodec-63.dll', 'avformat-63.dll', 'avutil-61.dll', 'swresample-7.dll', 'swscale-10.dll', 'dav1d.dll', 'z.dll', 'dovi.dll', 'vcruntime140.dll'];
+  const licences = ['licenses/FFMPEG-COPYRIGHT.txt', 'licenses/DAV1D-COPYRIGHT.txt', 'licenses/zlib/LICENSE.txt', 'licenses/LIBDOVI-LICENSE.txt'];
+  assert.equal(veyraShipList([...base, ...all, ...licences], all).length, base.length + all.length + licences.length);
+  for (const l of licences) {
+    assert.throws(() => veyraShipList([...base, ...all, ...licences.filter((x) => x !== l)], all), new RegExp(`has no ${l.replace(/[.\/]/g, '\\$&')}`));
+  }
+  assert.throws(() => veyraShipList([...base, 'libssl-3.dll'], ['libssl-3.dll']), /libssl-3\.dll, which has no known licence/);
+  assert.equal(licenceFor('VCRUNTIME140.dll'), 'THIRD_PARTY_NOTICES.md');
+  assert.equal(licenceFor('avfilter-12.dll'), null);
 });
 
 // ── the fork's run and artifact (untrusted API answers) ─────────────────────────────────────
@@ -373,6 +395,57 @@ test('veyra-watch.mjs: repo and decide read the pin; bad usage is exit 1, an unu
     assert.equal(run('write', 'x').status, 1);
     assert.equal(run('nope').status, 1);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('veyraBump: a certifried-headless-<commit> pin moves to any watcher release, like a run pin; other releases are ignored', () => {
+  const { runId, ...noRun } = GOOD;
+  const pin = { ...noRun, tag: 'certifried-headless-a64c3af' };
+  const list = [rel('certifried-headless-a64c3af'), rel('certifried-headless-0000000'), rel('certifried-v2.2.5-1')];
+  const b = veyraBump(pin, list);
+  assert.equal(b.bump, true);
+  assert.equal(b.tag, 'certifried-v2.2.5-1');
+  assert.match(b.reason, /certifried-v2\.2\.5-1 replaces certifried-headless-a64c3af/);
+  assert.equal(veyraBump(pin, [rel('certifried-headless-a64c3af')]).bump, false);
+});
+
+test('veyraSourceText: names the source tag and commit, the build, and every shipped third-party library with its licence', () => {
+  const { runId, ...noRun } = GOOD;
+  const pin = { ...noRun, tag: 'certifried-headless-a64c3af' };
+  const commit = 'a64c3af4e1ab10e5a7bfbaa6b087ebba7732e375';
+  const info = {
+    commit,
+    vcpkgCommit: '30ef65cad98f08e7197c9a1656fbd871bcb72f2d',
+    vcpkgPackages: [
+      'dav1d:x64-windows                                 1.5.4               dav1d is a new open-source AV1 decoder',
+      'ffmpeg:x64-windows                                9.0.2               A library to decode',
+      'ffmpeg[avcodec]:x64-windows                                           Build the avcodec library',
+      'zlib:x64-windows                                  1.3.2#2             A compression library',
+    ],
+    sdks: [{ name: 'libdovi 3.4.0 (dovi_tool 2.3.3)', repo: 'quietvoid/dovi_tool', commit: 'd1abe0e27ff2c7ab3339614d06db9f8a058af6b2' }],
+  };
+  const text = veyraSourceText(pin, info);
+  assert.match(text, /GPL-3\.0/);
+  assert.match(text, new RegExp(`https://github\\.com/xXDeath420Xx/Veyra-NRVideo/tree/certifried-headless-a64c3af \\(commit ${commit}\\)`));
+  assert.match(text, /releases\/tag\/certifried-headless-a64c3af/);
+  assert.match(text, /FFmpeg 9\.0\.2, LGPL-2\.1-or-later/);
+  assert.match(text, /dav1d 1\.5\.4/);
+  assert.match(text, /zlib 1\.3\.2/);
+  assert.match(text, /libdovi 3\.4\.0/);
+  assert.match(text, /vcruntime140\.dll/);
+  assert.match(text, /30ef65cad98f08e7197c9a1656fbd871bcb72f2d/);
+  assert.match(text, /No NVIDIA/);
+  assert.ok(text.endsWith('\r\n') && !/[^\r]\n/.test(text), 'CRLF lines');
+  // A headless tag names its commit: the package must have been built from it.
+  assert.throws(() => veyraSourceText(pin, { ...info, commit: 'b'.repeat(40) }), /built from b{40}, not the commit certifried-headless-a64c3af names/);
+  // The fork writes sdks as its sdk-manifest.json object: {"sdks": [...]}.
+  assert.equal(veyraSourceText(pin, { ...info, sdks: { sdks: info.sdks } }), text);
+  // Run pins link the commit itself.
+  assert.match(veyraSourceText(GOOD, info), new RegExp(`/tree/${commit}\r\n`));
+  // A package without one of the libraries' versions is refused rather than described wrongly.
+  assert.throws(() => veyraSourceText(pin, { ...info, vcpkgPackages: info.vcpkgPackages.slice(1) }), /dav1d/);
+  assert.throws(() => veyraSourceText(pin, { ...info, sdks: [] }), /libdovi/);
+  assert.throws(() => veyraSourceText(pin, { ...info, sdks: { sdks: 'x' } }), /libdovi/);
+  assert.throws(() => veyraSourceText(pin, { ...info, commit: 'x' }), /commit/);
 });
 
 test('veyraBump: a run pin moves to any fork release; a tag pin only to a newer one; checks the zip and its digest', () => {

@@ -42,7 +42,8 @@
 //                          and then on every such DLL (API sets ignored); they must not be Qt, NVIDIA (NGX/DLSS),
 //                          FidelityFX or XeSS runtimes (veyra-lib.mjs forbiddenRuntime), and nothing may link Qt
 //   shaders/**/*.dxil      its compiled shaders (RuntimePaths.cpp looks for shaders\ next to the exe)
-//   LICENSE, THIRD_PARTY_NOTICES.md, licenses/**, BUILD-INFO.json, and SOURCE.txt (written here: fork, commit, build)
+//   LICENSE, THIRD_PARTY_NOTICES.md, licenses/**, BUILD-INFO.json, and SOURCE.txt (written here: the source tag and
+//                          commit, the build, and each shipped third-party library with its licence; veyraSourceText)
 // The zip comes from the fork's release (tag pin) or its CI artifact (run pin, needs GH_TOKEN; `gh auth token` locally)
 // and must have the pin's sha256 before anything in it is used; any mismatch stops the build.
 //   node certifried/build/engine.mjs --test --veyra <veyra-headless dir>
@@ -68,7 +69,7 @@ import {
   readFlatTarGz, zipNames, pluginSources, packageBin,
 } from './engine-lib.mjs';
 import {
-  parseVeyraPin, parseDependents, dllClosure, veyraShipList, forbiddenRuntime, fetchVeyraZip, extractZip, VEYRA_EXE,
+  parseVeyraPin, parseDependents, dllClosure, veyraShipList, forbiddenRuntime, fetchVeyraZip, extractZip, veyraSourceText, VEYRA_EXE,
 } from './veyra-lib.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -342,16 +343,7 @@ async function buildVeyra(pin, dest, dl, work) {
     mkdirSync(dirname(join(dest, f)), { recursive: true });
     copyFileSync(join(root, f), join(dest, f));
   }
-  const build = pin.runId ? `https://github.com/${pin.repo}/actions/runs/${pin.runId}` : `https://github.com/${pin.repo}/releases/tag/${pin.tag}`;
-  writeFileSync(join(dest, 'SOURCE.txt'), [
-    `${VEYRA_EXE} is a modified build of Veyra, a separate program licensed under the GPL-3.0 (see LICENSE).`,
-    'CertiFried Studio starts it to show Veyra\'s output; it is not part of CertiFried Studio\'s own code.',
-    `Source code: https://github.com/${pin.repo}/tree/${info.commit}`,
-    `Built by:    ${build}`,
-    `Package:     ${pin.asset} (sha256 ${pin.sha256})`,
-    'No NVIDIA (NGX, DLSS), AMD FidelityFX or Intel XeSS runtime is included.',
-    '',
-  ].join('\r\n'));
+  writeFileSync(join(dest, 'SOURCE.txt'), veyraSourceText(pin, info));
   rmSync(x, { recursive: true, force: true });
   log(`veyra-headless: ${pin.repo} ${pin.runId ? `run ${pin.runId}` : pin.tag}, commit ${info.commit}`);
   log(`veyra-headless: ${VEYRA_EXE} links from its folder: ${closure.ship.join(', ')}`);

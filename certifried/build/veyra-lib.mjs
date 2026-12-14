@@ -2,10 +2,12 @@
 // (certifried/build/veyra-watch.mjs). Network access only through the fetch passed in.
 //
 // certifried/engine/veyra-pin.json names one build of the owner's Veyra fork (a separate GPL-3.0 program):
-//   {"repo": "<owner>/<name>", "runId": <n> | "tag": "certifried-v<x.y.z>-<n>", "asset": "<name>.zip", "sha256": "<hex>"}
+//   {"repo": "<owner>/<name>", "runId": <n> | "tag": "<tag>", "asset": "<name>.zip", "sha256": "<hex>"}
 // runId: the zip inside the "veyra-windows-ci-no-gpu-runtimes" artifact of that green run of the fork's
 //        .github/workflows/windows-build.yml (artifacts need a GitHub token to download, and expire).
-// tag:   the zip asset of that fork prerelease (published by the fork's certifried-veyra-watch.yaml).
+// tag:   the zip asset of that fork prerelease: certifried-v<x.y.z>-<n> (published by the fork's
+//        certifried-veyra-watch.yaml), or certifried-headless-<commit> (a windows-build.yml run of the commit that tag
+//        names, published by hand; Task 5.3c). Release assets need no token and do not expire.
 // sha256 is the digest of the zip itself; it is the trust anchor, checked before anything in it is used.
 import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, renameSync, copyFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -24,6 +26,7 @@ const HEX40 = /^[0-9a-f]{40}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const REPO = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
 const FORK_TAG = /^certifried-v(\d{1,4})\.(\d{1,4})\.(\d{1,4})-(\d{1,6})$/;
+const HEADLESS_TAG = /^certifried-headless-([0-9a-f]{7,40})$/;
 const ASSET = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,150}\.zip$/;
 
 // A value from an API answer, safe to put in a message.
@@ -46,8 +49,8 @@ export function parseVeyraPin(o) {
   if (o.runId !== undefined && !(typeof o.runId === 'number' && Number.isSafeInteger(o.runId) && o.runId > 0)) {
     throw new Error(`veyra pin: runId must be a positive whole number, got ${show(o.runId)}`);
   }
-  if (o.tag !== undefined && !(typeof o.tag === 'string' && FORK_TAG.test(o.tag))) {
-    throw new Error(`veyra pin: tag must be certifried-v<x.y.z>-<n>, got ${show(o.tag)}`);
+  if (o.tag !== undefined && !(typeof o.tag === 'string' && (FORK_TAG.test(o.tag) || HEADLESS_TAG.test(o.tag)))) {
+    throw new Error(`veyra pin: tag must be certifried-v<x.y.z>-<n> or certifried-headless-<commit>, got ${show(o.tag)}`);
   }
   if (typeof o.asset !== 'string' || !ASSET.test(o.asset)) throw new Error(`veyra pin: asset must be a plain .zip file name, got ${show(o.asset)}`);
   if (typeof o.sha256 !== 'string' || !HEX64.test(o.sha256)) throw new Error('veyra pin: sha256 must be 64 lowercase hex characters');
@@ -134,6 +137,20 @@ export function dllClosure(root, depsOf, folder) {
   return { ship: [...ship].sort(), outside: [...outside].sort() };
 }
 
+// The licence text each DLL the app ships needs (SOURCE.txt names them). A DLL not listed here fails the build until its
+// licence is checked and added, so nothing third-party ships without its licence text.
+const LICENCE_FOR = [
+  [/^(avcodec|avformat|avutil|swresample|swscale)-\d+\.dll$/i, 'licenses/FFMPEG-COPYRIGHT.txt'],
+  [/^dav1d\.dll$/i, 'licenses/DAV1D-COPYRIGHT.txt'],
+  [/^z\.dll$/i, 'licenses/zlib/LICENSE.txt'],
+  [/^dovi\.dll$/i, 'licenses/LIBDOVI-LICENSE.txt'],
+  [/^vcruntime140(_1)?\.dll$/i, 'THIRD_PARTY_NOTICES.md'],
+];
+export function licenceFor(dll) {
+  for (const [re, file] of LICENCE_FOR) if (re.test(dll)) return file;
+  return null;
+}
+
 // Package-relative paths (forward slashes) of the Veyra package that the app ships under veyra-headless\: the exe, the
 // DLLs it links from its folder, its compiled shaders (RuntimePaths.cpp shaderDirectory(): shaders\ next to the exe) and
 // the licence texts (GPL-3.0 and the DLLs' licences). Nothing else: no Qt front end, no virtual camera, no installers.
@@ -150,6 +167,9 @@ export function veyraShipList(files, closureShip) {
     const why = forbiddenRuntime(d);
     if (why) throw new Error(`would ship ${d} (${why})`);
     need(d);
+    const licence = licenceFor(d);
+    if (!licence) throw new Error(`${VEYRA_EXE} links ${d}, which has no known licence text (add it to LICENCE_FOR in veyra-lib.mjs once checked)`);
+    if (!have.has(licence)) throw new Error(`the Veyra package ships ${d} but has no ${licence}`);
   }
   for (const f of files) {
     if (f === 'THIRD_PARTY_NOTICES.md' || f === 'BUILD-INFO.json' || f.startsWith('licenses/') || /^shaders\/.+\.dxil$/i.test(f)) out.add(f);
@@ -305,6 +325,62 @@ export async function fetchVeyraZip(pinIn, { fetchImpl = fetch, token, cacheDir,
   }
 }
 
+// ── SOURCE.txt ──────────────────────────────────────────────────────────────────────────────
+
+// The version vcpkg lists for a package ("zlib:x64-windows   1.3.2#2   ..." -> "1.3.2").
+function vcpkgVersion(info, name) {
+  const lines = Array.isArray(info.vcpkgPackages) ? info.vcpkgPackages : [];
+  for (const line of lines) {
+    const m = typeof line === 'string' ? /^([a-z0-9-]+):x64-windows\s+([0-9][0-9A-Za-z.+-]{0,30}?)(?:#\d+)?\s/.exec(line) : null;
+    if (m && m[1] === name) return m[2];
+  }
+  throw new Error(`BUILD-INFO.json lists no ${name} version (vcpkgPackages); SOURCE.txt cannot describe the shipped ${name}`);
+}
+
+// SOURCE.txt for <app>\veyra-headless\ (GPL-3.0 section 6 for Veyra, LGPL-2.1 section 6 for FFmpeg): where the exact
+// source is, how the package was built, and which third-party libraries ship next to it under which licence. `info` is
+// the package's BUILD-INFO.json (inside the digest-pinned zip). Throws rather than describe a package wrongly.
+export function veyraSourceText(pinIn, info) {
+  const pin = parseVeyraPin(pinIn);
+  plainObject(info, 'BUILD-INFO.json');
+  if (typeof info.commit !== 'string' || !HEX40.test(info.commit)) throw new Error('BUILD-INFO.json has no commit');
+  const headless = pin.tag ? HEADLESS_TAG.exec(pin.tag) : null;
+  if (headless && !info.commit.startsWith(headless[1])) throw new Error(`${pin.asset} was built from ${info.commit}, not the commit ${pin.tag} names`);
+  const ffmpeg = vcpkgVersion(info, 'ffmpeg');
+  const dav1d = vcpkgVersion(info, 'dav1d');
+  const zlib = vcpkgVersion(info, 'zlib');
+  // sdks is the fork's C:\sdk-manifest.json: {"sdks": [{name, repo, commit}, ...]} (a bare array is accepted too).
+  const sdkList = Array.isArray(info.sdks) ? info.sdks : Array.isArray(info.sdks?.sdks) ? info.sdks.sdks : [];
+  const doviSdk = sdkList.find((x) => x && typeof x.name === 'string' && /^libdovi \d/.test(x.name));
+  const dovi = doviSdk ? /^libdovi (\d{1,4}\.\d{1,4}\.\d{1,4})/.exec(doviSdk.name) : null;
+  if (!dovi) throw new Error('BUILD-INFO.json names no libdovi version (sdks); SOURCE.txt cannot describe the shipped dovi.dll');
+  const doviCommit = typeof doviSdk.commit === 'string' && HEX40.test(doviSdk.commit) ? ` at ${doviSdk.commit}` : '';
+  if (typeof info.vcpkgCommit !== 'string' || !HEX40.test(info.vcpkgCommit)) throw new Error('BUILD-INFO.json has no vcpkgCommit');
+  const fork = `https://github.com/${pin.repo}`;
+  const source = pin.tag ? `${fork}/tree/${pin.tag} (commit ${info.commit})` : `${fork}/tree/${info.commit}`;
+  const build = pin.runId ? `${fork}/actions/runs/${pin.runId}` : `${fork}/releases/tag/${pin.tag}`;
+  return [
+    `${VEYRA_EXE} is a modified build of Veyra, a separate program licensed under the GPL-3.0 (see LICENSE).`,
+    'CertiFried Studio starts it to show Veyra\'s output; it is not part of CertiFried Studio\'s own code.',
+    `Source code: ${source}`,
+    `Built by:    ${build} (the fork's .github/workflows/windows-build.yml)`,
+    `Package:     ${pin.asset} (sha256 ${pin.sha256})`,
+    '',
+    'Third-party libraries in this folder (licence texts in licenses\\ and THIRD_PARTY_NOTICES.md, exact build in BUILD-INFO.json):',
+    `  avcodec, avformat, avutil, swresample, swscale: FFmpeg ${ffmpeg}, LGPL-2.1-or-later, built without GPL or nonfree`,
+    `    parts (licenses\\FFMPEG-COPYRIGHT.txt). Built by vcpkg ${info.vcpkgCommit} with the patches and recipe in the`,
+    `    source code above (scripts/ffmpeg, scripts/ci/make-ffmpeg-overlay.py); upstream https://github.com/FFmpeg/FFmpeg/tree/n${ffmpeg}.`,
+    '    You may replace these DLLs with your own build of the same FFmpeg version.',
+    `  dav1d.dll: dav1d ${dav1d}, BSD-2-Clause and the notices in licenses\\DAV1D-COPYRIGHT.txt.`,
+    `  z.dll: zlib ${zlib}, zlib licence (licenses\\zlib\\LICENSE.txt).`,
+    `  dovi.dll: libdovi ${dovi[1]} (quietvoid/dovi_tool${doviCommit}), MIT (licenses\\LIBDOVI-LICENSE.txt).`,
+    '  vcruntime140.dll: Microsoft Visual C++ runtime, Microsoft Distributable Code (THIRD_PARTY_NOTICES.md).',
+    '',
+    'No NVIDIA (NGX, DLSS), AMD FidelityFX or Intel XeSS runtime is included; they are loaded from your own Veyra install.',
+    '',
+  ].join('\r\n');
+}
+
 // ── the app's watcher: is there a newer fork prerelease? ────────────────────────────────────
 
 export function compareForkTags(a, b) {
@@ -329,13 +405,14 @@ export function latestForkRelease(releases) {
   return best;
 }
 
-// Whether the pin should move to the newest fork release, and to what. A run pin moves to any fork release (releases
-// are published only after a green build of a synced upstream tag); a tag pin only to a newer tag.
+// Whether the pin should move to the newest fork release, and to what. A run pin or a certifried-headless-<commit> pin
+// moves to any watcher release (those are published only after a green build of certifried synced onto an upstream tag);
+// a watcher tag pin only to a newer tag.
 export function veyraBump(pinIn, releases) {
   const pin = parseVeyraPin(pinIn);
   const latest = latestForkRelease(releases);
   if (!latest) return { bump: false, reason: `no certifried-v<x.y.z>-<n> release in ${pin.repo}` };
-  if (pin.tag) {
+  if (pin.tag && FORK_TAG.test(pin.tag)) {
     const c = compareForkTags(latest.tag, pin.tag);
     if (c === 0) return { bump: false, reason: `up to date: the pin is ${pin.tag}, the newest fork release` };
     if (c < 0) return { bump: false, reason: `the pin ${pin.tag} is newer than the newest fork release ${latest.tag}` };
@@ -345,5 +422,6 @@ export function veyraBump(pinIn, releases) {
   const m = typeof zips[0].digest === 'string' ? /^sha256:([0-9a-f]{64})$/.exec(zips[0].digest) : null;
   if (!m) throw new Error(`fork release ${latest.tag}: ${show(zips[0].name)} has no sha256 digest`);
   const next = parseVeyraPin({ repo: pin.repo, tag: latest.tag, asset: zips[0].name, sha256: m[1] });
-  return { bump: true, ...next, reason: pin.tag ? `${next.tag} is newer than ${pin.tag}` : `${next.tag} replaces run ${pin.runId}` };
+  const reason = pin.tag && FORK_TAG.test(pin.tag) ? `${next.tag} is newer than ${pin.tag}` : `${next.tag} replaces ${pin.tag ?? `run ${pin.runId}`}`;
+  return { bump: true, ...next, reason };
 }
