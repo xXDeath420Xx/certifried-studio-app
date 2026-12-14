@@ -243,24 +243,53 @@ export function extractZip(zip, dir) {
 // The URL without its query (a signed download URL's signature stays out of logs).
 const shown = (url) => { try { const u = new URL(url); return `${u.origin}${u.pathname}`; } catch { return '(bad URL)'; } };
 
-async function download(fetchImpl, url, dest, { headers, maxBytes }) {
+// A network failure's own words: Node's fetch says only "fetch failed" and keeps the reason in `cause`.
+const why = (e) => {
+  const c = e?.cause;
+  const inner = c ? ` (${[c.code, c.message].filter(Boolean).join(': ').slice(0, 200)})` : '';
+  return `${String(e?.message ?? e).slice(0, 200)}${inner}`;
+};
+
+// HTTP answers and size caps are final; a dropped connection or a server error (5xx) is tried again.
+class FinalError extends Error {}
+const DOWNLOAD_ATTEMPTS = 3;
+
+async function downloadOnce(fetchImpl, url, dest, { headers, maxBytes }) {
   const res = await fetchImpl(url, headers ? { redirect: 'follow', headers } : { redirect: 'follow' });
-  if (!res.ok || !res.body) throw new Error(`download failed: ${shown(url)}: HTTP ${res.status}`);
+  if (!res.ok || !res.body) {
+    const msg = `download failed: ${shown(url)}: HTTP ${res.status}`;
+    throw res.status >= 500 ? new Error(msg) : new FinalError(msg);
+  }
   const len = Number(res.headers.get('content-length'));
-  if (len > maxBytes) throw new Error(`download ${shown(url)}: ${len} bytes (at most ${maxBytes})`);
+  if (len > maxBytes) throw new FinalError(`download ${shown(url)}: ${len} bytes (at most ${maxBytes})`);
   let n = 0;
   const cap = new Transform({
     transform(chunk, _enc, cb) {
       n += chunk.length;
-      if (n > maxBytes) cb(new Error(`download ${shown(url)}: more than ${maxBytes} bytes`)); else cb(null, chunk);
+      if (n > maxBytes) cb(new FinalError(`download ${shown(url)}: more than ${maxBytes} bytes`)); else cb(null, chunk);
     },
   });
   await pipeline(Readable.fromWeb(res.body), cap, createWriteStream(dest));
 }
 
+// Up to DOWNLOAD_ATTEMPTS tries (each rewrites dest from the start), `retryDelayMs` apart (doubling).
+async function download(fetchImpl, url, dest, opts) {
+  const { retryDelayMs = 5000, log = () => {} } = opts;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await downloadOnce(fetchImpl, url, dest, opts);
+    } catch (e) {
+      if (e instanceof FinalError) throw new Error(e.message);
+      if (attempt >= DOWNLOAD_ATTEMPTS) throw new Error(`download ${shown(url)}: ${why(e)} after ${attempt} attempts`);
+      log(`download ${shown(url)}: attempt ${attempt} of ${DOWNLOAD_ATTEMPTS} failed: ${why(e)}; trying again`);
+      await new Promise((r) => setTimeout(r, retryDelayMs * 2 ** (attempt - 1)));
+    }
+  }
+}
+
 // Fetches the pinned zip into cacheDir/<sha256> (reused when its digest is right) and returns {file, commit}; commit is
 // the fork commit the run built (run pins, when downloaded now), else null. workDir must not exist; it is removed.
-export async function fetchVeyraZip(pinIn, { fetchImpl = fetch, token, cacheDir, workDir, maxBytes = MAX_ZIP_BYTES, log = () => {} }) {
+export async function fetchVeyraZip(pinIn, { fetchImpl = fetch, token, cacheDir, workDir, maxBytes = MAX_ZIP_BYTES, log = () => {}, retryDelayMs = 5000 }) {
   const pin = parseVeyraPin(pinIn);
   const cached = join(cacheDir, pin.sha256);
   if (existsSync(cached)) {
@@ -275,7 +304,7 @@ export async function fetchVeyraZip(pinIn, { fetchImpl = fetch, token, cacheDir,
     if (pin.tag) {
       file = join(workDir, pin.asset);
       log(`download ${veyraReleaseUrl(pin)}`);
-      await download(fetchImpl, veyraReleaseUrl(pin), file, { maxBytes });
+      await download(fetchImpl, veyraReleaseUrl(pin), file, { maxBytes, retryDelayMs, log });
     } else {
       if (!token) throw new Error('veyra-pin.json names a workflow run: its artifact needs a GitHub token in GH_TOKEN to download (any token reads a public repository), or pin a fork release tag');
       const headers = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'certifried-build' };
@@ -298,7 +327,7 @@ export async function fetchVeyraZip(pinIn, { fetchImpl = fetch, token, cacheDir,
       try { url = new URL(location); } catch { throw new Error(`artifact ${art.id}: bad redirect`); }
       if (url.protocol !== 'https:') throw new Error(`artifact ${art.id}: redirect is not https`);
       const outer = join(workDir, 'artifact.zip');
-      await download(fetchImpl, url.href, outer, { maxBytes });
+      await download(fetchImpl, url.href, outer, { maxBytes, retryDelayMs, log });
       if (art.sha256) {
         const got = await sha256File(outer);
         if (got !== art.sha256) throw new Error(`artifact ${art.id}: downloaded sha256 ${got} is not the API's ${art.sha256}`);

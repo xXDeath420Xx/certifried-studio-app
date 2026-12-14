@@ -318,6 +318,34 @@ test('fetchVeyraZip: a tag pin fetches the release asset without a token; a wron
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('fetchVeyraZip: a dropped connection is retried (3 attempts in all) and its cause is reported; an HTTP 404 is not retried', async () => {
+  const dir = tmp('cf-veyra-');
+  try {
+    const data = Buffer.from('release zip');
+    const { runId, ...noRun } = GOOD;
+    const pin = { ...noRun, tag: 'certifried-headless-a64c3af', sha256: sha(data) };
+    const dropped = () => new TypeError('fetch failed', { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) });
+    const real = fakeGitHub({ artifactZip: null, inner: { pin, data } }).fetchImpl;
+    let n = 0;
+    const flaky = (url, opts) => (++n <= 2 ? Promise.reject(dropped()) : real(url, opts));
+    const logs = [];
+    const got = await fetchVeyraZip(pin, { fetchImpl: flaky, cacheDir: join(dir, 'cache'), workDir: join(dir, 'work'), retryDelayMs: 0, log: (l) => logs.push(l) });
+    assert.deepEqual(readFileSync(got.file), data);
+    assert.equal(n, 3);
+    assert.ok(logs.some((l) => /attempt 1 of 3 failed: fetch failed \(ECONNRESET: read ECONNRESET\)/.test(l)), logs.join('\n'));
+    let m = 0;
+    await assert.rejects(
+      fetchVeyraZip(pin, { fetchImpl: () => { m++; return Promise.reject(dropped()); }, cacheDir: join(dir, 'c2'), workDir: join(dir, 'w2'), retryDelayMs: 0 }),
+      /fetch failed \(ECONNRESET: read ECONNRESET\) after 3 attempts/);
+    assert.equal(m, 3);
+    let k = 0;
+    const gone = () => { k++; return Promise.resolve(new Response('no', { status: 404 })); };
+    await assert.rejects(fetchVeyraZip(pin, { fetchImpl: gone, cacheDir: join(dir, 'c3'), workDir: join(dir, 'w3'), retryDelayMs: 0 }), /HTTP 404/);
+    assert.equal(k, 1);
+    assert.ok(!existsSync(join(dir, 'w2')) && !existsSync(join(dir, 'w3')));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('fetchVeyraZip: refuses a red run, a missing token, an artifact digest mismatch, a SHA256SUMS mismatch, an oversized download',
   { skip: !haveTar && 'needs Windows tar.exe' }, async () => {
     const dir = tmp('cf-veyra-');
