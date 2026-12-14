@@ -78,7 +78,7 @@ If the chosen device is unplugged or stops working while a sound plays, the soun
 
 The **Performance** dock watches the stream and the PC while you use the app:
 
-- A coloured status line: green when all is well, amber when something is holding the stream back, red when the stream or recording is losing frames.
+- A coloured status line: green when all is well, amber when something may hold the stream back, red when something needs attention now. It says "Frames are being lost" only when frames really are (late frames, a skipping encoder or dropped network frames). A graphics card that warms up when a game starts is normal and is not reported; it is reported when it gets close to its limit and keeps climbing, and as red once it reaches the limit.
 - What is wrong, in plain words, and a button for each fix that can help. A fix that needs the stream or recording stopped says "Available after you stop." while you are live.
 - Windows checks (hardware-accelerated GPU scheduling, Game Mode, Game Bar, power and Storage Sense), each with a button that opens the right Windows settings page. The app never changes Windows settings itself.
 - A line about the PC and its live numbers.
@@ -87,7 +87,7 @@ If frames are late because a game takes the graphics card, the dock may offer **
 
 The **Tools > Performance guard** menu has:
 
-- **Auto-fix while live**: applies only the fixes that are safe while live, one step every 30 seconds while a problem lasts, and undoes them after 5 minutes without problems. It is off until you turn it on.
+- **Auto-fix while live**: while you are live it does only two things by itself: it lowers the stream bitrate and hides the sources you marked "Optional when the PC is struggling", one step every 30 seconds while a problem lasts, and undoes them after 5 minutes without problems. It never changes your browser overlays or your video settings; those fixes stay buttons you press yourself. It is off until you turn it on.
 - **Third-party plugins...**: the plugins that did not come with the app, and any that were named in a recent crash.
 
 **A scene uses a plugin you turned off.** If you turned a plugin off in **Tools > Plugin Manager** and a scene uses it, the app tells you when the scene collection loads, for example: "Scene 'Gaming' uses Move Transition, which is turned off. Turn it back on in Tools → Plugin Manager." Nothing is turned on or off for you.

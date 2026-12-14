@@ -144,8 +144,9 @@ void StatusDock::setAutoOn(bool on)
 {
 	autoOn_ = on;
 	auto_->setText(
-		on ? QStringLiteral("Auto-fix while live is on: it applies the live-safe fixes by itself and undoes "
-				    "them after 5 minutes without problems (Tools > Performance guard).")
+		on ? QStringLiteral("Auto-fix while live is on: by itself it only lowers the stream bitrate and hides "
+				    "the sources you marked optional, and undoes that after 5 minutes without "
+				    "problems (Tools > Performance guard).")
 		   : QStringLiteral("Auto-fix while live is off (Tools > Performance guard)."));
 }
 
@@ -160,7 +161,7 @@ void StatusDock::update(const std::shared_ptr<const MonitorSnapshot> &snap)
 		const bool sampling = snap_ && snap_->seq > 0;
 		status_->setText(QStringLiteral("<span style=\"color:%1\">&#9679;</span> %2")
 					 .arg(QString::fromUtf8(dotColor(level)),
-					      sampling ? QString::fromUtf8(statusText(level)).toHtmlEscaped()
+					      sampling ? QString::fromUtf8(statusText(findings)).toHtmlEscaped()
 						       : QStringLiteral("Starting the performance check...")));
 
 		if (sampling) {

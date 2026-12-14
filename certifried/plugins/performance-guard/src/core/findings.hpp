@@ -63,6 +63,8 @@ public:
 	size_t size() const { return entries_.size(); }
 	std::optional<double> newest() const;
 	std::optional<double> minimum() const; // lowest temperature kept (the last 10 minutes)
+	// The newest reading taken at least `seconds` before the newest one; nullopt when the history is not that long.
+	std::optional<double> before(double seconds) const;
 
 private:
 	struct Entry {
@@ -121,6 +123,11 @@ struct AnalyzeContext {
 inline constexpr double kHotNvidiaC = 83.0;
 inline constexpr double kHotOtherC = 90.0;
 inline constexpr double kHotRiseC = 8.0;
+// Final review I2: the rise rule counts only near the limit (the newest reading at most kHotRiseNearC below it) and
+// while the temperature is still climbing (above the reading kHotClimbSeconds earlier), so a GPU warming from idle to a
+// normal game load is no finding. A rise alone is a Warning; Critical stays for the absolute limit.
+inline constexpr double kHotRiseNearC = 10.0;
+inline constexpr double kHotClimbSeconds = 60.0;
 
 // Findings in a fixed order: render_lag, encode_overload, network_drop, gpu_saturated, vram_pressure, gpu_hot,
 // many_browser_sources. Only the newest kWindowSamples samples count; a shorter window works the same way (a finding

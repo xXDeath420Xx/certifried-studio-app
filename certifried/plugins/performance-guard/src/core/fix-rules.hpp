@@ -35,6 +35,12 @@ std::optional<FixId> fixFromId(std::string_view id);
 // browser_fps_cap). The others change the profile's encoder or video settings and need the outputs stopped.
 bool isLiveSafe(FixId fix);
 
+// Final review I1 (spec 8: while live the guard by itself only adjusts the bitrate, hides the sources the person marked
+// optional, and warns): the fixes auto mode may apply, lower_bitrate_10 and hide_optional_sources. browser_fps_cap stays
+// live-safe for the person's own Apply, but auto mode never applies it (every overlay reloads, and it changes sources
+// nobody marked optional).
+bool isAutoAllowed(FixId fix);
+
 // The brief's rule: a fix that is not live-safe is never applied while live. `live` is the caller's "an output is
 // running" (at least obs_frontend_streaming_active() || obs_frontend_recording_active()).
 bool canApply(FixId fix, bool live);
@@ -117,7 +123,8 @@ private:
 
 // ---- Auto mode --------------------------------------------------------------------------------------------------------
 
-// Opt-in (Tools > Performance guard > Auto-fix while live, default off). Applies only live-safe fixes, one step per 30 s
+// Opt-in (Tools > Performance guard > Auto-fix while live, default off). Applies only isAutoAllowed fixes (lower the
+// bitrate, hide optional sources; final review I1), one step per 30 s
 // while a warning or critical finding persists while live, and reverts its own fixes in reverse order after 5 minutes
 // clean. "Clean" is "no warning or critical finding while live": info findings (many_browser_sources) never trigger a
 // step and never hold a revert back; once the stream and recording stop, the 5 minutes run too. Turning it off reverts
@@ -161,7 +168,12 @@ private:
 enum class StatusLevel { Green, Amber, Red };
 // No finding (or info only): green; any warning: amber; any critical: red.
 StatusLevel statusLevel(const std::vector<Finding> &findings);
-const char *statusText(StatusLevel level);
+// Final review I2: the text follows the findings, not only the colour. "Frames are being lost" only when frames really
+// are (a render_lag, encode_overload or network_drop warning or critical); otherwise a red or amber line says something
+// needs attention or may hold the stream back (gpu_hot, vram_pressure, gpu_saturated alone lose no frames).
+inline constexpr const char *kStatusLosingFrames = "Frames are being lost. See below.";
+bool losingFrames(const std::vector<Finding> &findings);
+const char *statusText(const std::vector<Finding> &findings);
 
 // ---- performance_guard_latest (ruling R6) -----------------------------------------------------------------------------
 //

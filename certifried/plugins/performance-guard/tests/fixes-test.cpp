@@ -289,15 +289,15 @@ static void autoOneStepPer30s()
 {
 	AutoMode a;
 	a.enable();
-	const std::vector<Finding> f{encodeOverload(), vramBrowsers()};
+	const std::vector<Finding> f{encodeOverload(), renderLag()};
 	// Not-live-safe fixes (switch_encoder, lower_output_res, lower_fps) are skipped.
 	CHECK(a.tick(0, true, f, all()).empty());
 	CHECK((a.tick(30, true, f, all()) == std::vector<Action>{{Kind::Apply, FixId::LowerBitrate10}}));
 	CHECK(a.tick(45, true, f, all()).empty());
 	CHECK(a.tick(59.9, true, f, all()).empty());
-	CHECK((a.tick(60, true, f, all()) == std::vector<Action>{{Kind::Apply, FixId::BrowserFpsCap}}));
+	CHECK((a.tick(60, true, f, all()) == std::vector<Action>{{Kind::Apply, FixId::HideOptionalSources}}));
 	CHECK(a.tick(90, true, f, all()).empty());
-	CHECK((a.applied() == std::vector<FixId>{FixId::LowerBitrate10, FixId::BrowserFpsCap}));
+	CHECK((a.applied() == std::vector<FixId>{FixId::LowerBitrate10, FixId::HideOptionalSources}));
 }
 
 static void autoOnlyWhileLive()
@@ -316,7 +316,7 @@ static void autoRevertOrder()
 {
 	AutoMode a;
 	a.enable();
-	const std::vector<Finding> f{encodeOverload(), vramBrowsers()};
+	const std::vector<Finding> f{encodeOverload(), renderLag()};
 	a.tick(0, true, f, all());
 	a.tick(30, true, f, all());
 	a.tick(60, true, f, all());
@@ -325,7 +325,7 @@ static void autoRevertOrder()
 	CHECK(a.tick(100, true, {}, all()).empty());
 	CHECK(a.tick(399, true, {}, all()).empty());
 	CHECK((a.tick(400, true, {}, all()) ==
-	       std::vector<Action>{{Kind::Revert, FixId::BrowserFpsCap}, {Kind::Revert, FixId::LowerBitrate10}}));
+	       std::vector<Action>{{Kind::Revert, FixId::HideOptionalSources}, {Kind::Revert, FixId::LowerBitrate10}}));
 	CHECK(a.applied().empty());
 	CHECK(a.tick(1000, true, {}, all()).empty());
 }
@@ -359,12 +359,12 @@ static void autoDisableReverts()
 {
 	AutoMode a;
 	a.enable();
-	const std::vector<Finding> f{encodeOverload(), vramBrowsers()};
+	const std::vector<Finding> f{encodeOverload(), renderLag()};
 	a.tick(0, true, f, all());
 	a.tick(30, true, f, all());
 	a.tick(60, true, f, all());
 	CHECK((a.disable() ==
-	       std::vector<Action>{{Kind::Revert, FixId::BrowserFpsCap}, {Kind::Revert, FixId::LowerBitrate10}}));
+	       std::vector<Action>{{Kind::Revert, FixId::HideOptionalSources}, {Kind::Revert, FixId::LowerBitrate10}}));
 	CHECK(!a.enabled());
 	CHECK(a.applied().empty());
 	CHECK(a.tick(90, true, f, all()).empty());
@@ -375,42 +375,42 @@ static void autoPossibleAndForget()
 {
 	AutoMode a;
 	a.enable();
-	const std::vector<Finding> f{encodeOverload(), vramBrowsers()};
+	const std::vector<Finding> f{encodeOverload(), renderLag()};
 	// lower_bitrate_10 not possible (not streaming, or no dynamic bitrate): the next live-safe fix.
 	auto noBitrate = [](FixId x) {
 		return x != FixId::LowerBitrate10;
 	};
 	a.tick(0, true, f, noBitrate);
-	CHECK((a.tick(30, true, f, noBitrate) == std::vector<Action>{{Kind::Apply, FixId::BrowserFpsCap}}));
+	CHECK((a.tick(30, true, f, noBitrate) == std::vector<Action>{{Kind::Apply, FixId::HideOptionalSources}}));
 	CHECK(a.tick(60, true, f, noBitrate).empty());
 
 	// Undone by hand: auto mode no longer owns it and never reverts it; it may apply it again later.
-	a.forget(FixId::BrowserFpsCap);
+	a.forget(FixId::HideOptionalSources);
 	CHECK(a.applied().empty());
-	CHECK((a.tick(90, true, f, noBitrate) == std::vector<Action>{{Kind::Apply, FixId::BrowserFpsCap}}));
+	CHECK((a.tick(90, true, f, noBitrate) == std::vector<Action>{{Kind::Apply, FixId::HideOptionalSources}}));
 
 	// A failed apply is not tried again while the problem lasts...
-	a.forget(FixId::BrowserFpsCap, true);
+	a.forget(FixId::HideOptionalSources, true);
 	CHECK(a.tick(120, true, f, noBitrate).empty());
 	CHECK(a.tick(500, true, f, noBitrate).empty());
 	// ...and is tried again once the findings cleared and came back.
 	CHECK(a.tick(510, true, {}, noBitrate).empty());
 	CHECK(a.tick(520, true, f, noBitrate).empty());
-	CHECK((a.tick(550, true, f, noBitrate) == std::vector<Action>{{Kind::Apply, FixId::BrowserFpsCap}}));
+	CHECK((a.tick(550, true, f, noBitrate) == std::vector<Action>{{Kind::Apply, FixId::HideOptionalSources}}));
 }
 
 static void autoStepSpacing()
 {
 	AutoMode a;
 	a.enable();
-	const std::vector<Finding> f{encodeOverload(), vramBrowsers()};
+	const std::vector<Finding> f{encodeOverload(), renderLag()};
 	a.tick(0, true, f, all());
 	CHECK(a.tick(30, true, f, all()).size() == 1);
 	// Cleared at 40, back at 45: 30 s from 45 (75), and at least 30 s after the last step.
 	CHECK(a.tick(40, true, {}, all()).empty());
 	CHECK(a.tick(45, true, f, all()).empty());
 	CHECK(a.tick(74, true, f, all()).empty());
-	CHECK((a.tick(75, true, f, all()) == std::vector<Action>{{Kind::Apply, FixId::BrowserFpsCap}}));
+	CHECK((a.tick(75, true, f, all()) == std::vector<Action>{{Kind::Apply, FixId::HideOptionalSources}}));
 	// Junk time is ignored.
 	CHECK(a.tick(std::nan(""), true, f, all()).empty());
 }
@@ -426,14 +426,15 @@ static void autoIgnoresInfo()
 	CHECK(a.tick(3600, true, {manyBrowsers()}, all()).empty());
 	CHECK(a.applied().empty());
 
-	// A warning applies browser_fps_cap; once only the info finding is left, it is clean and reverted after 5 minutes.
-	a.tick(4000, true, {vramBrowsers(), manyBrowsers()}, all());
-	CHECK((a.tick(4030, true, {vramBrowsers(), manyBrowsers()}, all()) ==
-	       std::vector<Action>{{Kind::Apply, FixId::BrowserFpsCap}}));
+	// A warning applies hide_optional_sources; once only the info finding is left, it is clean and reverted after 5
+	// minutes.
+	a.tick(4000, true, {renderLag(), manyBrowsers()}, all());
+	CHECK((a.tick(4030, true, {renderLag(), manyBrowsers()}, all()) ==
+	       std::vector<Action>{{Kind::Apply, FixId::HideOptionalSources}}));
 	CHECK(a.tick(4100, true, {manyBrowsers()}, all()).empty());
 	CHECK(a.tick(4399, true, {manyBrowsers()}, all()).empty());
 	CHECK((a.tick(4400, true, {manyBrowsers()}, all()) ==
-	       std::vector<Action>{{Kind::Revert, FixId::BrowserFpsCap}}));
+	       std::vector<Action>{{Kind::Revert, FixId::HideOptionalSources}}));
 	// Info alongside a warning does not add the info finding's fixes: render_lag's live-safe fix only.
 	AutoMode b;
 	b.enable();
@@ -441,6 +442,41 @@ static void autoIgnoresInfo()
 	CHECK((b.tick(30, true, {manyBrowsers(), renderLag()}, all()) ==
 	       std::vector<Action>{{Kind::Apply, FixId::HideOptionalSources}}));
 	CHECK(b.tick(60, true, {manyBrowsers(), renderLag()}, all()).empty());
+}
+
+// Final review I1 (spec 8): while live, auto mode by itself only lowers the bitrate and hides optional sources. It never
+// caps browser sources (each overlay would reload, and sources nobody marked optional would change), however long
+// vram_pressure lasts and whatever else is found. A person's own Apply while live stays allowed.
+static void autoNeverCapsBrowsers()
+{
+	CHECK(isAutoAllowed(FixId::LowerBitrate10));
+	CHECK(isAutoAllowed(FixId::HideOptionalSources));
+	for (FixId f : {FixId::BrowserFpsCap, FixId::SwitchEncoder, FixId::LowerOutputRes, FixId::LowerFps}) {
+		CHECK(!isAutoAllowed(f));
+	}
+	CHECK(isLiveSafe(FixId::BrowserFpsCap) && canApply(FixId::BrowserFpsCap, true));
+
+	// vram_pressure pointing at browser_fps_cap only, for an hour while live: auto mode does nothing.
+	AutoMode a;
+	a.enable();
+	for (int t = 0; t <= 3600; ++t) {
+		CHECK(a.tick(t, true, {vramBrowsers()}, all()).empty());
+	}
+	CHECK(a.applied().empty());
+
+	// The real vram_pressure (findings.cpp: hide_optional_sources, browser_fps_cap) with every other finding: only the
+	// bitrate and the optional sources, never browser_fps_cap.
+	const Finding realVram =
+		finding(kFindVramPressure, Severity::Warning, {kFixLighterScenes, kFixCloseBrowserSources});
+	const std::vector<Finding> everything{realVram, encodeOverload(), renderLag(), networkDrop(), manyBrowsers()};
+	AutoMode b;
+	b.enable();
+	for (int t = 0; t <= 3600; ++t) {
+		for (const Action &x : b.tick(t, true, everything, all())) {
+			CHECK(x.fix != FixId::BrowserFpsCap);
+		}
+	}
+	CHECK((b.applied() == std::vector<FixId>{FixId::HideOptionalSources, FixId::LowerBitrate10}));
 }
 
 // I1 (fix rounds 1-2): an output between libobs's "starting" and "start"/"activate"/"stop" signals is busy, so the
@@ -510,8 +546,29 @@ static void status()
 	CHECK(statusLevel({manyBrowsers()}) == StatusLevel::Green);
 	CHECK(statusLevel({manyBrowsers(), renderLag()}) == StatusLevel::Amber);
 	CHECK(statusLevel({renderLag(), encodeOverload()}) == StatusLevel::Red);
-	CHECK(std::string(statusText(StatusLevel::Green)).size() > 3);
-	CHECK(std::string(statusText(StatusLevel::Amber)) != statusText(StatusLevel::Red));
+	CHECK(std::string(statusText({})).size() > 3);
+	CHECK(std::string(statusText({manyBrowsers()})) == statusText({}));
+
+	// Final review I2: "Frames are being lost" only when render_lag, encode_overload or network_drop is there.
+	const std::string lost = kStatusLosingFrames;
+	CHECK(statusText({renderLag()}) == lost);
+	CHECK(statusText({renderLag(), encodeOverload()}) == lost);
+	CHECK(statusText({networkDrop()}) == lost);
+	CHECK(statusText({encodeOverload()}) == lost);
+	// gpu_hot alone (critical at the limit, warning while rising) and vram_pressure lose no frames.
+	const Finding hotCritical = finding(kFindGpuHot, Severity::Critical, {kFixCoolGpu});
+	const Finding hotRising = finding(kFindGpuHot, Severity::Warning, {kFixCoolGpu});
+	CHECK(statusLevel({hotCritical}) == StatusLevel::Red);
+	CHECK(statusText({hotCritical}) != lost);
+	CHECK(std::string(statusText({hotCritical})).find("losing") == std::string::npos);
+	CHECK(statusLevel({hotRising}) == StatusLevel::Amber);
+	CHECK(statusText({hotRising}) != lost);
+	CHECK(statusText({vramBrowsers()}) != lost);
+	CHECK(std::string(statusText({hotCritical})) != statusText({hotRising}));
+	// With a frame-losing finding beside them, the text says so.
+	CHECK(statusText({hotCritical, networkDrop()}) == lost);
+	CHECK(!losingFrames({hotCritical, vramBrowsers(), manyBrowsers()}));
+	CHECK(losingFrames({manyBrowsers(), renderLag()}));
 }
 
 static void json()
@@ -571,6 +628,7 @@ int main()
 	autoPossibleAndForget();
 	autoStepSpacing();
 	autoIgnoresInfo();
+	autoNeverCapsBrowsers();
 	outputsStarting();
 	status();
 	json();

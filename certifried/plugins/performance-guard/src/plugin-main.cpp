@@ -477,8 +477,9 @@ void addToolsMenu(QMainWindow *main)
 	tools->setMenu(menu);
 	g_autoAction = menu->addAction(QStringLiteral("Auto-fix while live"));
 	g_autoAction->setCheckable(true);
-	g_autoAction->setToolTip(QStringLiteral("Applies only the live-safe fixes, one step every 30 seconds while a "
-						"problem lasts, and undoes them after 5 minutes without problems."));
+	g_autoAction->setToolTip(QStringLiteral("While live, lowers the stream bitrate and hides the sources you marked "
+						"optional, one step every 30 seconds while a problem lasts, and undoes "
+						"them after 5 minutes without problems."));
 	QObject::connect(g_autoAction, &QAction::toggled, menu, [](bool on) {
 		try {
 			setAuto(on, true);

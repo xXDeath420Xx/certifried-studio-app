@@ -7,7 +7,8 @@
 //                        OBS_ENCODER_CAP_DYN_BITRATE. In memory only: OBS sets the bitrate from the profile again at
 //                        every stream start, so it ends with the stream.
 //   hide_optional_sources live-safe. Hides visible scene items whose source has private setting cf_optional=true.
-//   browser_fps_cap      live-safe. Browser sources to a custom 30 fps and "shut down when not visible".
+//   browser_fps_cap      live-safe for the person's own Apply. Browser sources to a custom 30 fps and "shut down when
+//                        not visible". Never applied by auto mode (final review I1, spec 8: isAutoAllowed).
 //   switch_encoder       not while live. The profile's stream encoder x264 -> the recommended H.264 hardware encoder
 //                        (ruling R34), then the outputs are rebuilt (frontend proc certifried_reset_outputs, rule G01).
 //   lower_output_res     not while live. Profile Video/OutputCX,CY one step down, then video and outputs reset.

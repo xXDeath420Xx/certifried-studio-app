@@ -13,23 +13,27 @@ struct FixInfo {
 	FixId fix;
 	const char *id;
 	bool liveSafe;
+	// Final review I1 (spec 8): what auto mode may do by itself while live: lower the bitrate and hide the sources the
+	// person marked optional. browser_fps_cap is live-safe for a person's own Apply, but it reloads every overlay and
+	// changes sources nobody marked optional, so auto mode never applies it.
+	bool autoAllowed;
 	const char *title;
 	const char *explanation;
 };
 
 // The ids are the fix ids findings carry (findings.hpp kFix*).
 const FixInfo kFixTable[] = {
-	{FixId::LowerBitrate10, "lower_bitrate_10", true, "Lower the stream bitrate by 10%",
+	{FixId::LowerBitrate10, "lower_bitrate_10", true, true, "Lower the stream bitrate by 10%",
 	 "Sends a little less data, which helps when the encoder or the connection cannot keep up."},
-	{FixId::HideOptionalSources, "hide_optional_sources", true, "Hide optional sources",
+	{FixId::HideOptionalSources, "hide_optional_sources", true, true, "Hide optional sources",
 	 "Hides the sources you marked \"Optional when the PC is struggling\" until you undo it."},
-	{FixId::BrowserFpsCap, "browser_fps_cap", true, "Cap browser sources at 30 fps",
+	{FixId::BrowserFpsCap, "browser_fps_cap", true, false, "Cap browser sources at 30 fps",
 	 "Browser overlays draw at most 30 frames a second and stop while hidden; each reloads once."},
-	{FixId::SwitchEncoder, "switch_encoder", false, "Use the graphics card's encoder",
+	{FixId::SwitchEncoder, "switch_encoder", false, false, "Use the graphics card's encoder",
 	 "Moves the stream from x264 on the processor to the graphics card's H.264 encoder."},
-	{FixId::LowerOutputRes, "lower_output_res", false, "Lower the output resolution one step",
+	{FixId::LowerOutputRes, "lower_output_res", false, false, "Lower the output resolution one step",
 	 "Streams and records at the next smaller size (for example 1080p to 936p), which is lighter to draw and encode."},
-	{FixId::LowerFps, "lower_fps", false, "Lower the frame rate",
+	{FixId::LowerFps, "lower_fps", false, false, "Lower the frame rate",
 	 "Halves a high frame rate (for example 60 to 30), which halves the work per second."},
 };
 
@@ -81,6 +85,11 @@ std::optional<FixId> fixFromId(std::string_view id)
 bool isLiveSafe(FixId fix)
 {
 	return info(fix).liveSafe;
+}
+
+bool isAutoAllowed(FixId fix)
+{
+	return info(fix).liveSafe && info(fix).autoAllowed;
 }
 
 bool canApply(FixId fix, bool live)
@@ -333,7 +342,7 @@ std::vector<AutoMode::Action> AutoMode::tick(double now, bool live, const std::v
 		const bool spaced = !lastStep_ || now < *lastStep_ || now - *lastStep_ >= kStepSeconds;
 		if (lasted && spaced) {
 			for (FixId fix : fixesFor(problems)) {
-				if (!isLiveSafe(fix) || contains(applied_, fix) || contains(failed_, fix)) {
+				if (!isAutoAllowed(fix) || contains(applied_, fix) || contains(failed_, fix)) {
 					continue;
 				}
 				if (possible && !possible(fix)) {
@@ -392,15 +401,26 @@ StatusLevel statusLevel(const std::vector<Finding> &findings)
 	return level;
 }
 
-const char *statusText(StatusLevel level)
+bool losingFrames(const std::vector<Finding> &findings)
 {
-	switch (level) {
+	for (const Finding &f : findings) {
+		if (f.severity != Severity::Info &&
+		    (f.id == kFindRenderLag || f.id == kFindEncodeOverload || f.id == kFindNetworkDrop)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+const char *statusText(const std::vector<Finding> &findings)
+{
+	switch (statusLevel(findings)) {
 	case StatusLevel::Green:
 		return "All good: no performance problems right now.";
 	case StatusLevel::Amber:
-		return "Something is holding the stream back. See below.";
+		return losingFrames(findings) ? kStatusLosingFrames : "Something may hold the stream back. See below.";
 	case StatusLevel::Red:
-		return "The stream or recording is losing frames. See below.";
+		return losingFrames(findings) ? kStatusLosingFrames : "Something needs attention now. See below.";
 	}
 	return "";
 }

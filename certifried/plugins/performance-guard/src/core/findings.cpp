@@ -36,6 +36,17 @@ std::optional<double> TempHistory::minimum() const
 	return m;
 }
 
+std::optional<double> TempHistory::before(double seconds) const
+{
+	if (entries_.empty() || !std::isfinite(seconds) || seconds < 0.0)
+		return std::nullopt;
+	const double cutoff = entries_.back().t - seconds;
+	for (auto it = entries_.rbegin(); it != entries_.rend(); ++it)
+		if (it->t <= cutoff)
+			return it->temp;
+	return std::nullopt;
+}
+
 namespace {
 
 // Never divides: lagged/total > 1% is lagged * 100 > total, and a zero total is "not met".
@@ -108,8 +119,9 @@ std::vector<Finding> analyze(const StatsWindow &window, const AnalyzeContext &ct
 			       "Video memory is almost full, which can make everything slow down at once.",
 			       {kFixLighterScenes, kFixCloseBrowserSources}});
 
-	// gpu_hot: the absolute limit needs 5 of 10 samples; the rise rule compares the newest reading with the lowest of
-	// the last 10 minutes.
+	// gpu_hot: the absolute limit needs 5 of 10 samples (Critical). The rise rule compares the newest reading with the
+	// lowest of the last 10 minutes, but only near the limit and while still climbing (final review I2: idle to a normal
+	// game load is no finding), and is a Warning.
 	const double hotC = ctx.gpuVendor == GpuVendor::Nvidia ? kHotNvidiaC : kHotOtherC;
 	size_t hotHits = 0;
 	for (const Sample *s : recent)
@@ -120,20 +132,25 @@ std::vector<Finding> analyze(const StatsWindow &window, const AnalyzeContext &ct
 	if (ctx.tempHistory) {
 		const auto newest = ctx.tempHistory->newest();
 		const auto lowest = ctx.tempHistory->minimum();
-		if (newest && lowest && *newest - *lowest >= kHotRiseC) {
+		const auto earlier = ctx.tempHistory->before(kHotClimbSeconds);
+		if (newest && lowest && earlier && *newest >= hotC - kHotRiseNearC && *newest - *lowest >= kHotRiseC &&
+		    *newest > *earlier) {
 			rising = true;
 			rise = *newest - *lowest;
 		}
 	}
-	if (hotHits >= kMinHits || rising) {
+	if (hotHits >= kMinHits) {
 		char text[200];
-		if (hotHits >= kMinHits)
-			std::snprintf(text, sizeof text,
-				      "The graphics card is running hot (%.0f C or more), so it may slow itself down.", hotC);
-		else
-			std::snprintf(text, sizeof text,
-				      "The graphics card has heated up by %.0f C in the last 10 minutes and is still climbing.", rise);
+		std::snprintf(text, sizeof text,
+			      "The graphics card is running hot (%.0f C or more), so it may slow itself down.", hotC);
 		out.push_back({kFindGpuHot, Severity::Critical, text, {kFixCoolGpu, kFixLowerOutputResolution, kFixLowerFps}});
+	} else if (rising) {
+		char text[200];
+		std::snprintf(text, sizeof text,
+			      "The graphics card has heated up by %.0f C in the last 10 minutes, is still climbing and is close "
+			      "to its limit of %.0f C.",
+			      rise, hotC);
+		out.push_back({kFindGpuHot, Severity::Warning, text, {kFixCoolGpu, kFixLowerOutputResolution, kFixLowerFps}});
 	}
 
 	if (enoughHits(recent, [](const Sample &s) { return s.browserSourcesActive >= 4; }))

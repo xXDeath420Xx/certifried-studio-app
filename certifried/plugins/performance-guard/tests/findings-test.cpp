@@ -1,6 +1,7 @@
 // Findings (Task 3.1): per finding the threshold, the 5-of-10 rule, a no-false-positive case, zero denominators, and
 // the 10-minute temperature history.
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -192,28 +193,65 @@ static void gpuHotRise()
 	ctx.gpuVendor = GpuVendor::Nvidia;
 	const StatsWindow calm = window(0, [](Sample &) {}); // 60 C in the window: below every absolute limit
 
-	// 10 minutes at 1 Hz: 62 C then rising to 70 C: a rise of 8 C.
+	// Near the limit (83 C on NVIDIA): 66 C for most of 10 minutes, then climbing to 74 C in the last minute and a half:
+	// a rise of 8 C, within 10 C of the limit and still climbing. A warning, not a critical.
 	TempHistory h;
 	for (int t = 0; t < 600; ++t)
-		h.add(t, t < 590 ? 62.0 : 70.0);
+		h.add(t, t < 510 ? 66.0 : 66.0 + (t - 510) * 8.0 / 89.0);
 	ctx.tempHistory = &h;
-	CHECK(h.newest() && *h.newest() == 70.0 && h.minimum() && *h.minimum() == 62.0);
-	CHECK(has(calm, kFindGpuHot, ctx));
+	CHECK(h.newest() && *h.newest() == 74.0 && h.minimum() && *h.minimum() == 66.0);
+	CHECK(h.before(60.0) && *h.before(60.0) < 74.0);
 	const auto risen = analyze(calm, ctx);
 	const Finding *f = find(risen, kFindGpuHot);
-	CHECK(f && f->text.find("by 8 C") != std::string::npos);
+	CHECK(f && f->text.find("by 8 C") != std::string::npos && f->text.find("83 C") != std::string::npos);
+	CHECK(f && f->severity == Severity::Warning);
 
 	// 7.9 C is not enough.
 	TempHistory h2;
 	for (int t = 0; t < 600; ++t)
-		h2.add(t, t < 590 ? 62.0 : 69.9);
+		h2.add(t, t < 510 ? 66.0 : 66.0 + (t - 510) * 7.9 / 89.0);
 	ctx.tempHistory = &h2;
+	CHECK(!has(calm, kFindGpuHot, ctx));
+
+	// Final review I2: a GPU warming from idle (31 C, the owner's RTX 5080) to a normal game load (68 C) within a
+	// minute is no finding at all, at any point of the warm-up: it rose 37 C, but it is far from the limit.
+	TempHistory warm;
+	for (int t = 0; t < 600; ++t) {
+		warm.add(t, t < 300 ? 31.0 : std::min(68.0, 31.0 + (t - 300) * 37.0 / 60.0));
+		ctx.tempHistory = &warm;
+		CHECK(!has(calm, kFindGpuHot, ctx));
+	}
+	// Game load, 72 C: rose 41 C and within 11 C of the limit, still no finding (not near enough).
+	TempHistory load;
+	for (int t = 0; t < 600; ++t)
+		load.add(t, t < 300 ? 31.0 : std::min(72.0, 31.0 + (t - 300) * 41.0 / 60.0));
+	ctx.tempHistory = &load;
+	CHECK(!has(calm, kFindGpuHot, ctx));
+
+	// Near the limit after a big rise but no longer climbing (flat for the last minute): no finding from the rise rule.
+	TempHistory plateau;
+	for (int t = 0; t < 600; ++t)
+		plateau.add(t, t < 300 ? 31.0 : std::min(78.0, 31.0 + (t - 300) * 47.0 / 60.0));
+	ctx.tempHistory = &plateau;
+	CHECK(!has(calm, kFindGpuHot, ctx));
+	// ...and while it was still climbing near the limit, it was a finding.
+	TempHistory climbing;
+	for (int t = 0; t < 600; ++t)
+		climbing.add(t, t < 300 ? 31.0 : 31.0 + (t - 300) * 47.0 / 300.0); // reaches 78 C at the end
+	ctx.tempHistory = &climbing;
+	CHECK(has(calm, kFindGpuHot, ctx));
+	// A history shorter than the climb window cannot say it is still climbing.
+	TempHistory brief;
+	for (int t = 0; t < 30; ++t)
+		brief.add(t, 66.0 + t * 0.3);
+	CHECK(!brief.before(60.0));
+	ctx.tempHistory = &brief;
 	CHECK(!has(calm, kFindGpuHot, ctx));
 
 	// A temperature that rose and fell back inside the window: newest is what counts.
 	TempHistory h3;
 	for (int t = 0; t < 600; ++t)
-		h3.add(t, t < 300 ? 60.0 : (t < 400 ? 75.0 : 62.0));
+		h3.add(t, t < 300 ? 66.0 : (t < 400 ? 80.0 : 68.0));
 	ctx.tempHistory = &h3;
 	CHECK(!has(calm, kFindGpuHot, ctx));
 
@@ -221,8 +259,8 @@ static void gpuHotRise()
 	TempHistory h4;
 	h4.add(0, 40.0);
 	for (int t = 1200; t < 1800; ++t)
-		h4.add(t, 68.0);
-	CHECK(h4.minimum() && *h4.minimum() == 68.0);
+		h4.add(t, 74.0 + (t - 1200) * 0.001);
+	CHECK(h4.minimum() && *h4.minimum() == 74.0);
 	ctx.tempHistory = &h4;
 	CHECK(!has(calm, kFindGpuHot, ctx));
 
@@ -233,14 +271,24 @@ static void gpuHotRise()
 	TempHistory empty;
 	ctx.tempHistory = &empty;
 	CHECK(!has(calm, kFindGpuHot, ctx));
+	CHECK(!empty.before(60.0));
 
-	// The absolute rule still works with a flat history, and a rise needs no help from the 10 s window.
+	// The absolute rule still works with a flat history, and a rise needs no help from the 10 s window. At the limit
+	// it is critical, even while also rising.
 	TempHistory flat;
 	for (int t = 0; t < 600; ++t)
 		flat.add(t, 90.0);
 	ctx.tempHistory = &flat;
 	CHECK(!has(calm, kFindGpuHot, ctx));
 	CHECK(has(window(5, [](Sample &s) { s.gpuTempC = 84.0; }), kFindGpuHot, ctx));
+	ctx.tempHistory = &climbing;
+	const auto both = analyze(window(10, [](Sample &s) { s.gpuTempC = 84.0; }), ctx);
+	const Finding *hot = find(both, kFindGpuHot);
+	CHECK(hot && hot->severity == Severity::Critical && hot->text.find("running hot") != std::string::npos);
+	size_t hotCount = 0;
+	for (const Finding &x : both)
+		hotCount += x.id == kFindGpuHot ? 1 : 0;
+	CHECK(hotCount == 1);
 }
 
 static void tempHistoryBounds()
