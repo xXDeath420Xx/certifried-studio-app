@@ -11,7 +11,13 @@ cmake_minimum_required(VERSION 3.28...3.30)
 add_library(veyra-source-core STATIC)
 target_sources(
   veyra-source-core
-  PRIVATE src/core/control-rules.cpp src/core/control-rules.hpp src/core/header-check.cpp src/core/header-check.hpp
+  PRIVATE
+    src/core/capture-arbiter.cpp
+    src/core/capture-arbiter.hpp
+    src/core/control-rules.cpp
+    src/core/control-rules.hpp
+    src/core/header-check.cpp
+    src/core/header-check.hpp
 )
 target_include_directories(
   veyra-source-core

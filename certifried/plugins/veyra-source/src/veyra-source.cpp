@@ -77,6 +77,13 @@ const char *verdictName(HeaderVerdict v)
 	return "unknown";
 }
 
+// Fix round 1 (review I1): one arbiter for every source of the module, which share the one capture.
+std::shared_ptr<CaptureArbiter> sharedArbiter()
+{
+	static const auto arbiter = std::make_shared<CaptureArbiter>();
+	return arbiter;
+}
+
 struct VeyraSource;
 std::mutex g_sourcesMutex;
 std::set<VeyraSource *> g_sources;
@@ -107,7 +114,8 @@ struct VeyraSource {
 	{
 		OBSDataAutoRelease ts = obs_data_create();
 		text = obs_source_create_private("text_gdiplus", "veyra-status-text", ts);
-		control = std::make_unique<VeyraControl>([this](const std::string &t, uint32_t h) { applyText(t, h); });
+		control = std::make_unique<VeyraControl>(sharedArbiter(),
+							  [this](const std::string &t, uint32_t h) { applyText(t, h); });
 		obs_enter_graphics();
 		gs_device_loss loss{};
 		loss.device_loss_release = [](void *data) {
@@ -430,6 +438,9 @@ std::string statusLine(const ControlView &v, const Gate &g)
 	}
 	if (!v.refused.empty()) {
 		line += "\nLast change refused: " + v.refused;
+	}
+	if (!v.shared.empty()) {
+		line += "\n" + v.shared;
 	}
 	return line;
 }

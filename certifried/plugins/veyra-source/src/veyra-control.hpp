@@ -6,9 +6,10 @@
 //   - About once a second while the source wants Veyra (shown, "Keep Veyra running when hidden", or in its stop delay
 //     after it was hidden): certifried_veyra_ensure (the bridge starts veyra-headless.exe if it does not run; the
 //     answer names the control port, session and token once it is ready). Otherwise certifried_veyra_info every 5 s.
-//   - Shown (or kept running): POST /start {device, preset} once per session and again when those settings change; a
-//     preset-only change is POST /preset. A capture that went idle or failed (not "no Veyra install") is started again
-//     at most every 15 s. Hidden: after the stop delay (10 s by default) POST /stop, once.
+//   - The capture is shared by every source (one veyra-headless): what to send comes from the module's CaptureArbiter
+//     (core/capture-arbiter.hpp). Only the owner (the source that has held the capture longest) sends /start (once per
+//     session and when its device changes, or a capture gone idle or failed again at most every 15 s) and /preset (a
+//     preset-only change); exactly one /stop goes out once no source is shown, kept running or in its stop delay.
 //   - GET /status every second and /devices, /presets every 5 s while connected (for the properties); the on-screen
 //     state comes from the shared header, not from here.
 //   - Every request has a 1 s deadline: a timeout means "busy" and is tried again on the next round.
@@ -19,6 +20,7 @@
 // The token stays in this object's memory only; nothing here logs it. CF_SMOKE=1 with CF_SMOKE_VEYRA_SESSION=<16 hex>
 // skips the bridge and the API and reads that session (the smoke test's producer).
 
+#include "core/capture-arbiter.hpp"
 #include "core/control-rules.hpp"
 #include "frame-reader.hpp"
 
@@ -43,14 +45,15 @@ struct ControlView {
 	std::optional<VeyraStatus> status;
 	DeviceList devices;
 	std::vector<std::string> presets;
-	std::string refused; // why the last /start or /preset was refused, plain words
+	std::string refused; // why the owner's last /start or /preset was refused, plain words
+	std::string shared;  // non-empty: another source owns the capture with other settings (capture-arbiter.hpp)
 	GuardView guard;
 };
 
 class VeyraControl {
 public:
 	// applyText(text, height): runs on the worker when the wanted status text or the source height changed.
-	explicit VeyraControl(std::function<void(const std::string &text, uint32_t height)> applyText);
+	VeyraControl(std::shared_ptr<CaptureArbiter> arbiter, std::function<void(const std::string &text, uint32_t height)> applyText);
 	~VeyraControl(); // stop()
 	VeyraControl(const VeyraControl &) = delete;
 	VeyraControl &operator=(const VeyraControl &) = delete;
@@ -84,14 +87,14 @@ private:
 	bool stopping() const;
 	int64_t nowMs() const;
 
+	std::shared_ptr<CaptureArbiter> arbiter_;
+	const int id_;
 	std::function<void(const std::string &, uint32_t)> applyText_;
-	const std::chrono::steady_clock::time_point epoch_ = std::chrono::steady_clock::now();
 
 	mutable std::mutex mutex_; // everything below
 	std::condition_variable wake_;
 	bool stopping_ = false;
 	SourceSettings settings_;
-	uint64_t settingsVersion_ = 0;
 	bool showing_ = false;
 	int64_t hiddenAt_ = -1; // when it was last hidden; -1 never shown
 	std::optional<Luid> adapter_;
@@ -107,11 +110,7 @@ private:
 
 	// Worker only.
 	std::optional<Connection> conn_;
-	uint64_t startedVersion_ = 0;   // settingsVersion_ of the last /start sent in this session
-	bool started_ = false;          // a /start was accepted (or refused) in this session
-	bool stopped_ = false;          // the /stop after hiding was sent
-	std::string sentDevice_, sentPreset_;
-	int64_t lastStart_ = -1000000, lastInfo_ = -1000000, lastLists_ = -1000000, lastGuard_ = -1000000;
+	int64_t lastInfo_ = INT64_MIN / 2, lastLists_ = INT64_MIN / 2, lastGuard_ = INT64_MIN / 2;
 
 	std::mutex stopMutex_;
 	std::thread thread_;

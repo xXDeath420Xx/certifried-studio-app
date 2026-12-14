@@ -120,6 +120,8 @@ The Veyra source shows the picture from your own Veyra install directly in a sce
 - **Keep Veyra running when hidden**: off by default. Turn it on to have Veyra start with the app and keep capturing when the source is hidden.
 - **Stop Veyra after it is hidden for**: the 10 seconds above, if you want another delay.
 
+**More than one Veyra source** (for example one in each scene) share the same capture. Switching between them never stops or restarts it, and Veyra stops only when none of them is shown, kept running or within its delay. If they ask for different capture devices or presets, the one shown first decides, and the others show the same picture until it is hidden; their properties say so.
+
 **Where Veyra is installed.** The app finds your Veyra install by itself (Veyra's installer, its "start when you sign in" setting, or the Veyra window while it is open). If it does not (for example a portable copy that was never open while the app ran), choose its folder in **Tools > CertiFried Studio > Veyra folder…**, the folder that holds `Veyra.exe`. The folder is a setting of the app, not of the source, so a scene collection you import can never change where Veyra runs from. A Veyra copy in a temporary or Downloads folder is not used.
 
 **When it cannot show a picture**, the source shows a dark frame with the reason in plain words, and the stream and recording carry on:

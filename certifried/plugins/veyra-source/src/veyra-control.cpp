@@ -15,7 +15,6 @@ constexpr int64_t kRoundMs = 1000;
 constexpr int64_t kInfoEveryMs = 5000;
 constexpr int64_t kListsEveryMs = 5000;
 constexpr int64_t kGuardEveryMs = 5000;
-constexpr int64_t kRestartEveryMs = 15000;
 
 // A proc of another plugin (the bridge's, the guard's): its JSON, or "" when it is not there. None takes input.
 std::string callJsonProc(const char *name)
@@ -61,8 +60,10 @@ std::string smokeSessionFromEnv()
 
 } // namespace
 
-VeyraControl::VeyraControl(std::function<void(const std::string &, uint32_t)> applyText)
-	: applyText_(std::move(applyText)), smokeSession_(smokeSessionFromEnv())
+VeyraControl::VeyraControl(std::shared_ptr<CaptureArbiter> arbiter,
+			   std::function<void(const std::string &, uint32_t)> applyText)
+	: arbiter_(std::move(arbiter)), id_(arbiter_->add()), applyText_(std::move(applyText)),
+	  smokeSession_(smokeSessionFromEnv())
 {
 	thread_ = std::thread([this] { run(); });
 }
@@ -74,7 +75,9 @@ VeyraControl::~VeyraControl()
 
 int64_t VeyraControl::nowMs() const
 {
-	return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - epoch_).count();
+	// One clock for every source: the arbiter compares their times.
+	return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+		.count();
 }
 
 void VeyraControl::stop()
@@ -88,6 +91,7 @@ void VeyraControl::stop()
 	if (thread_.joinable()) {
 		thread_.join();
 	}
+	arbiter_->remove(id_); // it holds nothing any more (another worker sends the /stop if nobody else holds it)
 	if (conn_) {
 		SecureZeroMemory(conn_->token.data(), conn_->token.size());
 		conn_.reset();
@@ -97,12 +101,8 @@ void VeyraControl::stop()
 void VeyraControl::setSettings(const SourceSettings &s)
 {
 	std::lock_guard<std::mutex> lock(mutex_);
-	const bool changed = s.device != settings_.device || s.preset != settings_.preset;
 	settings_ = s;
 	settings_.stopDelaySeconds = std::max(0, std::min(600, s.stopDelaySeconds));
-	if (changed) {
-		++settingsVersion_;
-	}
 	wake_.notify_all();
 }
 
@@ -225,7 +225,6 @@ void VeyraControl::round()
 {
 	const int64_t t = nowMs();
 	SourceSettings settings;
-	uint64_t version = 0;
 	bool showing = false, makeOpener = false;
 	int64_t hiddenAt = -1;
 	std::optional<Luid> adapter;
@@ -235,7 +234,6 @@ void VeyraControl::round()
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
 		settings = settings_;
-		version = settingsVersion_;
 		showing = showing_;
 		hiddenAt = hiddenAt_;
 		adapter = adapter_;
@@ -274,9 +272,17 @@ void VeyraControl::round()
 		return; // the smoke test's producer: no bridge, no control API
 	}
 
-	const bool runWanted = showing || settings.keepRunning;
-	const bool inStopDelay = !runWanted && hiddenAt >= 0 && t - hiddenAt < int64_t(settings.stopDelaySeconds) * 1000;
-	const bool wanted = runWanted || inStopDelay;
+	// One capture for every source (capture-arbiter.hpp): this source holds it while shown, kept running or in its
+	// stop delay; only the owner starts it, and the one /stop goes out once nobody holds it.
+	SourceWant want;
+	want.showing = showing;
+	want.keepRunning = settings.keepRunning;
+	want.hiddenAt = hiddenAt;
+	want.stopDelayMs = int64_t(settings.stopDelaySeconds) * 1000;
+	want.device = settings.device;
+	want.preset = settings.preset;
+	arbiter_->update(id_, want);
+	const bool wanted = arbiter_->holds(id_, t);
 
 	// The bridge.
 	BridgeAnswer bridge;
@@ -302,11 +308,6 @@ void VeyraControl::round()
 		}
 		if (newSession) {
 			conn_ = next;
-			started_ = false;
-			stopped_ = false;
-			sentDevice_.clear();
-			sentPreset_.clear();
-			lastStart_ = -1000000;
 		} else if (next && conn_) {
 			conn_->token = next->token;
 		}
@@ -314,7 +315,7 @@ void VeyraControl::round()
 			SecureZeroMemory(bridge.token.data(), bridge.token.size());
 		}
 		std::lock_guard<std::mutex> lock(mutex_);
-		view_.child = bridge.state == ChildState::Ready ? ChildState::Ready : bridge.state;
+		view_.child = bridge.state;
 		view_.childText = bridge.text;
 		view_.install = bridge.install;
 		view_.connected = conn_.has_value();
@@ -343,75 +344,41 @@ void VeyraControl::round()
 	if (st.answered && st.status == 200) {
 		status = parseStatus(st.body);
 	}
-
-	std::string refused;
-	bool haveRefusal = false;
 	if (stopping()) {
 		return;
 	}
-	if (runWanted) {
-		const bool settingsChanged = started_ && startedVersion_ != version;
-		const bool deviceChanged = settingsChanged && settings.device != sentDevice_;
-		const bool presetOnly = settingsChanged && !deviceChanged && settings.preset != sentPreset_;
-		const bool idleAgain = started_ && status &&
-				       (status->state == VeyraState::Idle ||
-					(status->state == VeyraState::Error && status->errorCode != "runtime_missing")) &&
-				       t - lastStart_ >= kRestartEveryMs;
-		if (presetOnly && !settings.preset.empty() && status && status->state == VeyraState::Running) {
-			const std::string body = presetBody(settings.preset);
-			const cf_http::Response r = cf_http::request(c.port, "POST", "/preset", c.token, &body, kRequestMs);
-			if (r.answered) {
-				startedVersion_ = version;
-				sentPreset_ = settings.preset;
-				const StartAnswer a = classifyStart(true, r.status, r.body);
-				haveRefusal = true;
-				refused = a.outcome == StartOutcome::Refused ? (a.message.empty() ? a.code : a.message) : "";
-			}
-		} else if (!started_ && !stopped_ && settings.device.empty() && settings.preset.empty() && status &&
-			   (status->state == VeyraState::Starting || status->state == VeyraState::Running ||
-			    status->state == VeyraState::DeviceBusy)) {
-			// Right after launch Veyra resumes its last capture by itself (autoResume), or waits for its window to
-			// close: with nothing chosen here that is already what this source asks for, so it is not restarted.
-			started_ = true;
-			startedVersion_ = version;
-			sentDevice_.clear();
-			sentPreset_.clear();
-			lastStart_ = t;
-		} else if (!started_ || settingsChanged || idleAgain || stopped_) {
-			const std::string body = startBody(settings.device, settings.preset);
-			const cf_http::Response r = cf_http::request(c.port, "POST", "/start", c.token, &body, kRequestMs);
-			const StartAnswer a = classifyStart(r.answered, r.status, r.body);
-			lastStart_ = t;
-			switch (a.outcome) {
-			case StartOutcome::Accepted:
-			case StartOutcome::Refused:
-			case StartOutcome::RuntimeMissing:
-				started_ = true;
-				stopped_ = false;
-				startedVersion_ = version;
-				sentDevice_ = settings.device;
-				sentPreset_ = settings.preset;
-				haveRefusal = true;
-				refused = a.outcome == StartOutcome::Refused ? (a.message.empty() ? a.code : a.message) : "";
-				if (a.outcome == StartOutcome::Refused) {
-					blog(LOG_INFO, "[veyra-source] Veyra did not start: %s", a.code.c_str());
-				}
-				break;
-			case StartOutcome::AuthFailed:
-				dropConnection();
-				return;
-			case StartOutcome::Retry:
-				break; // busy or no answer: the next round
-			}
+
+	const CapturePlan plan = arbiter_->next(id_, c.session, status, t);
+	switch (plan.kind) {
+	case CapturePlan::Kind::Start: {
+		const std::string body = startBody(plan.device, plan.preset);
+		const cf_http::Response r = cf_http::request(c.port, "POST", "/start", c.token, &body, kRequestMs);
+		const StartAnswer a = classifyStart(r.answered, r.status, r.body);
+		arbiter_->done(id_, plan, r.answered, r.status, a, t);
+		if (a.outcome == StartOutcome::Refused) {
+			blog(LOG_INFO, "[veyra-source] Veyra did not start: %s", a.code.c_str());
 		}
-	} else if (!inStopDelay && started_ && !stopped_) {
-		// Hidden for longer than the stop delay: the capture stops; the process stays for a fast resume.
+		if (a.outcome == StartOutcome::AuthFailed) {
+			dropConnection();
+			return;
+		}
+		break;
+	}
+	case CapturePlan::Kind::Preset: {
+		const std::string body = presetBody(plan.preset);
+		const cf_http::Response r = cf_http::request(c.port, "POST", "/preset", c.token, &body, kRequestMs);
+		arbiter_->done(id_, plan, r.answered, r.status, classifyStart(r.answered, r.status, r.body), t);
+		break;
+	}
+	case CapturePlan::Kind::Stop: {
+		// Nobody holds it any more: the capture stops; the process stays for a fast resume.
 		const std::string empty;
 		const cf_http::Response r = cf_http::request(c.port, "POST", "/stop", c.token, &empty, kRequestMs);
-		if (r.answered && r.status == 200) {
-			stopped_ = true;
-			started_ = false;
-		}
+		arbiter_->done(id_, plan, r.answered, r.status, StartAnswer{}, t);
+		break;
+	}
+	case CapturePlan::Kind::Nothing:
+		break;
 	}
 
 	DeviceList devices;
@@ -436,9 +403,8 @@ void VeyraControl::round()
 	if (status) {
 		view_.status = status;
 	}
-	if (haveRefusal) {
-		view_.refused = refused;
-	}
+	view_.refused = arbiter_->refused();
+	view_.shared = arbiter_->sharedNote(id_, t);
 	if (lists) {
 		if (!devices.devices.empty() || !devices.stale) {
 			view_.devices = std::move(devices);

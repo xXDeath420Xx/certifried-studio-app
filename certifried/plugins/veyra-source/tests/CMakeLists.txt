@@ -7,7 +7,8 @@ set_target_properties(veyra-source-tests PROPERTIES FOLDER certifried/tests)
 
 # header-check: the shared header's rules, timing and status text. control-rules: the bridge's, the control API's and
 # the guard's answers, and the gating. loopback-http: certifried/shared/loopback-http.hpp against a server in the test.
-foreach(test_name IN ITEMS header-check control-rules loopback-http)
+# capture-arbiter (fix round 1): several sources sharing one capture.
+foreach(test_name IN ITEMS header-check control-rules loopback-http capture-arbiter)
   set(test_target "certifried-test-veyra-${test_name}")
   add_executable(${test_target} ${test_name}-test.cpp ../../certifried-bridge/tests/check.hpp)
   target_include_directories(${test_target} PRIVATE ../../certifried-bridge/tests)
