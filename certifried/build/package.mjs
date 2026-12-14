@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Builds the release tree: official OBS zip + our own built files overlaid on top.
-//   node certifried/build/package.mjs --official-zip <zip> --expected-sha256 <hex> --build <install dir> [--engine <studio-engine dir>] --out out/package
+//   node certifried/build/package.mjs --official-zip <zip> --expected-sha256 <hex> --build <install dir> [--engine <studio-engine dir>] [--veyra <veyra-headless dir>] --out out/package
 // --engine <dir> adds a built studio-engine folder (certifried/build/engine.mjs) as studio-engine/** (plan Task 2.5).
+// --veyra <dir> adds the veyra-headless folder engine.mjs makes from veyra-pin.json as veyra-headless/** (plan Task 5.3).
 // Test-only alternative: --official-dir <dir> uses an already-extracted tree and SKIPS the digest check.
 // Never use it for a real release; --official-zip always verifies the digest first.
 // The tree is assembled in <out>.tmp-<pid> and renamed to <out> only on full success.
@@ -19,7 +20,7 @@ const readJson = (f) => JSON.parse(readFileSync(join(here, f), 'utf8'));
 
 function parseArgs(argv) {
   const opts = {};
-  const names = ['official-zip', 'official-dir', 'expected-sha256', 'build', 'engine', 'out'];
+  const names = ['official-zip', 'official-dir', 'expected-sha256', 'build', 'engine', 'veyra', 'out'];
   for (let i = 0; i < argv.length; i++) {
     const n = argv[i].replace(/^--/, '');
     if (!argv[i].startsWith('--') || !names.includes(n)) throw new Error(`unknown argument: ${argv[i]}`);
@@ -58,7 +59,7 @@ async function main() {
   const source = opts['official-zip'] ?? opts['official-dir'];
 
   // 0. Refuse unsafe --out before anything else (never delete with unset or unsafe paths).
-  const bad = checkOutDir(opts.out, { cwd: process.cwd(), 'the repo root': repoRoot, '--build': opts.build, '--engine': opts.engine, 'the official source': source }, opts.out.trim() === '' ? {} : dirState(resolve(opts.out)));
+  const bad = checkOutDir(opts.out, { cwd: process.cwd(), 'the repo root': repoRoot, '--build': opts.build, '--engine': opts.engine, '--veyra': opts.veyra, 'the official source': source }, opts.out.trim() === '' ? {} : dirState(resolve(opts.out)));
   if (bad) { console.error(`package: ${bad}`); process.exit(2); }
   const out = resolve(opts.out);
   const tmp = `${out}.tmp-${process.pid}`;
@@ -86,13 +87,14 @@ async function main() {
 
     // 3. Plan and apply the overlay.
     const officialFiles = listFiles(tmp);
-    // Package path -> file to copy: the build, plus the engine folder under studio-engine/.
+    // Package path -> file to copy: the build, plus the engine folder under studio-engine/ and Veyra under veyra-headless/.
     const sources = new Map(listFiles(opts.build).map((p) => [p, join(opts.build, p)]));
-    if (opts.engine) {
-      for (const p of listFiles(opts.engine)) {
-        const k = `studio-engine/${p}`;
-        if (sources.has(k)) throw new Error(`${k} is in both --build and --engine`);
-        sources.set(k, join(opts.engine, p));
+    for (const [opt, prefix] of [['engine', 'studio-engine'], ['veyra', 'veyra-headless']]) {
+      if (!opts[opt]) continue;
+      for (const p of listFiles(opts[opt])) {
+        const k = `${prefix}/${p}`;
+        if (sources.has(k)) throw new Error(`${k} is in both --build and --${opt}`);
+        sources.set(k, join(opts[opt], p));
       }
     }
     const builtFiles = [...sources.keys()];

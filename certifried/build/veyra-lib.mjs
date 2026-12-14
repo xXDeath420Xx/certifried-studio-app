@@ -1,0 +1,349 @@
+// Helpers for the Veyra part of certifried/build/engine.mjs (plan Task 5.3) and for the app's upstream watcher
+// (certifried/build/veyra-watch.mjs). Network access only through the fetch passed in.
+//
+// certifried/engine/veyra-pin.json names one build of the owner's Veyra fork (a separate GPL-3.0 program):
+//   {"repo": "<owner>/<name>", "runId": <n> | "tag": "certifried-v<x.y.z>-<n>", "asset": "<name>.zip", "sha256": "<hex>"}
+// runId: the zip inside the "veyra-windows-ci-no-gpu-runtimes" artifact of that green run of the fork's
+//        .github/workflows/windows-build.yml (artifacts need a GitHub token to download, and expire).
+// tag:   the zip asset of that fork prerelease (published by the fork's certifried-veyra-watch.yaml).
+// sha256 is the digest of the zip itself; it is the trust anchor, checked before anything in it is used.
+import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, renameSync, copyFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { sha256File } from './package-lib.mjs';
+import { shasumFor } from './engine-lib.mjs';
+
+export const VEYRA_ARTIFACT = 'veyra-windows-ci-no-gpu-runtimes';
+export const VEYRA_BUILD_WORKFLOW = '.github/workflows/windows-build.yml';
+export const VEYRA_EXE = 'veyra-headless.exe';
+export const MAX_ZIP_BYTES = 2 ** 30;
+
+const HEX40 = /^[0-9a-f]{40}$/;
+const HEX64 = /^[0-9a-f]{64}$/;
+const REPO = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
+const FORK_TAG = /^certifried-v(\d{1,4})\.(\d{1,4})\.(\d{1,4})-(\d{1,6})$/;
+const ASSET = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,150}\.zip$/;
+
+// A value from an API answer, safe to put in a message.
+const show = (v) => JSON.stringify(String(v).slice(0, 120));
+
+function plainObject(o, what, keys) {
+  if (o === null || typeof o !== 'object' || Array.isArray(o)) throw new Error(`${what}: not a JSON object`);
+  if (keys) {
+    const extra = Object.keys(o).filter((k) => !keys.includes(k));
+    if (extra.length) throw new Error(`${what}: unknown key ${extra.join(', ')}`);
+  }
+}
+
+export function parseVeyraPin(o) {
+  plainObject(o, 'veyra pin', ['repo', 'runId', 'tag', 'asset', 'sha256']);
+  if (typeof o.repo !== 'string' || !REPO.test(o.repo) || o.repo.split('/').some((s) => s === '.' || s === '..')) {
+    throw new Error(`veyra pin: bad repo ${show(o.repo)}`);
+  }
+  if ((o.runId === undefined) === (o.tag === undefined)) throw new Error('veyra pin: give exactly one of runId, tag');
+  if (o.runId !== undefined && !(typeof o.runId === 'number' && Number.isSafeInteger(o.runId) && o.runId > 0)) {
+    throw new Error(`veyra pin: runId must be a positive whole number, got ${show(o.runId)}`);
+  }
+  if (o.tag !== undefined && !(typeof o.tag === 'string' && FORK_TAG.test(o.tag))) {
+    throw new Error(`veyra pin: tag must be certifried-v<x.y.z>-<n>, got ${show(o.tag)}`);
+  }
+  if (typeof o.asset !== 'string' || !ASSET.test(o.asset)) throw new Error(`veyra pin: asset must be a plain .zip file name, got ${show(o.asset)}`);
+  if (typeof o.sha256 !== 'string' || !HEX64.test(o.sha256)) throw new Error('veyra pin: sha256 must be 64 lowercase hex characters');
+  return o.runId !== undefined
+    ? { repo: o.repo, runId: o.runId, asset: o.asset, sha256: o.sha256 }
+    : { repo: o.repo, tag: o.tag, asset: o.asset, sha256: o.sha256 };
+}
+
+// The file text of a pin: one line, keys in the order above.
+export function formatVeyraPin(o) {
+  return `${JSON.stringify(parseVeyraPin(o))}\n`;
+}
+
+export function veyraReleaseUrl(pin) {
+  if (!pin.tag) throw new Error('veyra pin: a release URL needs a tag pin');
+  return `https://github.com/${pin.repo}/releases/download/${pin.tag}/${pin.asset}`;
+}
+
+// ── what veyra-headless.exe links ───────────────────────────────────────────────────────────
+
+// The DLL names in `dumpbin /dependents` output: the import list and the delay-load list.
+export function parseDependents(text) {
+  if (typeof text !== 'string' || !/^Dump of file /m.test(text)) throw new Error('dumpbin /dependents: no "Dump of file" in its output');
+  const out = [];
+  let inList = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (/^ {2}Image has the following (delay load )?dependencies:\s*$/.test(line)) { inList = true; continue; }
+    if (!inList || line.trim() === '') continue;
+    const m = /^ {4}([A-Za-z0-9._+-]+)$/.exec(line);
+    if (m) { out.push(m[1]); continue; }
+    if (/^ {4}\S/.test(line)) throw new Error(`dumpbin /dependents: unexpected line ${show(line)}`);
+    inList = false;
+  }
+  return out;
+}
+
+export const isApiSet = (name) => /^(api|ext)-ms-/i.test(name);
+
+// Owner decision Q5 and the Global Constraints: no NVIDIA (NGX, DLSS, Streamline, CUDA), AMD FidelityFX or Intel XeSS
+// runtime is ever shipped in the app; they come from the user's own Veyra install. Qt: the headless exe is Qt-free.
+const NOT_SHIPPED = [
+  [/^(_?nvngx|nvsdk_ngx)/, 'NVIDIA NGX runtime'],
+  [/dlss/, 'NVIDIA DLSS runtime'],
+  [/^(nvapi|nvcuda|nvrtc|cudart|cublas|cudnn|nvinfer|nvencodeapi|nvofapi|nvlowlatency)/, 'NVIDIA runtime'],
+  [/^sl\./, 'NVIDIA Streamline runtime'],
+  [/fidelityfx|^ffx_/, 'AMD FidelityFX runtime'],
+  [/xess/, 'Intel XeSS runtime'],
+  [/^qt\d/, 'Qt'],
+];
+export function forbiddenRuntime(fileName) {
+  const n = String(fileName).toLowerCase();
+  for (const [re, why] of NOT_SHIPPED) if (re.test(n)) return why;
+  return null;
+}
+
+// The DLLs `root` loads from its own folder, followed through every DLL found there (Windows looks in the exe's folder
+// first). `depsOf(file)` gives a file's imports (parseDependents); `folder` the file names next to the exe. API sets are
+// skipped; a DLL not in the folder is "outside" (Windows' own, or the user's Veyra install at runtime).
+// Throws when anything links Qt, or when a vendor runtime is in the folder (it would be shipped).
+export function dllClosure(root, depsOf, folder) {
+  const byName = new Map(folder.map((f) => [f.toLowerCase(), f]));
+  const start = byName.get(root.toLowerCase());
+  if (!start) throw new Error(`${root} is not in the Veyra package`);
+  const ship = new Set();
+  const outside = new Set();
+  const seen = new Set([start.toLowerCase()]);
+  const queue = [start];
+  while (queue.length) {
+    const file = queue.shift();
+    for (const dep of depsOf(file)) {
+      const low = dep.toLowerCase();
+      if (isApiSet(low)) continue;
+      if (/^qt\d/.test(low)) throw new Error(`${VEYRA_EXE} must be Qt-free, but ${file} links ${dep}`);
+      if (seen.has(low)) continue;
+      seen.add(low);
+      const local = byName.get(low);
+      if (!local) { outside.add(low); continue; }
+      const why = forbiddenRuntime(local);
+      if (why) throw new Error(`${file} links ${local} (${why}); it is next to it in the Veyra package and would be shipped, but vendor runtimes must come from the user's Veyra install`);
+      ship.add(local);
+      queue.push(local);
+    }
+  }
+  return { ship: [...ship].sort(), outside: [...outside].sort() };
+}
+
+// Package-relative paths (forward slashes) of the Veyra package that the app ships under veyra-headless\: the exe, the
+// DLLs it links from its folder, its compiled shaders (RuntimePaths.cpp shaderDirectory(): shaders\ next to the exe) and
+// the licence texts (GPL-3.0 and the DLLs' licences). Nothing else: no Qt front end, no virtual camera, no installers.
+export function veyraShipList(files, closureShip) {
+  const have = new Set(files);
+  const out = new Set();
+  const need = (f) => {
+    if (!have.has(f)) throw new Error(`the Veyra package has no ${f}`);
+    out.add(f);
+  };
+  need(VEYRA_EXE);
+  need('LICENSE');
+  for (const d of closureShip) {
+    const why = forbiddenRuntime(d);
+    if (why) throw new Error(`would ship ${d} (${why})`);
+    need(d);
+  }
+  for (const f of files) {
+    if (f === 'THIRD_PARTY_NOTICES.md' || f === 'BUILD-INFO.json' || f.startsWith('licenses/') || /^shaders\/.+\.dxil$/i.test(f)) out.add(f);
+  }
+  if (![...out].some((f) => f.startsWith('shaders/'))) throw new Error(`the Veyra package has no shaders/*.dxil (${VEYRA_EXE} loads them from shaders\\ next to it)`);
+  for (const f of out) {
+    const base = f.split('/').pop();
+    const why = /\.(dll|exe|sys)$/i.test(base) ? forbiddenRuntime(base) : null;
+    if (why) throw new Error(`would ship ${f} (${why})`);
+  }
+  return [...out].sort();
+}
+
+// ── download and digest check ───────────────────────────────────────────────────────────────
+
+// The run the pin names must be a finished, green run of the fork's Windows build in the pinned repository.
+// Returns the commit it built.
+export function checkVeyraRun(run, pin) {
+  plainObject(run, 'run');
+  if (run.id !== pin.runId) throw new Error(`the API answered for run ${show(run.id)}, not ${pin.runId}`);
+  const full = run.repository?.full_name;
+  if (typeof full !== 'string' || full.toLowerCase() !== pin.repo.toLowerCase()) throw new Error(`run ${pin.runId} belongs to ${show(full)}, not ${pin.repo}`);
+  if (run.path !== VEYRA_BUILD_WORKFLOW) throw new Error(`run ${pin.runId} is ${show(run.path)}, not the fork's ${VEYRA_BUILD_WORKFLOW}`);
+  if (run.status !== 'completed' || run.conclusion !== 'success') {
+    throw new Error(`run ${pin.runId} is not a green build (status ${show(run.status)}, conclusion ${show(run.conclusion)})`);
+  }
+  if (typeof run.head_sha !== 'string' || !HEX40.test(run.head_sha)) throw new Error(`run ${pin.runId}: bad head_sha ${show(run.head_sha)}`);
+  return run.head_sha;
+}
+
+// The run's one unexpired VEYRA_ARTIFACT: {id, size, sha256 (null when the API gives no digest)}.
+export function pickVeyraArtifact(list, maxBytes = MAX_ZIP_BYTES) {
+  if (list === null || typeof list !== 'object' || !Array.isArray(list.artifacts)) throw new Error('the API answer has no artifacts list');
+  const named = list.artifacts.filter((a) => a && typeof a === 'object' && a.name === VEYRA_ARTIFACT);
+  if (!named.length) throw new Error(`the run has no ${VEYRA_ARTIFACT} artifact`);
+  if (named.length > 1) throw new Error(`the run has more than one ${VEYRA_ARTIFACT} artifact`);
+  const a = named[0];
+  if (a.expired !== false) throw new Error(`the ${VEYRA_ARTIFACT} artifact has expired; pin a fork release tag (or a newer run)`);
+  if (!Number.isSafeInteger(a.id) || a.id <= 0) throw new Error(`artifact: bad id ${show(a.id)}`);
+  if (!Number.isSafeInteger(a.size_in_bytes) || a.size_in_bytes <= 0 || a.size_in_bytes > maxBytes) {
+    throw new Error(`artifact ${a.id}: ${show(a.size_in_bytes)} bytes (at most ${maxBytes})`);
+  }
+  let sha256 = null;
+  if (a.digest !== null && a.digest !== undefined) {
+    const m = typeof a.digest === 'string' ? /^sha256:([0-9a-f]{64})$/.exec(a.digest) : null;
+    if (!m) throw new Error(`artifact ${a.id}: bad digest ${show(a.digest)}`);
+    sha256 = m[1];
+  }
+  return { id: a.id, size: a.size_in_bytes, sha256 };
+}
+
+// Rejects, loudly and with both digests, unless `file` is the zip the pin names.
+export async function verifyVeyraAsset(file, pin) {
+  const actual = await sha256File(file);
+  if (actual !== pin.sha256) {
+    throw new Error(`veyra-pin.json sha256 does not match ${pin.asset}\n  expected (veyra-pin.json): ${pin.sha256}\n  actual:                    ${actual}\n`
+      + '  Nothing from this download is used. Fix the pin (certifried/engine/veyra-pin.json) or the source it names.');
+  }
+  return actual;
+}
+
+export const tarExe = () => (process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar');
+
+// Extracts a zip with Windows' bsdtar (as package.mjs does with the official zip); it refuses absolute and ".." paths.
+export function extractZip(zip, dir) {
+  mkdirSync(dir, { recursive: true });
+  const r = spawnSync(tarExe(), ['-xf', zip, '-C', dir], { encoding: 'utf8', windowsHide: true, timeout: 600000 });
+  if (r.status !== 0) throw new Error(`extracting ${zip} failed: ${r.error?.message ?? (r.stderr || `exit ${r.status}`)}`);
+}
+
+// The URL without its query (a signed download URL's signature stays out of logs).
+const shown = (url) => { try { const u = new URL(url); return `${u.origin}${u.pathname}`; } catch { return '(bad URL)'; } };
+
+async function download(fetchImpl, url, dest, { headers, maxBytes }) {
+  const res = await fetchImpl(url, headers ? { redirect: 'follow', headers } : { redirect: 'follow' });
+  if (!res.ok || !res.body) throw new Error(`download failed: ${shown(url)}: HTTP ${res.status}`);
+  const len = Number(res.headers.get('content-length'));
+  if (len > maxBytes) throw new Error(`download ${shown(url)}: ${len} bytes (at most ${maxBytes})`);
+  let n = 0;
+  const cap = new Transform({
+    transform(chunk, _enc, cb) {
+      n += chunk.length;
+      if (n > maxBytes) cb(new Error(`download ${shown(url)}: more than ${maxBytes} bytes`)); else cb(null, chunk);
+    },
+  });
+  await pipeline(Readable.fromWeb(res.body), cap, createWriteStream(dest));
+}
+
+// Fetches the pinned zip into cacheDir/<sha256> (reused when its digest is right) and returns {file, commit}; commit is
+// the fork commit the run built (run pins, when downloaded now), else null. workDir must not exist; it is removed.
+export async function fetchVeyraZip(pinIn, { fetchImpl = fetch, token, cacheDir, workDir, maxBytes = MAX_ZIP_BYTES, log = () => {} }) {
+  const pin = parseVeyraPin(pinIn);
+  const cached = join(cacheDir, pin.sha256);
+  if (existsSync(cached)) {
+    if ((await sha256File(cached)) === pin.sha256) { log(`cached ${pin.asset} (sha256 ${pin.sha256})`); return { file: cached, commit: null }; }
+    rmSync(cached);
+  }
+  if (existsSync(workDir)) throw new Error(`work folder already exists: ${workDir}`);
+  mkdirSync(workDir, { recursive: true });
+  try {
+    let file;
+    let commit = null;
+    if (pin.tag) {
+      file = join(workDir, pin.asset);
+      log(`download ${veyraReleaseUrl(pin)}`);
+      await download(fetchImpl, veyraReleaseUrl(pin), file, { maxBytes });
+    } else {
+      if (!token) throw new Error('veyra-pin.json names a workflow run: its artifact needs a GitHub token in GH_TOKEN to download (any token reads a public repository), or pin a fork release tag');
+      const headers = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'certifried-build' };
+      const api = (path, extra = {}) => fetchImpl(`https://api.github.com/repos/${pin.repo}${path}`, { headers, ...extra });
+      const json = async (path) => {
+        const r = await api(path);
+        if (!r.ok) throw new Error(`GitHub API ${path}: HTTP ${r.status}`);
+        const text = await r.text();
+        if (text.length > 4 * 1024 * 1024) throw new Error(`GitHub API ${path}: answer too large`);
+        return JSON.parse(text);
+      };
+      commit = checkVeyraRun(await json(`/actions/runs/${pin.runId}`), pin);
+      const art = pickVeyraArtifact(await json(`/actions/runs/${pin.runId}/artifacts`), maxBytes);
+      log(`fork run ${pin.runId} of ${pin.repo} (commit ${commit}): artifact ${art.id}, ${art.size} bytes`);
+      // The API answers with a redirect to signed storage; the token is not sent there.
+      const r = await api(`/actions/artifacts/${art.id}/zip`, { redirect: 'manual' });
+      const location = r.headers.get('location');
+      if (r.status < 300 || r.status > 399 || !location) throw new Error(`artifact ${art.id}: expected a redirect, got HTTP ${r.status}`);
+      let url;
+      try { url = new URL(location); } catch { throw new Error(`artifact ${art.id}: bad redirect`); }
+      if (url.protocol !== 'https:') throw new Error(`artifact ${art.id}: redirect is not https`);
+      const outer = join(workDir, 'artifact.zip');
+      await download(fetchImpl, url.href, outer, { maxBytes });
+      if (art.sha256) {
+        const got = await sha256File(outer);
+        if (got !== art.sha256) throw new Error(`artifact ${art.id}: downloaded sha256 ${got} is not the API's ${art.sha256}`);
+      }
+      const x = join(workDir, 'artifact');
+      extractZip(outer, x);
+      file = join(x, pin.asset);
+      if (!existsSync(file)) throw new Error(`artifact ${art.id} has no ${pin.asset}`);
+    }
+    await verifyVeyraAsset(file, pin);
+    if (!pin.tag) {
+      // The build's own list must agree (the fork writes SHA256SUMS.txt next to the zip).
+      const sums = join(workDir, 'artifact', 'SHA256SUMS.txt');
+      if (!existsSync(sums)) throw new Error(`the artifact has no SHA256SUMS.txt`);
+      const listed = shasumFor(readFileSync(sums, 'utf8'), pin.asset);
+      if (listed !== pin.sha256) throw new Error(`the artifact's SHA256SUMS.txt lists ${show(listed)} for ${pin.asset}, veyra-pin.json ${pin.sha256}`);
+    }
+    mkdirSync(cacheDir, { recursive: true });
+    copyFileSync(file, `${cached}.part`);
+    renameSync(`${cached}.part`, cached);
+    return { file: cached, commit };
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+// ── the app's watcher: is there a newer fork prerelease? ────────────────────────────────────
+
+export function compareForkTags(a, b) {
+  const pa = FORK_TAG.exec(a);
+  const pb = FORK_TAG.exec(b);
+  if (!pa || !pb) throw new Error(`not a fork release tag: ${show(pa ? b : a)}`);
+  for (let i = 1; i <= 4; i++) {
+    const d = Number(pa[i]) - Number(pb[i]);
+    if (d) return d;
+  }
+  return 0;
+}
+
+// The newest non-draft certifried-v<x.y.z>-<n> release of a GitHub releases list: {tag, assets} or null.
+export function latestForkRelease(releases) {
+  if (!Array.isArray(releases)) throw new Error('releases: not an array');
+  let best = null;
+  for (const r of releases) {
+    if (!r || typeof r !== 'object' || r.draft !== false || typeof r.tag_name !== 'string' || !FORK_TAG.test(r.tag_name)) continue;
+    if (!best || compareForkTags(r.tag_name, best.tag) > 0) best = { tag: r.tag_name, assets: r.assets };
+  }
+  return best;
+}
+
+// Whether the pin should move to the newest fork release, and to what. A run pin moves to any fork release (releases
+// are published only after a green build of a synced upstream tag); a tag pin only to a newer tag.
+export function veyraBump(pinIn, releases) {
+  const pin = parseVeyraPin(pinIn);
+  const latest = latestForkRelease(releases);
+  if (!latest) return { bump: false, reason: `no certifried-v<x.y.z>-<n> release in ${pin.repo}` };
+  if (pin.tag) {
+    const c = compareForkTags(latest.tag, pin.tag);
+    if (c === 0) return { bump: false, reason: `up to date: the pin is ${pin.tag}, the newest fork release` };
+    if (c < 0) return { bump: false, reason: `the pin ${pin.tag} is newer than the newest fork release ${latest.tag}` };
+  }
+  const zips = (Array.isArray(latest.assets) ? latest.assets : []).filter((a) => a && typeof a.name === 'string' && /\.zip$/i.test(a.name));
+  if (zips.length !== 1) throw new Error(`fork release ${latest.tag} must have exactly one .zip asset, it has ${zips.length}`);
+  const m = typeof zips[0].digest === 'string' ? /^sha256:([0-9a-f]{64})$/.exec(zips[0].digest) : null;
+  if (!m) throw new Error(`fork release ${latest.tag}: ${show(zips[0].name)} has no sha256 digest`);
+  const next = parseVeyraPin({ repo: pin.repo, tag: latest.tag, asset: zips[0].name, sha256: m[1] });
+  return { bump: true, ...next, reason: pin.tag ? `${next.tag} is newer than ${pin.tag}` : `${next.tag} replaces run ${pin.runId}` };
+}

@@ -1,0 +1,393 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+  parseVeyraPin, formatVeyraPin, veyraReleaseUrl, parseDependents, isApiSet, forbiddenRuntime, dllClosure, veyraShipList,
+  checkVeyraRun, pickVeyraArtifact, fetchVeyraZip, verifyVeyraAsset, tarExe, compareForkTags, latestForkRelease, veyraBump,
+  VEYRA_ARTIFACT,
+} from './veyra-lib.mjs';
+
+const tmp = (prefix) => mkdtempSync(join(tmpdir(), prefix));
+const sha = (buf) => createHash('sha256').update(buf).digest('hex');
+const pinFile = () => JSON.parse(readFileSync(new URL('../engine/veyra-pin.json', import.meta.url), 'utf8'));
+const GOOD = { repo: 'xXDeath420Xx/Veyra-NRVideo', runId: 48923974963, asset: 'Veyra-ba018aa68c-win64-ci-no-gpu-runtimes.zip', sha256: 'a'.repeat(64) };
+
+// ── the pin ─────────────────────────────────────────────────────────────────────────────────
+
+test('veyra-pin.json parses: the fork, a run or a tag, a zip, a digest', () => {
+  const p = parseVeyraPin(pinFile());
+  assert.equal(p.repo, 'xXDeath420Xx/Veyra-NRVideo');
+  assert.ok(Number.isSafeInteger(p.runId) || /^certifried-v\d+\.\d+\.\d+-\d+$/.test(p.tag));
+  assert.match(p.asset, /\.zip$/);
+  assert.match(p.sha256, /^[0-9a-f]{64}$/);
+});
+
+test('pin: runId or tag, exactly one', () => {
+  assert.deepEqual(parseVeyraPin(GOOD), GOOD);
+  const { runId, ...noRun } = GOOD;
+  const tagged = { ...noRun, tag: 'certifried-v2.2.5-1' };
+  assert.deepEqual(parseVeyraPin(tagged), tagged);
+  assert.throws(() => parseVeyraPin(noRun), /exactly one of runId, tag/);
+  assert.throws(() => parseVeyraPin({ ...GOOD, tag: 'certifried-v2.2.5-1' }), /exactly one of runId, tag/);
+});
+
+test('pin: bad values are refused', () => {
+  const bad = (o, re) => assert.throws(() => parseVeyraPin(o), re);
+  bad(null, /not a JSON object/);
+  bad([], /not a JSON object/);
+  bad({ ...GOOD, extra: 1 }, /unknown key extra/);
+  bad({ ...GOOD, repo: 'nope' }, /repo/);
+  bad({ ...GOOD, repo: 'a/b c' }, /repo/);
+  bad({ ...GOOD, runId: '48923974963' }, /runId/);
+  bad({ ...GOOD, runId: 0 }, /runId/);
+  bad({ ...GOOD, runId: 1.5 }, /runId/);
+  bad({ ...GOOD, runId: 2 ** 60 }, /runId/);
+  const { runId, ...noRun } = GOOD;
+  for (const tag of ['v2.2.5', 'certifried-v2.2.5', 'certifried-v2.2-1', 'certifried-v2.2.5-1;rm', '../certifried-v2.2.5-1', 'certifried-v2.2.5-1 ']) {
+    bad({ ...noRun, tag }, /tag/);
+  }
+  for (const asset of ['x.exe', '../x.zip', 'a/b.zip', 'a\\b.zip', '.zip', '-x.zip', 'x .zip', 'C:x.zip', `${'a'.repeat(200)}.zip`]) {
+    bad({ ...GOOD, asset }, /asset/);
+  }
+  bad({ ...GOOD, sha256: 'A'.repeat(64) }, /sha256/);
+  bad({ ...GOOD, sha256: 'a'.repeat(63) }, /sha256/);
+  bad({ ...GOOD, sha256: undefined }, /sha256/);
+});
+
+test('pin: formatVeyraPin writes what parseVeyraPin reads, keys in a fixed order', () => {
+  const text = formatVeyraPin({ sha256: GOOD.sha256, asset: GOOD.asset, runId: GOOD.runId, repo: GOOD.repo });
+  assert.equal(text, `{"repo":"${GOOD.repo}","runId":${GOOD.runId},"asset":"${GOOD.asset}","sha256":"${GOOD.sha256}"}\n`);
+  assert.deepEqual(parseVeyraPin(JSON.parse(text)), GOOD);
+  assert.throws(() => formatVeyraPin({ ...GOOD, sha256: 'x' }), /sha256/);
+});
+
+test('pin: a tag pin downloads the release asset by its public URL', () => {
+  const { runId, ...noRun } = GOOD;
+  assert.equal(veyraReleaseUrl({ ...noRun, tag: 'certifried-v2.2.5-1' }),
+    `https://github.com/xXDeath420Xx/Veyra-NRVideo/releases/download/certifried-v2.2.5-1/${GOOD.asset}`);
+  assert.throws(() => veyraReleaseUrl(GOOD), /tag/);
+});
+
+// ── dumpbin and the DLL closure ──────────────────────────────────────────────────────────────
+
+const DUMPBIN = `Microsoft (R) COFF/PE Dumper Version 14.44.35207.1
+Copyright (C) Microsoft Corporation.  All rights reserved.
+
+
+Dump of file C:\\x\\veyra-headless.exe
+
+File Type: EXECUTABLE IMAGE
+
+  Image has the following dependencies:
+
+    WS2_32.dll
+    api-ms-win-core-file-l1-1-0.dll
+    d3d12.dll
+    dovi.dll
+    avcodec-63.dll
+
+  Image has the following delay load dependencies:
+
+    late.dll
+
+  Summary
+
+       2E000 .data
+`;
+
+test('parseDependents: the import and delay-load lists of dumpbin /dependents', () => {
+  assert.deepEqual(parseDependents(DUMPBIN), ['WS2_32.dll', 'api-ms-win-core-file-l1-1-0.dll', 'd3d12.dll', 'dovi.dll', 'avcodec-63.dll', 'late.dll']);
+  assert.deepEqual(parseDependents('Dump of file x.dll\n\nFile Type: DLL\n\n  Summary\n'), []);
+  assert.throws(() => parseDependents('LINK : fatal error LNK1181: cannot open input file'), /dumpbin/);
+  assert.throws(() => parseDependents(`${DUMPBIN.replace('    dovi.dll', '    dovi dll with spaces')}`), /unexpected/);
+});
+
+test('isApiSet: api-ms-win-* and ext-ms-* are API sets, not files', () => {
+  assert.equal(isApiSet('api-ms-win-core-file-l1-1-0.dll'), true);
+  assert.equal(isApiSet('API-MS-WIN-CRT-RUNTIME-L1-1-0.DLL'), true);
+  assert.equal(isApiSet('ext-ms-win-ntuser-window-l1-1-0.dll'), true);
+  assert.equal(isApiSet('avcodec-63.dll'), false);
+});
+
+test('forbiddenRuntime: NVIDIA, NGX, DLSS, FidelityFX, XeSS and Qt are never shipped', () => {
+  for (const n of ['nvngx_dlss.dll', 'nvngx_dlssg.dll', '_nvngx.dll', 'nvsdk_ngx_d.dll', 'NvLowLatencyVk.dll', 'nvapi64.dll', 'sl.interposer.dll',
+    'amd_fidelityfx_dx12.dll', 'ffx_fsr3_x64.dll', 'FidelityFX-FSR.dll', 'libxess.dll', 'libxess_fg.dll', 'igxess.dll', 'Qt6Core.dll', 'qt5gui.dll',
+    'cudart64_12.dll', 'nvcuda.dll', 'nvEncodeAPI64.dll']) {
+    assert.ok(forbiddenRuntime(n), n);
+  }
+  for (const n of ['avcodec-63.dll', 'dovi.dll', 'z.dll', 'vcruntime140.dll', 'dav1d.dll', 'veyra-headless.exe', 'd3d12.dll']) {
+    assert.equal(forbiddenRuntime(n), null, n);
+  }
+});
+
+const deps = {
+  'veyra-headless.exe': ['KERNEL32.dll', 'api-ms-win-core-file-l1-1-0.dll', 'dovi.dll', 'AVCODEC-63.dll', 'd3d12.dll', 'nvngx_dlss.dll'],
+  'dovi.dll': ['VCRUNTIME140.dll', 'KERNEL32.dll'],
+  'avcodec-63.dll': ['avutil-61.dll', 'dav1d.dll', 'VCRUNTIME140.dll'],
+  'avutil-61.dll': ['VCRUNTIME140.dll', 'avcodec-63.dll'],
+  'dav1d.dll': ['VCRUNTIME140.dll'],
+  'vcruntime140.dll': ['KERNEL32.dll'],
+};
+const folder = ['veyra-headless.exe', 'dovi.dll', 'avcodec-63.dll', 'avutil-61.dll', 'dav1d.dll', 'vcruntime140.dll', 'Qt6Core.dll', 'swscale-10.dll'];
+const depsOf = (name) => { if (!deps[name]) throw new Error(`no deps for ${name}`); return deps[name]; };
+
+test('dllClosure: what the exe loads from its folder, by file name, cycles once; the rest is outside', () => {
+  const c = dllClosure('veyra-headless.exe', depsOf, folder);
+  assert.deepEqual(c.ship, ['avcodec-63.dll', 'avutil-61.dll', 'dav1d.dll', 'dovi.dll', 'vcruntime140.dll']);
+  assert.deepEqual(c.outside, ['d3d12.dll', 'kernel32.dll', 'nvngx_dlss.dll']);
+});
+
+test('dllClosure: an exe that links Qt fails, even when Qt is not next to it', () => {
+  const qt = { ...deps, 'dovi.dll': ['Qt6Core.dll'] };
+  assert.throws(() => dllClosure('veyra-headless.exe', (n) => qt[n], folder), /Qt-free.*Qt6Core\.dll/);
+  assert.throws(() => dllClosure('veyra-headless.exe', (n) => qt[n], folder.filter((f) => f !== 'Qt6Core.dll')), /Qt-free/);
+});
+
+test('dllClosure: a vendor runtime found next to the exe would be shipped, so it fails', () => {
+  assert.throws(() => dllClosure('veyra-headless.exe', depsOf, [...folder, 'nvngx_dlss.dll']), /nvngx_dlss\.dll.*NVIDIA/);
+  assert.throws(() => dllClosure('missing.exe', depsOf, folder), /missing\.exe/);
+});
+
+test('veyraShipList: the exe, its DLLs, the shaders and the licence texts; nothing else', () => {
+  const files = ['veyra-headless.exe', 'veyra_qml_ui.exe', 'dovi.dll', 'avcodec-63.dll', 'Qt6Core.dll', 'opengl32sw.dll', 'LICENSE',
+    'THIRD_PARTY_NOTICES.md', 'README.md', 'BUILD-INFO.json', 'CI-BUILD.txt', 'vc_redist.x64.exe', 'licenses/FFMPEG-COPYRIGHT.txt',
+    'licenses/capture/x.txt', 'shaders/a.dxil', 'shaders/dis/b.dxil', 'shaders/notes.txt', 'qml/Veyra/qmldir', 'virtualcam/veyra-virtualcam64.dll'];
+  assert.deepEqual(veyraShipList(files, ['dovi.dll', 'avcodec-63.dll']), [
+    'BUILD-INFO.json', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'avcodec-63.dll', 'dovi.dll', 'licenses/FFMPEG-COPYRIGHT.txt',
+    'licenses/capture/x.txt', 'shaders/a.dxil', 'shaders/dis/b.dxil', 'veyra-headless.exe',
+  ]);
+  assert.throws(() => veyraShipList(files.filter((f) => f !== 'veyra-headless.exe'), []), /veyra-headless\.exe/);
+  assert.throws(() => veyraShipList(files.filter((f) => f !== 'LICENSE'), []), /LICENSE/);
+  assert.throws(() => veyraShipList(files.filter((f) => !f.endsWith('.dxil')), []), /shader/);
+  assert.throws(() => veyraShipList(files, ['libxess.dll']), /libxess\.dll.*XeSS/);
+});
+
+// ── the fork's run and artifact (untrusted API answers) ─────────────────────────────────────
+
+const RUN = {
+  id: 48923974963, status: 'completed', conclusion: 'success', path: '.github/workflows/windows-build.yml',
+  head_sha: 'ba018aa68c1948f2b1ab5937865d575ebf2e9f4a', repository: { full_name: 'xXDeath420Xx/Veyra-NRVideo' },
+};
+
+test('checkVeyraRun: a finished green fork Windows build of the pinned run', () => {
+  assert.equal(checkVeyraRun(RUN, GOOD), RUN.head_sha);
+  const bad = (o, re) => assert.throws(() => checkVeyraRun({ ...RUN, ...o }, GOOD), re);
+  bad({ conclusion: 'failure' }, /not a green/);
+  bad({ status: 'in_progress' }, /not a green/);
+  bad({ path: '.github/workflows/certifried-veyra-watch.yaml' }, /windows-build\.yml/);
+  bad({ id: 1 }, /answered for run "1"/);
+  bad({ repository: { full_name: 'someone/else' } }, /someone\/else/);
+  bad({ head_sha: 'nope' }, /head_sha/);
+  assert.throws(() => checkVeyraRun(null, GOOD), /not a JSON object/);
+});
+
+test('pickVeyraArtifact: the one unexpired artifact of the fork build, size capped', () => {
+  const art = { id: 16595306323, name: VEYRA_ARTIFACT, expired: false, size_in_bytes: 89245626, digest: `sha256:${'b'.repeat(64)}` };
+  const list = { total_count: 2, artifacts: [{ ...art, id: 5, name: 'headless-test-logs' }, art] };
+  assert.deepEqual(pickVeyraArtifact(list), { id: 16595306323, size: 89245626, sha256: 'b'.repeat(64) });
+  assert.deepEqual(pickVeyraArtifact({ artifacts: [{ ...art, digest: null }] }), { id: 16595306323, size: 89245626, sha256: null });
+  assert.throws(() => pickVeyraArtifact({ artifacts: [{ ...art, expired: true }] }), /expired/);
+  assert.throws(() => pickVeyraArtifact({ artifacts: [] }), /no .*veyra-windows-ci-no-gpu-runtimes/);
+  assert.throws(() => pickVeyraArtifact({ artifacts: [art, art] }), /more than one/);
+  assert.throws(() => pickVeyraArtifact({ artifacts: [{ ...art, size_in_bytes: 5 * 2 ** 30 }] }), /bytes/);
+  assert.throws(() => pickVeyraArtifact({ artifacts: [{ ...art, id: '1; x' }] }), /id/);
+  assert.throws(() => pickVeyraArtifact({ artifacts: [{ ...art, digest: 'md5:x' }] }), /digest/);
+  assert.throws(() => pickVeyraArtifact({}), /artifacts/);
+});
+
+// ── download, digest check (the wrong-sha256 case must fail loudly) ─────────────────────────
+
+const haveTar = process.platform === 'win32' && existsSync(tarExe());
+
+// A zip of `files` ({name: Buffer}) made with Windows tar.exe, as the fork's artifact service and Compress-Archive make zips.
+function makeZip(dir, zipName, files) {
+  const src = join(dir, `src-${zipName}`);
+  mkdirSync(src, { recursive: true });
+  for (const [n, data] of Object.entries(files)) writeFileSync(join(src, n), data);
+  const out = join(dir, zipName);
+  const r = spawnSync(tarExe(), ['-a', '-c', '-f', out, ...Object.keys(files)], { cwd: src });
+  assert.equal(r.status, 0, String(r.stderr));
+  return out;
+}
+
+// A fetch that answers like api.github.com and the blob storage it redirects to; records what it was asked.
+function fakeGitHub({ run = RUN, artifactZip, artifactDigest, inner }) {
+  const calls = [];
+  const fetchImpl = async (url, opts = {}) => {
+    calls.push({ url, auth: opts.headers?.Authorization ?? null, redirect: opts.redirect });
+    const json = (o) => new Response(JSON.stringify(o), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (url === `https://api.github.com/repos/${GOOD.repo}/actions/runs/${GOOD.runId}`) return json(run);
+    if (url === `https://api.github.com/repos/${GOOD.repo}/actions/runs/${GOOD.runId}/artifacts`) {
+      return json({ artifacts: [{ id: 77, name: VEYRA_ARTIFACT, expired: false, size_in_bytes: readFileSync(artifactZip).length, digest: artifactDigest }] });
+    }
+    if (url === `https://api.github.com/repos/${GOOD.repo}/actions/artifacts/77/zip`) {
+      return new Response(null, { status: 302, headers: { location: 'https://blob.example.test/artifact.zip?sig=1' } });
+    }
+    if (url === 'https://blob.example.test/artifact.zip?sig=1') return new Response(readFileSync(artifactZip), { status: 200 });
+    if (inner && url === veyraReleaseUrl({ ...inner.pin })) return new Response(inner.data, { status: 200 });
+    return new Response('not found', { status: 404 });
+  };
+  return { fetchImpl, calls };
+}
+
+test('fetchVeyraZip (run pin): checks the run, follows the artifact redirect without the token, verifies the zip', { skip: !haveTar && 'needs Windows tar.exe' }, async () => {
+  const dir = tmp('cf-veyra-');
+  try {
+    const inner = Buffer.from('the inner zip bytes');
+    const sums = `${sha(inner)}  ${GOOD.asset}\n`;
+    const artifactZip = makeZip(dir, 'artifact.zip', { [GOOD.asset]: inner, 'SHA256SUMS.txt': `\uFEFF${sums}` });
+    const pin = { ...GOOD, sha256: sha(inner) };
+    const { fetchImpl, calls } = fakeGitHub({ artifactZip, artifactDigest: `sha256:${sha(readFileSync(artifactZip))}` });
+    const token = `ghs_${'x'.repeat(36)}`;
+    const logs = [];
+    const got = await fetchVeyraZip(pin, { fetchImpl, token, cacheDir: join(dir, 'cache'), workDir: join(dir, 'work'), log: (s) => logs.push(s) });
+    assert.equal(got.file, join(dir, 'cache', pin.sha256));
+    assert.equal(got.commit, RUN.head_sha);
+    assert.deepEqual(readFileSync(got.file), inner);
+    // The token goes to api.github.com only, never to the redirect target, and never into a log line.
+    for (const c of calls) assert.equal(c.auth === `Bearer ${token}`, c.url.startsWith('https://api.github.com/'), c.url);
+    assert.equal(calls.find((c) => c.url.endsWith('/zip')).redirect, 'manual');
+    assert.ok(!logs.join('\n').includes(token));
+    assert.ok(!existsSync(join(dir, 'work')), 'the work folder is removed');
+    // Cached by digest: no network the second time.
+    const again = await fetchVeyraZip(pin, { fetchImpl: () => { throw new Error('network used'); }, cacheDir: join(dir, 'cache'), workDir: join(dir, 'work') });
+    assert.equal(again.file, got.file);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('fetchVeyraZip: a wrong sha256 in the pin fails loudly with both digests, and nothing is cached', { skip: !haveTar && 'needs Windows tar.exe' }, async () => {
+  const dir = tmp('cf-veyra-');
+  try {
+    const inner = Buffer.from('the inner zip bytes');
+    const wrong = sha(Buffer.from('something else'));
+    // The build's own SHA256SUMS.txt even agrees with the wrong pin: only the digest of the bytes can catch it.
+    const artifactZip = makeZip(dir, 'artifact.zip', { [GOOD.asset]: inner, 'SHA256SUMS.txt': `${wrong}  ${GOOD.asset}\n` });
+    const { fetchImpl } = fakeGitHub({ artifactZip, artifactDigest: null });
+    await assert.rejects(
+      fetchVeyraZip({ ...GOOD, sha256: wrong }, { fetchImpl, token: 't', cacheDir: join(dir, 'cache'), workDir: join(dir, 'work') }),
+      (e) => e.message.includes('veyra-pin.json sha256 does not match') && e.message.includes(wrong) && e.message.includes(sha(inner)),
+    );
+    assert.ok(!existsSync(join(dir, 'cache', wrong)));
+    assert.ok(!existsSync(join(dir, 'work')));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('fetchVeyraZip: a tag pin fetches the release asset without a token; a wrong digest fails loudly', async () => {
+  const dir = tmp('cf-veyra-');
+  try {
+    const data = Buffer.from('release zip');
+    const { runId, ...noRun } = GOOD;
+    const pin = { ...noRun, tag: 'certifried-v2.2.5-1', sha256: sha(data) };
+    const { fetchImpl, calls } = fakeGitHub({ artifactZip: null, inner: { pin, data } });
+    const got = await fetchVeyraZip(pin, { fetchImpl, cacheDir: join(dir, 'cache'), workDir: join(dir, 'work') });
+    assert.deepEqual(readFileSync(got.file), data);
+    assert.equal(got.commit, null);
+    assert.deepEqual(calls.map((c) => c.auth), [null]);
+    const wrong = { ...pin, sha256: 'c'.repeat(64) };
+    const f2 = fakeGitHub({ artifactZip: null, inner: { pin: wrong, data } });
+    await assert.rejects(fetchVeyraZip(wrong, { fetchImpl: f2.fetchImpl, cacheDir: join(dir, 'c2'), workDir: join(dir, 'w2') }),
+      /veyra-pin\.json[\s\S]*c{64}[\s\S]*actual/);
+    assert.ok(!existsSync(join(dir, 'c2', 'c'.repeat(64))));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('fetchVeyraZip: refuses a red run, a missing token, an artifact digest mismatch, a SHA256SUMS mismatch, an oversized download',
+  { skip: !haveTar && 'needs Windows tar.exe' }, async () => {
+    const dir = tmp('cf-veyra-');
+    try {
+      const inner = Buffer.from('the inner zip bytes');
+      const pin = { ...GOOD, sha256: sha(inner) };
+      const opts = (fetchImpl, extra = {}) => ({ fetchImpl, token: 't', cacheDir: join(dir, 'cache'), workDir: join(dir, 'work'), ...extra });
+      const az = makeZip(dir, 'a.zip', { [GOOD.asset]: inner, 'SHA256SUMS.txt': `${sha(inner)}  ${GOOD.asset}\n` });
+      await assert.rejects(fetchVeyraZip(pin, opts(fakeGitHub({ artifactZip: az, run: { ...RUN, conclusion: 'failure' } }).fetchImpl)), /not a green/);
+      await assert.rejects(fetchVeyraZip(pin, opts(fakeGitHub({ artifactZip: az }).fetchImpl, { token: '' })), /token/);
+      await assert.rejects(fetchVeyraZip(pin, opts(fakeGitHub({ artifactZip: az, artifactDigest: `sha256:${'d'.repeat(64)}` }).fetchImpl)), /artifact.*sha256/s);
+      const bz = makeZip(dir, 'b.zip', { [GOOD.asset]: inner, 'SHA256SUMS.txt': `${'e'.repeat(64)}  ${GOOD.asset}\n` });
+      await assert.rejects(fetchVeyraZip(pin, opts(fakeGitHub({ artifactZip: bz }).fetchImpl)), /SHA256SUMS/);
+      const cz = makeZip(dir, 'c.zip', { 'other.zip': inner });
+      await assert.rejects(fetchVeyraZip(pin, opts(fakeGitHub({ artifactZip: cz }).fetchImpl)), /has no Veyra-ba018aa68c/);
+      await assert.rejects(fetchVeyraZip(pin, opts(fakeGitHub({ artifactZip: az }).fetchImpl, { maxBytes: 10 })), /bytes/);
+      assert.ok(!existsSync(join(dir, 'work')));
+      assert.ok(!existsSync(join(dir, 'cache', pin.sha256)));
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+test('verifyVeyraAsset: digest equal passes; different fails naming veyra-pin.json', async () => {
+  const dir = tmp('cf-veyra-');
+  try {
+    const f = join(dir, 'x.zip');
+    writeFileSync(f, 'abc');
+    assert.equal(await verifyVeyraAsset(f, { ...GOOD, sha256: sha(Buffer.from('abc')) }), sha(Buffer.from('abc')));
+    await assert.rejects(verifyVeyraAsset(f, GOOD), /veyra-pin\.json sha256 does not match/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ── the app's watcher: newer fork prereleases ──────────────────────────────────────────────
+
+const rel = (tag, extra = {}) => ({
+  tag_name: tag, draft: false, prerelease: true,
+  assets: [
+    { name: `Veyra-${tag.length}-win64-ci-no-gpu-runtimes.zip`, digest: `sha256:${'1'.repeat(64)}` },
+    { name: 'SHA256SUMS', digest: `sha256:${'2'.repeat(64)}` },
+  ],
+  ...extra,
+});
+
+test('compareForkTags: by upstream version, then build number', () => {
+  assert.ok(compareForkTags('certifried-v2.2.10-1', 'certifried-v2.2.9-7') > 0);
+  assert.ok(compareForkTags('certifried-v2.2.5-2', 'certifried-v2.2.5-10') < 0);
+  assert.equal(compareForkTags('certifried-v2.2.5-1', 'certifried-v2.2.5-1'), 0);
+});
+
+test('latestForkRelease: the newest certifried-v<x.y.z>-<n> release that is not a draft', () => {
+  const list = [rel('certifried-v2.2.5-1'), rel('certifried-v2.2.10-1', { draft: true }), rel('v2.3.0'), rel('certifried-v2.2.6-2'), rel('certifried-v2.2.6-10')];
+  assert.equal(latestForkRelease(list).tag, 'certifried-v2.2.6-10');
+  assert.equal(latestForkRelease([]), null);
+  assert.equal(latestForkRelease([rel('v1.0.0')]), null);
+  assert.throws(() => latestForkRelease({}), /array/);
+});
+
+test('veyra-watch.mjs: repo and decide read the pin; bad usage is exit 1, an unusable release exit 2', () => {
+  const script = fileURLToPath(new URL('./veyra-watch.mjs', import.meta.url));
+  const run = (...a) => spawnSync(process.execPath, [script, ...a], { encoding: 'utf8' });
+  const pin = parseVeyraPin(pinFile());
+  assert.equal(run('repo').stdout.trim(), pin.repo);
+  const dir = tmp('cf-veyra-watch-');
+  try {
+    const f = join(dir, 'releases.json');
+    writeFileSync(f, JSON.stringify([rel('certifried-v9.9.9-1')]));
+    const d = run('decide', f);
+    assert.equal(d.status, 0, d.stderr);
+    const got = JSON.parse(d.stdout);
+    assert.equal(got.bump, true);
+    assert.equal(got.tag, 'certifried-v9.9.9-1');
+    assert.equal(got.repo, pin.repo);
+    writeFileSync(f, JSON.stringify([rel('certifried-v9.9.9-1', { assets: [] })]));
+    assert.equal(run('decide', f).status, 2);
+    assert.equal(run('decide').status, 1);
+    assert.equal(run('write', 'x').status, 1);
+    assert.equal(run('nope').status, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('veyraBump: a run pin moves to any fork release; a tag pin only to a newer one; checks the zip and its digest', () => {
+  const list = [rel('certifried-v2.2.5-1'), rel('certifried-v2.2.6-1')];
+  const b = veyraBump(GOOD, list);
+  assert.deepEqual(b, { bump: true, repo: GOOD.repo, tag: 'certifried-v2.2.6-1', asset: 'Veyra-19-win64-ci-no-gpu-runtimes.zip', sha256: '1'.repeat(64), reason: 'certifried-v2.2.6-1 replaces run 48923974963' });
+  const { runId, ...noRun } = GOOD;
+  assert.equal(veyraBump({ ...noRun, tag: 'certifried-v2.2.6-1' }, list).bump, false);
+  assert.match(veyraBump({ ...noRun, tag: 'certifried-v2.2.6-1' }, list).reason, /up to date/);
+  assert.equal(veyraBump({ ...noRun, tag: 'certifried-v2.2.7-1' }, list).bump, false);
+  assert.equal(veyraBump({ ...noRun, tag: 'certifried-v2.2.5-1' }, list).bump, true);
+  assert.match(veyraBump(GOOD, []).reason, /no certifried/);
+  const twoZips = rel('certifried-v2.2.7-1');
+  twoZips.assets.push({ name: 'Other.zip', digest: `sha256:${'3'.repeat(64)}` });
+  assert.throws(() => veyraBump(GOOD, [twoZips]), /exactly one \.zip/);
+  assert.throws(() => veyraBump(GOOD, [rel('certifried-v2.2.7-1', { assets: [{ name: 'x.zip', digest: null }] })]), /digest/);
+  assert.throws(() => veyraBump(GOOD, [rel('certifried-v2.2.7-1', { assets: [{ name: 'x y.zip', digest: `sha256:${'1'.repeat(64)}` }] })]), /asset/);
+});

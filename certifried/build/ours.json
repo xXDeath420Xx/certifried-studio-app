@@ -16,7 +16,8 @@
     "studio-engine/node.exe",
     "studio-engine/app/**",
     "studio-engine/streamdeck/com.certifried.studio.streamDeckPlugin",
-    "studio-engine/loupedeck/CertiFried.lplug4"
+    "studio-engine/loupedeck/CertiFried.lplug4",
+    "veyra-headless/**"
   ],
   "remove": [
     "bin/64bit/obs64.exe",

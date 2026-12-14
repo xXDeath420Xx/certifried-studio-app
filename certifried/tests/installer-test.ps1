@@ -416,6 +416,10 @@ Check (Test-Path -LiteralPath (Join-Path $EngineDir 'node.exe') -PathType Leaf) 
 foreach ($f in @('streamdeck\com.certifried.studio.streamDeckPlugin', 'loupedeck\CertiFried.lplug4')) {
     Check (Test-Path -LiteralPath (Join-Path $EngineDir $f) -PathType Leaf) "install 1: studio-engine\$f installed (R18)"
 }
+# Task 5.3: Veyra's headless engine and its licence ship in veyra-headless\.
+foreach ($f in @('veyra-headless.exe', 'LICENSE', 'SOURCE.txt')) {
+    Check (Test-Path -LiteralPath (Join-Path $AppDir "veyra-headless\$f") -PathType Leaf) "install 1: veyra-headless\$f installed (Task 5.3)"
+}
 
 # processes running from the installed studio-engine folder (the engine's node.exe and the helpers it starts). Windows
 # reports a process's path as it was started, so the folder's 8.3 short form counts too.

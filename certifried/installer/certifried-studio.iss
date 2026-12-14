@@ -129,8 +129,10 @@ Filename: "{app}\bin\64bit\certifried-studio.exe"; WorkingDir: "{app}\bin\64bit"
 
 [InstallDelete]
 ; studio-engine is replaced as a whole on every install, so files of an older engine (node_modules in particular)
-; never stay behind where Node's module lookup could still find them.
+; never stay behind where Node's module lookup could still find them. veyra-headless likewise: Windows loads a DLL from
+; the exe's folder first, so a DLL of an older Veyra build must not stay there (Task 5.3).
 Type: filesandordirs; Name: "{app}\studio-engine"
+Type: filesandordirs; Name: "{app}\veyra-headless"
 
 [UninstallDelete]
 ; Files the app may create next to itself at runtime (for example Python __pycache__ folders).
@@ -140,6 +142,7 @@ Type: filesandordirs; Name: "{app}\core"
 Type: filesandordirs; Name: "{app}\data"
 Type: filesandordirs; Name: "{app}\obs-plugins"
 Type: filesandordirs; Name: "{app}\studio-engine"
+Type: filesandordirs; Name: "{app}\veyra-headless"
 Type: dirifempty; Name: "{app}"
 
 #include "app-wait.iss"

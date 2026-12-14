@@ -3,6 +3,9 @@ name: CertiFried Upstream Watch
 # Daily: if OBS Studio has a newer stable release than the default branch contains, merge it into a
 # sync/<tag> branch, check the rebrand rules, push the branch, and start a publishing build.
 # Conflicts and rebrand mismatches open an issue (once per title) instead.
+# Veyra (plan Task 5.3, spec 6.7): if the owner's Veyra fork (the repo in certifried/engine/veyra-pin.json) published a
+# newer certifried-v<x.y.z>-<n> prerelease (its own watcher does that after a green build of a synced upstream tag),
+# point veyra-pin.json at it in a sync/veyra-<release tag> branch, push it, and start the same publishing build.
 
 on:
   schedule:
@@ -165,3 +168,135 @@ jobs:
           else
             echo "pushed sync/$tag; no build started (rebrand check failed)"
           fi
+
+  veyra:
+    name: Check the Veyra fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+
+      - name: Check, bump the pin and dispatch
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ -z "${DEFAULT_BRANCH:-}" ]; then
+            DEFAULT_BRANCH=$(gh api "repos/$GH_REPO" --jq .default_branch)
+          fi
+          base="origin/$DEFAULT_BRANCH"
+          run_url="$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
+
+          # Opens an issue with this title unless an open one already exists.
+          open_issue() {
+            local title="$1" body_file="$2" titles
+            titles=$(gh issue list --state open --limit 500 --json title --jq '.[].title')
+            if grep -Fxq -- "$title" <<< "$titles"; then
+              echo "issue already open: $title"
+            else
+              gh issue create --title "$title" --body-file "$body_file"
+            fi
+          }
+
+          # The checkout is the default branch (schedule, or a dispatch from it).
+          if [ ! -f certifried/engine/veyra-pin.json ] || [ ! -f certifried/build/veyra-watch.mjs ]; then
+            echo "no Veyra pin on $DEFAULT_BRANCH yet; nothing to do"
+            exit 0
+          fi
+
+          # Every value below comes out of veyra-lib.mjs checks: repo owner/name, tag certifried-v<x.y.z>-<n>,
+          # asset a plain .zip name, sha256 64 hex. The fork's answers are not trusted beyond that.
+          repo=$(node certifried/build/veyra-watch.mjs repo)
+          releases=$(mktemp)
+          gh api "repos/$repo/releases?per_page=100" > "$releases"
+          decision=$(mktemp)
+          err=$(mktemp)
+          body=$(mktemp)
+          if ! node certifried/build/veyra-watch.mjs decide "$releases" > "$decision" 2> "$err"; then
+            cat "$err"
+            {
+              echo "The newest prerelease of the Veyra fork \`$repo\` cannot be pinned. Nothing was changed."
+              echo
+              echo '```'
+              cat "$err"
+              echo '```'
+              echo
+              echo "Run: $run_url"
+            } > "$body"
+            open_issue "Veyra fork: newest release cannot be pinned" "$body"
+            exit 0
+          fi
+          cat "$decision"
+          # Separate assignments, so a jq failure stops the job (set -e) instead of reading as "no bump".
+          bump=$(jq -r .bump "$decision")
+          reason=$(jq -r .reason "$decision")
+          if [ "$bump" != true ]; then
+            echo "Veyra: $reason"
+            exit 0
+          fi
+          tag=$(jq -r .tag "$decision")
+          asset=$(jq -r .asset "$decision")
+          sha=$(jq -r .sha256 "$decision")
+          branch="sync/veyra-$tag"
+          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            echo "$branch already exists on origin; nothing to do"
+            exit 0
+          fi
+
+          # The zip must be the bytes the release's digest names, and the fork's own SHA256SUMS must agree.
+          dl=$(mktemp -d)
+          got=none
+          listed=none
+          if gh release download "$tag" -R "$repo" -p "$asset" -p SHA256SUMS -D "$dl"; then
+            got=$(sha256sum "$dl/$asset" | cut -d' ' -f1)
+            listed=$(awk -v n="$asset" '$2 == n {print $1}' "$dl/SHA256SUMS" 2> /dev/null || true)
+          fi
+          if [ "$got" != "$sha" ] || [ "$listed" != "$sha" ]; then
+            {
+              echo "The Veyra fork's \`$tag\` does not check out: release digest \`$sha\`, downloaded \`$got\`, its SHA256SUMS \`${listed:-none}\`. Nothing was changed."
+              echo
+              echo "Run: $run_url"
+            } > "$body"
+            echo "digest mismatch for $asset of $tag"
+            open_issue "Veyra $tag: digest mismatch" "$body"
+            exit 0
+          fi
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$branch" "$base"
+          node certifried/build/veyra-watch.mjs write "$tag" "$asset" "$sha"
+          # The new pin parses, and the Veyra helpers' own tests pass (the Windows-only ones are skipped here).
+          node --test certifried/build/veyra-lib.test.mjs
+          git add certifried/engine/veyra-pin.json
+          git commit -q -m "Veyra: pin the fork's $tag"
+
+          push_err=$(mktemp)
+          if ! git push origin "$branch" 2> "$push_err"; then
+            cat "$push_err"
+            {
+              echo "Pinning the Veyra fork's \`$tag\` worked, but pushing \`$branch\` failed. Nothing was released."
+              echo
+              echo '```'
+              cat "$push_err"
+              echo '```'
+              echo
+              echo "Run: $run_url"
+            } > "$body"
+            open_issue "Veyra $tag: sync branch push failed" "$body"
+            exit 1
+          fi
+
+          # Pushes made with GITHUB_TOKEN do not start workflows; workflow_dispatch does.
+          gh workflow run certifried-build.yaml --ref "$branch" -f publish=true
+          echo "pushed $branch and started a publishing build"

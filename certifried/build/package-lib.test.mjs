@@ -181,3 +181,37 @@ test('package.mjs --engine installs the engine folder as studio-engine/** (ours)
     assert.match(r3.stderr, /both --build and --engine/);
   } finally { rmSync(d, { recursive: true, force: true }); }
 });
+
+test('package.mjs --veyra installs the Veyra folder as veyra-headless/** (ours) and refuses a clash with --build', () => {
+  const d = mkdtempSync(join(tmpdir(), 'cf-veyra-pkg-'));
+  try {
+    const off = join(d, 'off'), b = join(d, 'b'), veyra = join(d, 'veyra'), out = join(d, 'out');
+    for (const f of JSON.parse(readFileSync(new URL('./official-required.json', import.meta.url), 'utf8'))) touch(off, f);
+    touch(off, 'bin/64bit/obs64.exe');
+    touch(off, 'bin/64bit/libobs-d3d11.dll', 'xx D3D11 GPU priority setup success xx');
+    for (const p of JSON.parse(readFileSync(new URL('./ours.json', import.meta.url), 'utf8')).add) {
+      if (!p.startsWith('veyra-headless/')) touch(b, p.replace('**', 'a.txt'));
+    }
+    touch(veyra, 'veyra-headless.exe', 'exe');
+    touch(veyra, 'avcodec-63.dll', 'dll');
+    touch(veyra, 'shaders/dis/a.dxil', 'shader');
+    const r = spawnSync(process.execPath, [script, '--official-dir', off, '--build', b, '--veyra', veyra, '--out', out], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(readFileSync(join(out, 'veyra-headless/veyra-headless.exe'), 'utf8'), 'exe');
+    assert.equal(readFileSync(join(out, 'veyra-headless/shaders/dis/a.dxil'), 'utf8'), 'shader');
+    const m = JSON.parse(readFileSync(join(out, 'certifried-manifest.json'), 'utf8'));
+    assert.equal(m.files['veyra-headless/veyra-headless.exe'], 'ours');
+    assert.equal(m.files['veyra-headless/avcodec-63.dll'], 'ours');
+
+    // Without --veyra the veyra-headless pattern matches nothing: the plan fails and nothing is written.
+    const r2 = spawnSync(process.execPath, [script, '--official-dir', off, '--build', b, '--out', join(d, 'out2')], { encoding: 'utf8' });
+    assert.equal(r2.status, 2);
+    assert.match(r2.stderr, /veyra-headless\/\*\*/);
+    assert.equal(existsSync(join(d, 'out2')), false);
+
+    touch(b, 'veyra-headless/veyra-headless.exe', 'other');
+    const r3 = spawnSync(process.execPath, [script, '--official-dir', off, '--build', b, '--veyra', veyra, '--out', join(d, 'out3')], { encoding: 'utf8' });
+    assert.equal(r3.status, 2);
+    assert.match(r3.stderr, /both --build and --veyra/);
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});

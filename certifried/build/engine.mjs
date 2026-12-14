@@ -35,12 +35,28 @@
 //                   Then electron-updater and the packages only it needs are removed, and the "!..." patterns of
 //                   Studio's package.json build.files are applied (as electron-builder does).
 //
-// --cache <dir> keeps the Node and Studio downloads by digest between local runs.
+// Veyra (plan Task 5.3; owner decision Q5): out/engine/veyra-headless/ (package.mjs --veyra installs it as
+// <app>\veyra-headless\) holds only what the fork build named in veyra-pin.json needs to run headless:
+//   veyra-headless.exe     the fork's headless engine (GPL-3.0, a separate program)
+//   *.dll                  the DLLs it links that are in the build next to it, found with `dumpbin /dependents` on the exe
+//                          and then on every such DLL (API sets ignored); they must not be Qt, NVIDIA (NGX/DLSS),
+//                          FidelityFX or XeSS runtimes (veyra-lib.mjs forbiddenRuntime), and nothing may link Qt
+//   shaders/**/*.dxil      its compiled shaders (RuntimePaths.cpp looks for shaders\ next to the exe)
+//   LICENSE, THIRD_PARTY_NOTICES.md, licenses/**, BUILD-INFO.json, and SOURCE.txt (written here: fork, commit, build)
+// The zip comes from the fork's release (tag pin) or its CI artifact (run pin, needs GH_TOKEN; `gh auth token` locally)
+// and must have the pin's sha256 before anything in it is used; any mismatch stops the build.
+//   node certifried/build/engine.mjs --test --veyra <veyra-headless dir>
+//     checks the shipped folder: nothing forbidden, and the exe starts with only its own folder and System32 to load DLLs
+//     from (no arguments: it answers its ready line {"ready":false,...} and exits with 2 before doing anything).
+// --only studio|veyra builds one part (local runs).
+//
+// --cache <dir> keeps the Node, Studio and Veyra downloads by digest between local runs.
 // Exit codes: 0 ok, 1 usage error, 2 any failure.
 import {
   readFileSync, writeFileSync, mkdirSync, copyFileSync, rmSync, existsSync, readdirSync, renameSync, statSync, createWriteStream,
 } from 'node:fs';
 import { join, dirname, resolve, relative } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { Readable } from 'node:stream';
@@ -51,6 +67,9 @@ import {
   unneededPackages, studioExcludes, isExcluded, testArgs, CI_SKIPS, NATIVE_MODULES, lockProblems, forbiddenPaths, testRuns, cleanEnv,
   readFlatTarGz, zipNames, pluginSources, packageBin,
 } from './engine-lib.mjs';
+import {
+  parseVeyraPin, parseDependents, dllClosure, veyraShipList, forbiddenRuntime, fetchVeyraZip, extractZip, VEYRA_EXE,
+} from './veyra-lib.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../..');
@@ -78,7 +97,7 @@ const REQUIRED = [
 
 function parseArgs(argv) {
   const opts = { test: false };
-  const names = ['out', 'cache', 'engine', 'source'];
+  const names = ['out', 'cache', 'engine', 'source', 'veyra', 'only'];
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--test') { opts.test = true; continue; }
     const n = argv[i].replace(/^--/, '');
@@ -87,9 +106,13 @@ function parseArgs(argv) {
     if (v === undefined) throw new Error(`${argv[i - 1]} needs a value`);
     opts[n] = v;
   }
-  if (opts.test ? !(opts.engine && opts.source) || opts.out : !opts.out || opts.engine || opts.source) {
-    throw new Error('usage: engine.mjs --out <dir> [--cache <dir>]  |  engine.mjs --test --engine <studio-engine dir> --source <dir>');
-  }
+  const usage = 'usage: engine.mjs --out <dir> [--cache <dir>] [--only studio|veyra]  |  '
+    + 'engine.mjs --test [--engine <studio-engine dir> --source <dir>] [--veyra <veyra-headless dir>]';
+  if (opts.only !== undefined && !['studio', 'veyra'].includes(opts.only)) throw new Error(usage);
+  const bad = opts.test
+    ? opts.out || opts.cache || opts.only || !!opts.engine !== !!opts.source || !(opts.engine || opts.veyra)
+    : !opts.out || opts.engine || opts.source || opts.veyra;
+  if (bad) throw new Error(usage);
   return opts;
 }
 
@@ -273,6 +296,99 @@ function assembleApp(source, engine) {
   if (missing.length) throw new Error(`the engine tree is missing ${missing.join(', ')}`);
 }
 
+// ── Veyra ───────────────────────────────────────────────────────────────────────────────────
+
+// dumpbin.exe of the newest installed MSVC (Visual Studio's vswhere finds it).
+function findDumpbin() {
+  if (process.platform !== 'win32') throw new Error('the Veyra part needs Windows (dumpbin.exe)');
+  const vswhere = join(process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)', 'Microsoft Visual Studio', 'Installer', 'vswhere.exe');
+  if (!existsSync(vswhere)) throw new Error(`vswhere.exe not found at ${vswhere} (Visual Studio is needed for dumpbin.exe)`);
+  const r = spawnSync(vswhere, ['-latest', '-products', '*', '-find', 'VC\\Tools\\MSVC\\**\\bin\\Hostx64\\x64\\dumpbin.exe'], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
+  const found = (r.stdout ?? '').split(/\r?\n/).map((s) => s.trim()).filter((s) => s && existsSync(s)).sort();
+  if (!found.length) throw new Error('dumpbin.exe not found (install the Visual Studio C++ tools)');
+  return found[found.length - 1];
+}
+
+function dependentsOf(dumpbin, file) {
+  const r = spawnSync(dumpbin, ['/nologo', '/dependents', file], { encoding: 'utf8', windowsHide: true, timeout: 60000, maxBuffer: 8 * 1024 * 1024 });
+  if (r.status !== 0) throw new Error(`dumpbin /dependents ${file} failed: ${r.error?.message ?? `exit ${r.status}`}`);
+  return parseDependents(r.stdout);
+}
+
+// A token for the GitHub API (only a run pin needs one): GH_TOKEN / GITHUB_TOKEN, else the local `gh` login. Never logged.
+function githubToken() {
+  const env = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
+  if (env) return env;
+  const r = spawnSync('gh', ['auth', 'token'], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  return r.status === 0 ? r.stdout.trim() : '';
+}
+
+async function buildVeyra(pin, dest, dl, work) {
+  const got = await fetchVeyraZip(pin, { token: pin.runId ? githubToken() : undefined, cacheDir: dl, workDir: join(work, 'veyra-download'), log });
+  const x = join(work, 'veyra-zip');
+  extractZip(got.file, x);
+  const top = readdirSync(x, { withFileTypes: true });
+  if (top.length !== 1 || !top[0].isDirectory()) throw new Error(`${pin.asset} must hold exactly one folder; it holds ${top.map((e) => e.name).join(', ')}`);
+  const root = join(x, top[0].name);
+  const files = listFiles(root);
+  const info = JSON.parse(readFileSync(join(root, 'BUILD-INFO.json'), 'utf8').replace(/^\uFEFF/, ''));
+  if (typeof info.commit !== 'string' || !/^[0-9a-f]{40}$/.test(info.commit)) throw new Error(`${pin.asset}: BUILD-INFO.json has no commit`);
+  if (got.commit && got.commit !== info.commit) throw new Error(`${pin.asset} says it was built from ${info.commit}, the run built ${got.commit}`);
+
+  const dumpbin = findDumpbin();
+  const closure = dllClosure(VEYRA_EXE, (f) => dependentsOf(dumpbin, join(root, f)), files.filter((f) => !f.includes('/')));
+  const ship = veyraShipList(files, closure.ship);
+  for (const f of ship) {
+    mkdirSync(dirname(join(dest, f)), { recursive: true });
+    copyFileSync(join(root, f), join(dest, f));
+  }
+  const build = pin.runId ? `https://github.com/${pin.repo}/actions/runs/${pin.runId}` : `https://github.com/${pin.repo}/releases/tag/${pin.tag}`;
+  writeFileSync(join(dest, 'SOURCE.txt'), [
+    `${VEYRA_EXE} is a modified build of Veyra, a separate program licensed under the GPL-3.0 (see LICENSE).`,
+    'CertiFried Studio starts it to show Veyra\'s output; it is not part of CertiFried Studio\'s own code.',
+    `Source code: https://github.com/${pin.repo}/tree/${info.commit}`,
+    `Built by:    ${build}`,
+    `Package:     ${pin.asset} (sha256 ${pin.sha256})`,
+    'No NVIDIA (NGX, DLSS), AMD FidelityFX or Intel XeSS runtime is included.',
+    '',
+  ].join('\r\n'));
+  rmSync(x, { recursive: true, force: true });
+  log(`veyra-headless: ${pin.repo} ${pin.runId ? `run ${pin.runId}` : pin.tag}, commit ${info.commit}`);
+  log(`veyra-headless: ${VEYRA_EXE} links from its folder: ${closure.ship.join(', ')}`);
+  log(`veyra-headless: from Windows or the user's Veyra install (not shipped): ${closure.outside.join(', ')}`);
+  log(`veyra-headless: ${ship.filter((f) => f.startsWith('shaders/')).length} shaders, ${ship.filter((f) => f.startsWith('licenses/')).length} licence files`);
+}
+
+// The packaged veyra-headless folder: nothing forbidden in it, and the exe loads with only its own folder and System32.
+function testVeyra(dir) {
+  const files = listFiles(dir);
+  if (!files.includes(VEYRA_EXE)) throw new Error(`no ${VEYRA_EXE} in ${dir}`);
+  for (const f of ['LICENSE', 'SOURCE.txt']) if (!files.includes(f)) throw new Error(`no ${f} in ${dir}`);
+  for (const f of files) {
+    const base = f.split('/').pop();
+    const why = /\.(dll|exe|sys)$/i.test(base) ? forbiddenRuntime(base) : null;
+    if (why) throw new Error(`${dir} contains ${f} (${why}), which the app must never ship`);
+  }
+  const work = join(tmpdir(), `cf-veyra-test-${process.pid}`);
+  mkdirSync(work, { recursive: true });
+  try {
+    const sys = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32');
+    // No arguments: the exe answers {"ready":false,...} and exits with 2 before it opens or writes anything
+    // (veyra-fork docs/HEADLESS.md). A missing DLL ends it with 0xC0000135 instead.
+    const r = spawnSync(join(dir, VEYRA_EXE), [], { cwd: work, input: '', encoding: 'utf8', timeout: 30000, windowsHide: true, env: { SystemRoot: process.env.SystemRoot ?? 'C:\\Windows', PATH: sys } });
+    const line = (r.stdout ?? '').trim().split(/\r?\n/)[0] ?? '';
+    let ready = null;
+    try { ready = JSON.parse(line); } catch { /* reported below */ }
+    if (r.status !== 2 || !ready || ready.ready !== false) {
+      const code = typeof r.status === 'number' ? `exit ${r.status} (0x${(r.status >>> 0).toString(16)})` : (r.error?.message ?? `signal ${r.signal}`);
+      throw new Error(`${VEYRA_EXE} did not start and stop as expected: ${code}, stdout ${JSON.stringify(line.slice(0, 200))}`);
+    }
+    log(`${VEYRA_EXE} loads its DLLs (own folder and System32 only) and answers ${line}`);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
 function treeSize(dir) {
   let bytes = 0;
   let longest = '';
@@ -285,9 +401,12 @@ function treeSize(dir) {
 }
 
 async function build(opts) {
-  const studio = parseStudioPin(pinJson('studio-pin.json'));
-  const node = parseNodePin(pinJson('node-pin.json'));
-  const whisper = parseWhisperPin(pinJson('whisper-pin.json'));
+  const doStudio = opts.only !== 'veyra';
+  const doVeyra = opts.only !== 'studio';
+  const studio = doStudio ? parseStudioPin(pinJson('studio-pin.json')) : null;
+  const node = doStudio ? parseNodePin(pinJson('node-pin.json')) : null;
+  const whisper = doStudio ? parseWhisperPin(pinJson('whisper-pin.json')) : null;
+  const veyra = doVeyra ? parseVeyraPin(pinJson('veyra-pin.json')) : null;
 
   const outState = (d) => {
     if (!existsSync(d)) return { exists: false, nonEmpty: false, hasMarker: false };
@@ -302,43 +421,51 @@ async function build(opts) {
   const dl = opts.cache ? resolve(opts.cache) : join(tmp, 'downloads');
 
   try {
-    const source = join(tmp, 'source');
-    const engine = join(tmp, 'studio-engine');
-
-    // 1. Studio source at the pinned commit.
-    const url = `https://codeload.github.com/${studio.repo}/tar.gz/${studio.commit}`;
-    log(`download ${url}`);
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`Studio tarball: HTTP ${res.status}`);
-    const tgz = Buffer.from(await res.arrayBuffer());
-    const got = extractStudio(tgz, studio.path, source);
-    if (got.commit !== studio.commit) throw new Error(`the tarball is commit ${got.commit}, the pin is ${studio.commit}`);
-    const version = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8')).version;
-    if (version !== whisper.studioVersion) throw new Error(`pinned Studio is ${version} but whisper-pin.json is for ${whisper.studioVersion}`);
-    log(`Studio ${version}: ${got.files} files of ${studio.repo}@${studio.commit} ${studio.path}`);
-
-    // 2. Helper programs, into the source tree (so the tests see exactly what ships).
-    buildHelpers(source);
-    await addWhisper(whisper, source, dl);
-
-    // 3. Node and the production app.
-    mkdirSync(engine, { recursive: true });
-    await nodeExe(node, join(engine, 'node.exe'), dl);
-    assembleApp(source, engine);
-    buildPlugins(tgz, studio.path, tmp, engine);
-    checkPlugins(engine, studio.path);
-    rmSync(join(tmp, 'plugins'), { recursive: true, force: true });
+    mkdirSync(tmp, { recursive: true });
+    if (doStudio) await buildStudio(studio, node, whisper, tmp, dl);
+    if (doVeyra) await buildVeyra(veyra, join(tmp, 'veyra-headless'), dl, tmp);
 
     writeFileSync(join(tmp, OUT_MARKER), 'created by certifried/build/engine.mjs\n');
     if (!opts.cache) rmSync(dl, { recursive: true, force: true });
     if (existsSync(out)) rmSync(out, { recursive: true, force: true });
     renameSync(tmp, out);
-    const s = treeSize(join(out, 'studio-engine'));
-    log(`studio-engine: ${s.files} files, ${(s.bytes / 1048576).toFixed(1)} MiB; longest path studio-engine/${s.longest} (${'studio-engine/'.length + s.longest.length} chars)`);
+    for (const part of [doStudio && 'studio-engine', doVeyra && 'veyra-headless'].filter(Boolean)) {
+      const s = treeSize(join(out, part));
+      log(`${part}: ${s.files} files, ${(s.bytes / 1048576).toFixed(1)} MiB; longest path ${part}/${s.longest} (${part.length + 1 + s.longest.length} chars)`);
+    }
   } catch (e) {
     rmSync(tmp, { recursive: true, force: true });
     throw e;
   }
+}
+
+async function buildStudio(studio, node, whisper, tmp, dl) {
+  const source = join(tmp, 'source');
+  const engine = join(tmp, 'studio-engine');
+
+  // 1. Studio source at the pinned commit.
+  const url = `https://codeload.github.com/${studio.repo}/tar.gz/${studio.commit}`;
+  log(`download ${url}`);
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Studio tarball: HTTP ${res.status}`);
+  const tgz = Buffer.from(await res.arrayBuffer());
+  const got = extractStudio(tgz, studio.path, source);
+  if (got.commit !== studio.commit) throw new Error(`the tarball is commit ${got.commit}, the pin is ${studio.commit}`);
+  const version = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8')).version;
+  if (version !== whisper.studioVersion) throw new Error(`pinned Studio is ${version} but whisper-pin.json is for ${whisper.studioVersion}`);
+  log(`Studio ${version}: ${got.files} files of ${studio.repo}@${studio.commit} ${studio.path}`);
+
+  // 2. Helper programs, into the source tree (so the tests see exactly what ships).
+  buildHelpers(source);
+  await addWhisper(whisper, source, dl);
+
+  // 3. Node and the production app.
+  mkdirSync(engine, { recursive: true });
+  await nodeExe(node, join(engine, 'node.exe'), dl);
+  assembleApp(source, engine);
+  buildPlugins(tgz, studio.path, tmp, engine);
+  checkPlugins(engine, studio.path);
+  rmSync(join(tmp, 'plugins'), { recursive: true, force: true });
 }
 
 // Runs a check from engine-lib.mjs under the bundled node (Node's own resolution, as the engine will run).
@@ -371,6 +498,11 @@ function checkShippedApp(engine, nodeBin) {
 }
 
 function test(opts) {
+  if (opts.veyra) testVeyra(resolve(opts.veyra));
+  if (opts.engine) testStudio(opts);
+}
+
+function testStudio(opts) {
   const engine = resolve(opts.engine);
   const source = resolve(opts.source);
   const nodeBin = join(engine, 'node.exe');
