@@ -211,6 +211,17 @@ jobs:
           $code = $LASTEXITCODE
           if ($code -ne 0) { throw "smoke test failed: $code" }
 
+      # Task 5.4b (rules S01-S07): 10 normal exits of a scratch copy with the Veyra source (test mode, test producer),
+      # eight color sources and a nested scene in the Sources dock. Fails on a crash dump, a crash report, a non-zero exit
+      # code or an exit over 20 s. Its output and any failed run's app log go into the smoke artifact.
+      - name: Exit stress test
+        id: exit-stress
+        run: |
+          New-Item -ItemType Directory -Force -Path out/smoke/exit-stress | Out-Null
+          node certifried/tests/exit-stress/exit-stress.mjs --package out/package --runs 10 --veyra-producer "build_x64/certifried/plugins/veyra-source/tests/$env:CONFIG/cf-veyra-test-producer.exe" --log-dir out/smoke/exit-stress 2>&1 | Tee-Object -FilePath out/smoke/exit-stress/output.txt
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { throw "exit stress test failed: $code" }
+
       - name: Upload smoke output and app log
         if: always() && steps.smoke.outcome != 'skipped'
         uses: actions/upload-artifact@v7

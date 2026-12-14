@@ -80,9 +80,10 @@ test('F01, F02 and L05: one-line find, exactly once upstream, pending then appli
   assert.match(after.stdout, /^F02 frontend\/widgets\/OBSBasic\.cpp applied$/m);
   assert.match(after.stdout, /^L05 frontend\/data\/locale\/en-US\.ini applied$/m);
   for (const r of rs) assert.equal(count(readFileSync(join(root, r.file), 'utf8'), r.replace), 1, `${r.id}'s text is in the file exactly once`);
-  // The rule list itself: 76 rules, F01, F02 and L05 once each (L03 stays the About text; ruling for Task 4.1).
+  // The rule list itself: 83 rules (76, then S01-S07 in Task 5.4b), F01, F02 and L05 once each (L03 stays the About
+  // text; ruling for Task 4.1).
   const ids = loadRules(RULES).map((x) => x.id);
-  assert.equal(ids.length, 76);
+  assert.equal(ids.length, 83);
   assert.equal(ids.filter((x) => x === 'F01').length, 1);
   assert.equal(ids.filter((x) => x === 'F02').length, 1);
   assert.equal(ids.filter((x) => x === 'L05').length, 1);
