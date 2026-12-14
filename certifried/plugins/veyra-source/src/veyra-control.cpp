@@ -5,6 +5,7 @@
 #include <obs-module.h>
 
 #include <cstdlib>
+#include "smoke-gate.hpp" // certifried/shared (final review m9); last: it includes <windows.h>
 
 namespace cf::veyra {
 
@@ -46,14 +47,16 @@ std::string callJsonProc(const char *name)
 
 std::string smokeSessionFromEnv()
 {
-	char *smoke = nullptr, *session = nullptr;
+	// Final review m9: only in a test copy (CF_SMOKE=1 and the marker file, smoke-gate.hpp).
+	if (!cf::smokeAllowed()) {
+		return {};
+	}
+	char *session = nullptr;
 	size_t n = 0;
 	std::string out;
-	if (_dupenv_s(&smoke, &n, "CF_SMOKE") == 0 && smoke && std::string(smoke) == "1" &&
-	    _dupenv_s(&session, &n, "CF_SMOKE_VEYRA_SESSION") == 0 && session && validSession(session)) {
+	if (_dupenv_s(&session, &n, "CF_SMOKE_VEYRA_SESSION") == 0 && session && validSession(session)) {
 		out = session;
 	}
-	free(smoke);
 	free(session);
 	return out;
 }

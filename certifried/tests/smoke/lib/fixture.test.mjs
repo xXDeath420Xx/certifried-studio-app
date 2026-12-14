@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { prepareFixture, makePassword } from './fixture.mjs';
+import { prepareFixture, makePassword, SMOKE_MARKER } from './fixture.mjs';
 
 const REAL_FIXTURE = join(dirname(fileURLToPath(import.meta.url)), '..', 'fixture');
 
@@ -30,6 +30,9 @@ test('prepareFixture with the real fixture', () => {
     assert.equal(r.configRoot, cfg);
     assert.ok(existsSync(join(pkg, 'portable_mode.txt')));
     assert.equal(existsSync(join(pkg, 'config', 'obs-studio')), false);
+    // Final review m9: the test copy's marker next to the exe, so the smoke vendors answer there only.
+    assert.equal(SMOKE_MARKER, 'certifried-smoke-test.txt');
+    assert.ok(existsSync(join(pkg, 'bin', '64bit', SMOKE_MARKER)));
 
     const ws = JSON.parse(readFileSync(join(cfg, 'plugin_config', 'obs-websocket', 'config.json'), 'utf8'));
     // Task 2.11: no password, auth and the server off; the bridge must turn them on and make a password.

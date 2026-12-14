@@ -10,6 +10,7 @@
 
 #include <cstdlib>
 #include <string>
+#include "smoke-gate.hpp" // certifried/shared (final review m9); last: it includes <windows.h>
 
 OBS_DECLARE_MODULE()
 
@@ -27,11 +28,7 @@ namespace {
 
 bool smokeMode()
 {
-	char *v = nullptr;
-	size_t n = 0;
-	const bool on = _dupenv_s(&v, &n, "CF_SMOKE") == 0 && v && std::string(v) == "1";
-	free(v);
-	return on;
+	return cf::smokeAllowed(); // final review m9: CF_SMOKE=1 and the test copy's marker file (smoke-gate.hpp)
 }
 
 void onSmokeState(obs_data_t *, obs_data_t *response, void *)

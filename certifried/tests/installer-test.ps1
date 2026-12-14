@@ -345,6 +345,7 @@ Check ($code -eq 0) 'install 1: exit code 0' "exit code $code"
 Check (Test-Path -LiteralPath $AppExe -PathType Leaf) 'install 1: bin\64bit\certifried-studio.exe installed' $AppExe
 $pdbs = @(Get-ChildItem -LiteralPath $AppDir -Recurse -File -Force -Filter '*.pdb')
 Check ($pdbs.Count -eq 0) 'install 1: no .pdb files installed' "$($pdbs.Count) found"
+Check (-not (Test-Path -LiteralPath (Join-Path $AppDir 'bin\64bit\certifried-smoke-test.txt'))) 'install 1: no smoke test marker installed (final review m9)'
 foreach ($n in @('certifried-manifest.json', '.certifried-package-out', 'portable_mode.txt')) {
     Check (-not (Test-Path -LiteralPath (Join-Path $AppDir $n))) "install 1: $n not installed"
 }

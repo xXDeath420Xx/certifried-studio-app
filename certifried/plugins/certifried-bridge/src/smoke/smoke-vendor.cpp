@@ -8,6 +8,7 @@
 #include <QtGlobal>
 
 #include <cstring>
+#include "smoke-gate.hpp" // certifried/shared (final review m9); last: it includes <windows.h>
 
 namespace cf {
 
@@ -367,7 +368,7 @@ nlohmann::json testDocksSetParams(bool clear)
 
 bool smokeMode()
 {
-	return qEnvironmentVariable("CF_SMOKE") == QStringLiteral("1");
+	return smokeAllowed(); // final review m9: CF_SMOKE=1 and the test copy's marker file (smoke-gate.hpp)
 }
 
 void registerSmokeVendor(std::shared_ptr<DockSmokeState> state, SmokeActions actions)

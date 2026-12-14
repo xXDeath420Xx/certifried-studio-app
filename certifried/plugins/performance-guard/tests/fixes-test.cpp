@@ -11,6 +11,7 @@
 #include "check.hpp"
 #include "fix-rules.hpp"
 #include "output-busy.hpp"
+#include "smoke-gate.hpp" // last: <windows.h>
 
 using namespace cf::guard;
 
@@ -540,6 +541,49 @@ static void outputsStarting()
 	CHECK(!cf::outputsBusy(false, false, false));
 }
 
+// Final review m9: the smoke vendors need CF_SMOKE=1 and the marker file next to the exe, never one alone.
+static void smokeGateRule()
+{
+	CHECK(cf::smokeGate(true, true));
+	CHECK(!cf::smokeGate(true, false));
+	CHECK(!cf::smokeGate(false, true));
+	CHECK(!cf::smokeGate(false, false));
+	CHECK(cf::smokeMarkerPath(L"C:\\App\\bin\\64bit\\certifried-studio.exe") ==
+	      L"C:\\App\\bin\\64bit\\certifried-smoke-test.txt");
+	CHECK(cf::smokeMarkerPath(L"noslash.exe").empty());
+
+	// This test's own exe: no marker yet, so CF_SMOKE=1 alone is not enough.
+	std::wstring exe(32768, L'\0');
+	exe.resize(GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size())));
+	const std::wstring marker = cf::smokeMarkerPath(exe);
+	DeleteFileW(marker.c_str());
+	SetEnvironmentVariableW(L"CF_SMOKE", L"1");
+	CHECK(cf::smokeEnvOn());
+	CHECK(!cf::smokeMarkerPresent());
+	CHECK(!cf::smokeAllowed());
+	// With the marker: on. "1 " or "true" in the variable is not "1".
+	HANDLE h = CreateFileW(marker.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+	CHECK(h != INVALID_HANDLE_VALUE);
+	if (h != INVALID_HANDLE_VALUE) {
+		CloseHandle(h);
+	}
+	CHECK(cf::smokeMarkerPresent());
+	CHECK(cf::smokeAllowed());
+	SetEnvironmentVariableW(L"CF_SMOKE", L"true");
+	CHECK(!cf::smokeAllowed());
+	SetEnvironmentVariableW(L"CF_SMOKE", L"1 ");
+	CHECK(!cf::smokeAllowed());
+	SetEnvironmentVariableW(L"CF_SMOKE", nullptr);
+	CHECK(!cf::smokeAllowed());
+	DeleteFileW(marker.c_str());
+	// A folder of that name is no marker.
+	CreateDirectoryW(marker.c_str(), nullptr);
+	SetEnvironmentVariableW(L"CF_SMOKE", L"1");
+	CHECK(!cf::smokeMarkerPresent() && !cf::smokeAllowed());
+	SetEnvironmentVariableW(L"CF_SMOKE", nullptr);
+	RemoveDirectoryW(marker.c_str());
+}
+
 // Final review m10: a recording that shares the stream's encoder is named in both texts.
 static void bitrateTexts()
 {
@@ -657,6 +701,7 @@ int main()
 	autoNeverCapsBrowsers();
 	frontendBusy();
 	bitrateTexts();
+	smokeGateRule();
 	outputsStarting();
 	status();
 	json();

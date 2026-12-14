@@ -10,6 +10,7 @@
 #include <QMetaObject>
 #include <QString>
 #include <QtGlobal>
+#include "smoke-gate.hpp" // certifried/shared (final review m9); last: it includes <windows.h>
 
 namespace cf::guard {
 
@@ -157,7 +158,7 @@ void onElevation(obs_data_t *, obs_data_t *response, void *priv)
 
 bool smokeMode()
 {
-	return qEnvironmentVariable("CF_SMOKE") == QStringLiteral("1");
+	return cf::smokeAllowed(); // final review m9: CF_SMOKE=1 and the test copy's marker file (smoke-gate.hpp)
 }
 
 void registerGuardSmokeVendor(std::shared_ptr<GuardSmokeState> state)

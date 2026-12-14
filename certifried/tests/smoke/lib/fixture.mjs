@@ -21,6 +21,9 @@ function* walk(dir) {
 // package root and a fresh updater.json so the bridge's updater makes no GitHub call during the run.
 // The real fixture's obs-websocket config.json has no password: the bridge makes one (Task 2.11).
 // The password is never returned or logged.
+// The marker of a test copy (certifried/shared/smoke-gate.hpp kSmokeMarkerName).
+export const SMOKE_MARKER = 'certifried-smoke-test.txt';
+
 export function prepareFixture({ packageDir, fixtureDir, password, now = Math.floor(Date.now() / 1000) }) {
   if (!existsSync(join(packageDir, 'bin'))) throw new Error(`${packageDir} is not a package (no bin/)`);
   const configRoot = join(packageDir, 'config', APP_DIR);
@@ -46,5 +49,8 @@ export function prepareFixture({ packageDir, fixtureDir, password, now = Math.fl
   writeFileSync(join(bridgeCfg, 'updater.json'), JSON.stringify({ channel: 'stable', lastCheck: now }));
 
   writeFileSync(join(packageDir, 'portable_mode.txt'), '');
+  // Final review m9: the smoke vendors answer only in a test copy: CF_SMOKE=1 and this file next to the exe
+  // (certifried/shared/smoke-gate.hpp). Only ever written into the scratch copy this function was given.
+  writeFileSync(join(packageDir, 'bin', '64bit', SMOKE_MARKER), 'CertiFried Studio test copy (smoke and exit stress tests)\r\n');
   return { configRoot, recordingsDir: recDir };
 }

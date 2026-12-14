@@ -151,6 +151,8 @@ The first runs found two real problems, both fixed before the smoke test was mad
 
 The smoke step uploads its output, the app logs and (if the app does not exit) a desktop screenshot as the `smoke-<version>` artifact.
 
+**Test-only requests need a test copy (final review m9).** The smoke vendors (`certifried-smoke`, `certifried-guard-smoke`, `certifried-veyra-smoke`) and `CF_SMOKE_VEYRA_SESSION` answer only with `CF_SMOKE=1` **and** `bin\64bit\certifried-smoke-test.txt` next to the exe (`certifried/shared/smoke-gate.hpp`). The smoke and exit-stress harnesses write that file into their scratch copy of the package (`tests/smoke/lib/fixture.mjs` `prepareFixture`); the installer excludes it, `make-portable.mjs` refuses a package that has it, and the installer test checks it is not installed. `CF_SMOKE_WIZARD` (the installer test's first-run run on the installed app) is not gated this way.
+
 If a future runner image cannot create a D3D11 device, put `continue-on-error: true` back on the step with the reason here, and set `REQUIRE_SMOKE_FILE: 'true'` in `certifried-promote.yaml` so promotion needs a passing smoke file from a real PC.
 
 ## Engine dependencies (rulings R17, R18)

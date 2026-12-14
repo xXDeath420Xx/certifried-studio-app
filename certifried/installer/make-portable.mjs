@@ -14,6 +14,8 @@ import { spawnSync } from 'node:child_process';
 
 export const VERSION_RE = /^\d+\.\d+\.\d+-cf\.\d+$/;
 export const PORTABLE_MARKER = 'portable_mode.txt';
+// certifried/shared/smoke-gate.hpp kSmokeMarkerName: only the smoke tests' scratch copies have it.
+export const SMOKE_TEST_MARKER = 'certifried-smoke-test.txt';
 const STAGING_PREFIX = '.portable-staging-';
 
 // Task 4.3: what the portable zip must carry, as the installer does (package-relative, forward slashes; a trailing
@@ -89,8 +91,10 @@ export function makePortable({ packageDir, outDir, version }) {
   const pkg = resolve(packageDir);
   const out = resolve(outDir);
   if (!existsSync(join(pkg, 'bin', '64bit', 'certifried-studio.exe'))) throw new Error(`not a package (no bin/64bit/certifried-studio.exe): ${pkg}`);
-  // A smoke or portable run leaves config/ (with credentials) and portable_mode.txt behind; never ship those.
+  // A smoke or portable run leaves config/ (with credentials) and portable_mode.txt behind; never ship those. Nor the
+  // smoke tests' marker (final review m9): with it, CF_SMOKE=1 would turn on the test-only requests.
   if (existsSync(join(pkg, 'config')) || existsSync(join(pkg, PORTABLE_MARKER))) throw new Error(`package contains config/ or ${PORTABLE_MARKER} (a dirty run directory); rebuild it: ${pkg}`);
+  if (existsSync(join(pkg, 'bin', '64bit', SMOKE_TEST_MARKER))) throw new Error(`package contains bin/64bit/${SMOKE_TEST_MARKER} (a smoke test copy); rebuild it: ${pkg}`);
   const missing = missingFromPackage(pkg);
   if (missing.length > 0) throw new Error(`package is missing ${missing.join(', ')}: the portable zip must carry the same Studio engine and performance guard as the installer: ${pkg}`);
   if (version === undefined) {

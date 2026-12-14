@@ -121,8 +121,9 @@ Name: "virtualcam"; Description: "{#VirtualCamTask}"; Flags: unchecked
 Source: "certifried\README.md"; Flags: dontcopy
 Source: "COPYING"; Flags: dontcopy
 ; The app. Debug symbols and the package bookkeeping files are not needed at runtime.
-; portable_mode.txt is excluded so an installed copy never runs in portable mode.
-Source: "{#PackageDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,\certifried-manifest.json,\.certifried-package-out,\portable_mode.txt,\config,\core\win-dshow\data\obs-virtualcam-module*.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
+; portable_mode.txt is excluded so an installed copy never runs in portable mode, and the smoke tests' marker
+; (certifried-smoke-test.txt, final review m9) so CF_SMOKE=1 never turns on test-only requests in an installed copy.
+Source: "{#PackageDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,\certifried-manifest.json,\.certifried-package-out,\portable_mode.txt,\config,\core\win-dshow\data\obs-virtualcam-module*.dll,\bin\64bit\certifried-smoke-test.txt"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Final review I4: the virtual camera's DShow filters. Once the camera is registered, every program that listed cameras
 ; (Discord, browsers) has one loaded. They are official OBS files with version resources, so without ignoreversion an
 ; unchanged version is skipped ("Same version. Skipping.") and never touched. A changed one that another program holds

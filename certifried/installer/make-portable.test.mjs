@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { isExcludedFromPortable, portableFileList, portableZipName, makePortable, missingFromPackage, PORTABLE_REQUIRED, TAR } from './make-portable.mjs';
+import { isExcludedFromPortable, portableFileList, portableZipName, makePortable, missingFromPackage, PORTABLE_REQUIRED, TAR, SMOKE_TEST_MARKER } from './make-portable.mjs';
 
 const script = join(dirname(fileURLToPath(import.meta.url)), 'make-portable.mjs');
 
@@ -143,6 +143,19 @@ test('makePortable: refuses a package dir with config/ or portable_mode.txt', ()
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  }
+});
+
+test('makePortable: refuses a smoke test copy (its marker next to the exe, final review m9)', () => {
+  assert.equal(SMOKE_TEST_MARKER, 'certifried-smoke-test.txt');
+  const { root, pkg } = fixture();
+  try {
+    writeFileSync(join(pkg, 'bin', '64bit', SMOKE_TEST_MARKER), 'x');
+    const out = join(root, 'o');
+    assert.throws(() => makePortable({ packageDir: pkg, outDir: out }), /smoke test copy/);
+    assert.equal(existsSync(out), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
