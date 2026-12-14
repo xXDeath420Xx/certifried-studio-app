@@ -247,17 +247,44 @@ void testBackups()
 	CHECK(!isBackupName("notes"));
 	CHECK(!isBackupName("2026-12-03_040506-before-a\\b"));
 	CHECK(!isBackupName("2026-12-03_040506-before-a/b"));
+	// Final review I5: only the installer's version backups and this wizard's first-run backups are pruned; a milestone
+	// backup (-before-studio-import, -before-veyra-source, any other name) is never pruned and does not count.
+	CHECK(isPrunableBackupName("2026-12-03_040506-before-first-run"));
+	CHECK(isPrunableBackupName("2026-12-03_040506-before-first-run-2"));
+	CHECK(isPrunableBackupName("2026-12-03_040506-before-33.0.3-cf.100"));
+	CHECK(isPrunableBackupName("2026-12-03_040506-before-33.0.3-cf.100-2"));
+	CHECK(isPrunableBackupName("2026-12-03_040506-before-34.1.0-cf.7"));
+	CHECK(!isPrunableBackupName("2026-12-03_040506-before-studio-import"));
+	CHECK(!isPrunableBackupName("2026-12-03_040506-before-studio-import-2"));
+	CHECK(!isPrunableBackupName("2026-12-03_040506-before-veyra-source"));
+	CHECK(!isPrunableBackupName("2026-12-03_040506-before-x"));
+	CHECK(!isPrunableBackupName("2026-12-03_040506-before-first-run-"));
+	CHECK(!isPrunableBackupName("2026-12-03_040506-before-first-run-x"));
+	CHECK(!isPrunableBackupName("2026-12-03_040506-before-first-runner"));
+	CHECK(!isPrunableBackupName("2026-12-03_040506-before-33.0.3"));
+	CHECK(!isPrunableBackupName("2026-12-03_040506-before-33.0.3-cf."));
+	CHECK(!isPrunableBackupName("2026-12-03_040506-before-33.0.3-cf.1-"));
+	CHECK(!isPrunableBackupName("2026-12-03_040506-before-33.0.3-cf.1-beta"));
+	CHECK(!isPrunableBackupName("2026-12-03_040506-before-33.0.3-cf.1-veyra-source"));
+	CHECK(!isPrunableBackupName("2026-12-03_040506-before-v33.0.3-cf.1"));
+	CHECK(!isPrunableBackupName("2026-12-03_040506-before-33.0.3-cf.1234567890")); // the installer reads 1-9 digits
+	CHECK(!isPrunableBackupName("2026-12-03_040506-before-first-run-1234567890"));
+	CHECK(!isPrunableBackupName("notes"));
+	CHECK(!isPrunableBackupName("2026-12-0x_040506-before-first-run"));
 	const std::vector<std::string> all = {
 		"2026-12-01_000000-before-first-run", "notes", "2026-12-06_000000-before-x",
 		"2026-12-02_000000-before-studio-import", "2026-12-03_000000-before-33.0.3-cf.1",
 		"2026-12-04_000000-before-first-run", "2026-12-05_000000-before-first-run",
+		"2026-11-30_000000-before-veyra-source",
 	};
-	CHECK(backupsToPrune(all, 5) ==
-	      (std::vector<std::string>{"2026-12-01_000000-before-first-run"}));
-	CHECK(backupsToPrune(all, 6).empty());
-	CHECK(backupsToPrune(all, 3) == (std::vector<std::string>{"2026-12-01_000000-before-first-run",
-								     "2026-12-02_000000-before-studio-import",
-								     "2026-12-03_000000-before-33.0.3-cf.1"}));
+	// Four prunable backups: keep 5 deletes nothing; keep 3 deletes the oldest prunable one only.
+	CHECK(backupsToPrune(all, 5).empty());
+	CHECK(backupsToPrune(all, 4).empty());
+	CHECK(backupsToPrune(all, 3) == (std::vector<std::string>{"2026-12-01_000000-before-first-run"}));
+	CHECK(backupsToPrune(all, 1) == (std::vector<std::string>{"2026-12-01_000000-before-first-run",
+								     "2026-12-03_000000-before-33.0.3-cf.1",
+								     "2026-12-04_000000-before-first-run"}));
+	CHECK(backupsToPrune(all, 0).size() == 4);
 }
 
 void testRecommendation()

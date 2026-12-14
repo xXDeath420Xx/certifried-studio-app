@@ -45,6 +45,12 @@
       the one inside only (logged with name and pid), backs up after the wait and finishes; then with the process
       running past the 60 s bound and /RELAUNCH=1: asserts Setup stops after 60 s without ending it, logs what still
       runs and the updater's marker, installs and backs up nothing, and starts the app again;
+    - final review I4/I5: with the virtual camera's DLL held by another program (a dummy process that maps it, as
+      Discord or a browser does once the camera is registered), first at the same version and then as an older
+      version, a silent update succeeds, the program is still running (Setup closes no other program), the held DLL is
+      kept and logged; once free, the older DLL is replaced. Backups named after a one-time change
+      (-before-veyra-source, -before-studio-import, any other name) survive keep-5 pruning however old they are; only
+      version and first-run backups are pruned, to the newest 5;
     - copies OBS settings again: a collection that exists only in the app's folder is not
       rewritten, the re-copied one is (fix round M3);
     - Task 4.1, first run on a fresh profile: with the settings folder moved aside, starts the installed app with
@@ -676,6 +682,103 @@ Check (@($script:WaitDummies | Where-Object { -not $_.HasExited }).Count -eq 0) 
 Remove-Item -LiteralPath $WaitDummy -Force
 Remove-Item -LiteralPath $SiblingDir -Recurse -Force
 Remove-Item -LiteralPath $OtherDir -Recurse -Force
+
+# ---------------------------------------------------------------- 4d. other programs and milestone backups (final review I4, I5)
+
+# A dummy "other program" maps the virtual camera's DLL the way a program that listed cameras does (an image section, so
+# Windows refuses to delete or overwrite the file while it runs). LOAD_LIBRARY_AS_IMAGE_RESOURCE runs none of its code.
+$VcDll = Join-Path $AppDir 'core\win-dshow\data\obs-virtualcam-module64.dll'
+Check (Test-Path -LiteralPath $VcDll -PathType Leaf) 'install 4d: the virtual camera DLL is installed' $VcDll
+$VcOriginal = Join-Path $LogDir 'cf-vc-original.dll'
+Copy-Item -LiteralPath $VcDll -Destination $VcOriginal -Force
+$VcHash = (Get-FileHash -LiteralPath $VcDll -Algorithm SHA256).Hash
+$HoldScript = Join-Path $LogDir 'cf-hold-dll.ps1'
+Set-Content -LiteralPath $HoldScript -Encoding utf8 -Value @'
+param([string] $Path, [string] $Ready)
+Add-Type -Namespace CfInstallerTest -Name Kernel32 -MemberDefinition '[DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] public static extern System.IntPtr LoadLibraryExW(string f, System.IntPtr h, uint flags);'
+$h = [CfInstallerTest.Kernel32]::LoadLibraryExW($Path, [IntPtr]::Zero, 0x20)
+if ($h -eq [IntPtr]::Zero) { exit 3 }
+Set-Content -LiteralPath $Ready -Value 'held'
+Start-Sleep -Seconds 600
+'@
+function Start-DllHolder([string] $Path) {
+    $ready = Join-Path $LogDir ("cf-hold-ready-" + [guid]::NewGuid().ToString('N') + '.txt')
+    $p = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile', '-File', $HoldScript, '-Path', $Path, '-Ready', $ready) -WindowStyle Hidden -PassThru
+    $null = $p.Handle
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while (-not (Test-Path -LiteralPath $ready) -and -not $p.HasExited -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 200 }
+    Check (Test-Path -LiteralPath $ready) 'install 4d: the dummy program holds the virtual camera DLL' "exited: $($p.HasExited)"
+    $locked = $false
+    try { $s = [System.IO.File]::Open($Path, 'Open', 'ReadWrite', 'None'); $s.Close() } catch { $locked = $true }
+    Check $locked 'install 4d: the held DLL cannot be opened for writing'
+    return $p
+}
+function Stop-DllHolder([System.Diagnostics.Process] $P) {
+    if (-not $P.HasExited) { Stop-Process -Id $P.Id -Force; $null = $P.WaitForExit(10000) }
+}
+$VcKeptLine = 'is in use by another program, so the installed copy is kept'
+
+# Milestone backups (I5), older than every version backup, and six old version backups: after the next install the
+# newest five version/first-run backups remain and every milestone backup stays.
+$Milestones = @('2020-01-01_000000-before-veyra-source', '2020-01-01_000001-before-some-other-change')
+$OldVersions = 1..6 | ForEach-Object { "2020-01-0$($_)_120000-before-33.0.3-cf.$_" }
+foreach ($n in $Milestones + $OldVersions) { Write-Utf8 (Join-Path $BackupsDir "$n\user.ini") 'old' }
+function Get-PrunableBackups {
+    @(Get-ChildItem -LiteralPath $BackupsDir -Directory -Force | Where-Object { $_.Name -match '^\d{4}-\d{2}-\d{2}_\d{6}-before-(\d{1,9}\.\d{1,9}\.\d{1,9}-cf\.\d{1,9}|first-run)(-\d{1,9})?$' })
+}
+
+# 1. Same version, held: the update runs, the program keeps running, the DLL is kept (it is identical anyway).
+$holder = Start-DllHolder $VcDll
+$log4d1 = Join-Path $LogDir 'cf-install-4d1.log'
+$code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log4d1`"")
+$log4d1Text = Get-Content -LiteralPath $log4d1 -Raw
+Check ($code -eq 0) 'install 4d (DLL held, same version): exit code 0' "exit code $code"
+Check ($log4d1Text.Contains("CertiFried: setup finished: installed $Version")) 'install 4d (same version): Setup finished the install'
+Check (-not $holder.HasExited) 'install 4d (same version): Setup did not close the program that holds the DLL'
+Check (-not $log4d1Text.Contains('Shutting down applications')) 'install 4d (same version): Setup asked no program to close'
+Check ((Get-FileHash -LiteralPath $VcDll -Algorithm SHA256).Hash -eq $VcHash) 'install 4d (same version): the DLL is unchanged'
+Check ($log4d1Text.Contains($VcKeptLine)) 'install 4d (same version): Setup logs that the held DLL is kept'
+Stop-DllHolder $holder
+
+# I5: the milestone backups and the Studio import backup survived that install's pruning; five prunable ones remain.
+foreach ($n in $Milestones) {
+    Check (Test-Path -LiteralPath (Join-Path $BackupsDir "$n\user.ini") -PathType Leaf) "install 4d: the milestone backup $n is kept"
+}
+Check (Test-Path -LiteralPath $importBackups[0].FullName -PathType Container) 'install 4d: the Studio import backup is kept'
+$prunable = @(Get-PrunableBackups)
+Check ($prunable.Count -eq 5) 'install 4d: the newest 5 version backups remain' (($prunable | ForEach-Object Name) -join ', ')
+foreach ($n in $OldVersions[0..4]) {
+    Check (-not (Test-Path -LiteralPath (Join-Path $BackupsDir $n))) "install 4d: the old version backup $n was pruned"
+}
+
+# 2. An older version, held: the update still succeeds, the program keeps running, the older DLL is kept for later.
+Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\version.dll') -Destination $VcDll -Force
+$olderHash = (Get-FileHash -LiteralPath $VcDll -Algorithm SHA256).Hash
+$holder = Start-DllHolder $VcDll
+$log4d2 = Join-Path $LogDir 'cf-install-4d2.log'
+$code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log4d2`"")
+$log4d2Text = Get-Content -LiteralPath $log4d2 -Raw
+Check ($code -eq 0) 'install 4d (DLL held, older version): exit code 0' "exit code $code"
+Check ($log4d2Text.Contains("CertiFried: setup finished: installed $Version")) 'install 4d (older version): Setup finished the install'
+Check (-not $holder.HasExited) 'install 4d (older version): Setup did not close the program that holds the DLL'
+Check ($log4d2Text.Contains($VcKeptLine)) 'install 4d (older version): Setup logs that the held DLL is kept'
+Check ((Get-FileHash -LiteralPath $VcDll -Algorithm SHA256).Hash -eq $olderHash) 'install 4d (older version): the held DLL was left in place'
+Stop-DllHolder $holder
+
+# 3. The same older DLL, free: Setup's version check replaces it with the packaged one.
+$log4d3 = Join-Path $LogDir 'cf-install-4d3.log'
+$code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log4d3`"")
+Check ($code -eq 0) 'install 4d (older version, free): exit code 0' "exit code $code"
+Check ((Get-FileHash -LiteralPath $VcDll -Algorithm SHA256).Hash -eq $VcHash) 'install 4d (older version, free): the packaged DLL replaced the older one'
+Check (-not (Get-Content -LiteralPath $log4d3 -Raw).Contains($VcKeptLine)) 'install 4d (older version, free): nothing was kept'
+foreach ($n in $Milestones) {
+    Check (Test-Path -LiteralPath (Join-Path $BackupsDir $n) -PathType Container) "install 4d: the milestone backup $n is still kept after more updates"
+}
+Check (@(Get-PrunableBackups).Count -eq 5) 'install 4d: still 5 version backups after more updates' "$(@(Get-PrunableBackups).Count)"
+Check (@(Get-AppProcesses).Count -eq 0) 'install 4d: app not started without /RELAUNCH=1'
+Copy-Item -LiteralPath $VcOriginal -Destination $VcDll -Force
+Remove-Item -LiteralPath $VcOriginal, $HoldScript -Force
+Get-ChildItem -LiteralPath $LogDir -Filter 'cf-hold-ready-*.txt' | Remove-Item -Force
 
 # ---------------------------------------------------------------- 5. copy OBS settings again (fix round M3)
 

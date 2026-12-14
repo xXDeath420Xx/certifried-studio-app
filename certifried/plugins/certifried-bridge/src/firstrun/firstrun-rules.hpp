@@ -228,7 +228,8 @@ std::vector<ConfigChange> tierChanges(const TierRecommendation &r, const TierVid
 std::optional<std::string> withStreamBitrate(std::string_view streamEncoderJson, std::uint32_t kbps);
 
 // ---- Backups of the config root before the imports (spec 10.7): <yyyy-mm-dd_hhnnss>-before-first-run, the installer's
-// names, pruned to the newest 5 of every kind (ruling R13: one keep-5 set with the installer's and Studio's import's).
+// names, pruned to the newest 5 of the version and first-run backups together (ruling R13: one keep-5 set with the
+// installer's). Milestone backups (Studio's import, the Veyra switch-over, ...) are never pruned (final review I5).
 
 constexpr const char *kBackupSuffix = "first-run";
 constexpr std::size_t kKeepBackups = 5;
@@ -237,8 +238,13 @@ std::string backupStamp(const std::tm &local); // yyyy-mm-dd_hhnnss
 std::string backupName(const std::string &stamp, const std::vector<std::string> &existing);
 // The installer's IsBackupName: <yyyy-mm-dd_hhnnss>-before-<something>, no path separators.
 bool isBackupName(std::string_view name);
-// The backup names to delete so that the newest `keep` remain (names that are not backups are never listed). Name
-// order is age order.
+// Final review I5: the backups keep-5 pruning may delete (the installer's IsPrunableBackupName): a backup name whose part
+// after "-before-" is a version (<x.y.z>-cf.<n>, the installer's) or first-run (this wizard's), each with an optional
+// -<n>. Any other milestone backup (-before-studio-import, -before-veyra-source, ...) is never pruned: it is the
+// restore point of a one-time change and stays until the person deletes it.
+bool isPrunableBackupName(std::string_view name);
+// The prunable backup names to delete so that the newest `keep` of them remain (milestone backups and names that are
+// not backups are never listed and do not count). Name order is age order.
 std::vector<std::string> backupsToPrune(std::vector<std::string> names, std::size_t keep);
 
 // ---- "Bring over CertiFried Studio": studio-engine's import.electron reply (Task 2.4's import)

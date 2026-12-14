@@ -49,7 +49,8 @@ bool isObsModuleFile(const std::filesystem::path &dll);
 // plugin_config\certifried-bridge\pending, studio\voice\models, studio\voice\cuda-*, studio\logs, and the obs-browser
 // profile's caches (CF_BROWSER_CACHE_DIRS). The app's own browser holds parts of its profile open while it runs, so a
 // file there that cannot be copied does not fail the backup (it is logged by the caller as "partly"); anything else
-// that fails removes the incomplete backup. A good backup prunes backups\ to the newest kKeepBackups of every kind.
+// that fails removes the incomplete backup. A good backup prunes backups\ to the newest kKeepBackups of the version and
+// first-run backups (isPrunableBackupName); milestone backups stay (final review I5).
 struct BackupResult {
 	bool ok = false;
 	std::string name;                // the backup folder's name ("" when there was nothing to back up)

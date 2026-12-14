@@ -937,9 +937,58 @@ bool isBackupName(std::string_view name)
 	       allDigits(name.substr(11, 6));
 }
 
+namespace {
+
+// "", or "-<1 to 9 digits>" (the same-second repeat suffix). The installer's TakeNumber reads 1 to 9 digits too.
+bool repeatSuffix(std::string_view s)
+{
+	return s.empty() || (s.size() >= 2 && s.size() <= 10 && s[0] == '-' && allDigits(s.substr(1)));
+}
+
+// <n>.<n>.<n>-cf.<n> (each 1 to 9 digits, as the installer's TakeNumber), then repeatSuffix.
+bool versionThenRepeat(std::string_view s)
+{
+	auto number = [&s]() {
+		size_t n = 0;
+		while (n < s.size() && s[n] >= '0' && s[n] <= '9') {
+			++n;
+		}
+		if (n == 0 || n > 9) {
+			return false;
+		}
+		s.remove_prefix(n);
+		return true;
+	};
+	auto literal = [&s](std::string_view lit) {
+		if (s.substr(0, lit.size()) != lit) {
+			return false;
+		}
+		s.remove_prefix(lit.size());
+		return true;
+	};
+	return number() && literal(".") && number() && literal(".") && number() && literal("-cf.") && number() &&
+	       repeatSuffix(s);
+}
+
+} // namespace
+
+bool isPrunableBackupName(std::string_view name)
+{
+	if (!isBackupName(name)) {
+		return false;
+	}
+	const std::string_view what = name.substr(25); // after <stamp>-before-
+	const std::string_view firstRun = kBackupSuffix;
+	if (what.substr(0, firstRun.size()) == firstRun && repeatSuffix(what.substr(firstRun.size()))) {
+		return true;
+	}
+	return versionThenRepeat(what);
+}
+
 std::vector<std::string> backupsToPrune(std::vector<std::string> names, std::size_t keep)
 {
-	names.erase(std::remove_if(names.begin(), names.end(), [](const std::string &n) { return !isBackupName(n); }),
+	names.erase(std::remove_if(names.begin(), names.end(),
+				   [](const std::string &n) { return !isPrunableBackupName(n); }),
 		    names.end());
 	std::sort(names.begin(), names.end());
 	if (names.size() <= keep) {

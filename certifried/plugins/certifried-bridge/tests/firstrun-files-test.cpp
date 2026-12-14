@@ -142,10 +142,12 @@ int main()
 	writeFile(root / L"logs" / L"app.txt", "log");
 	writeFile(root / L"plugin_config" / L"obs-browser" / L"Default" / L"GPUCache" / L"data_0", "cache");
 	writeFile(root / L"plugin_config" / L"obs-browser" / L"Default" / L"Network" / L"Cookies", "cookies");
-	// Six older backups of every kind: after the new one, the newest five of all kinds remain (ruling R13).
+	// Older backups: five prunable ones (versions, first-run) and two milestone ones. After the new one, the newest five
+	// prunable ones remain (ruling R13), and the milestone backups stay whatever their age (final review I5).
 	for (const char *old : {"2026-01-01_000000-before-33.0.3-cf.1", "2026-01-02_000000-before-studio-import",
 				"2026-01-03_000000-before-first-run", "2026-01-04_000000-before-33.0.3-cf.2",
-				"2026-01-05_000000-before-33.0.3-cf.3", "2026-01-06_000000-before-33.0.3-cf.4"}) {
+				"2026-01-05_000000-before-33.0.3-cf.3", "2026-01-06_000000-before-33.0.3-cf.4",
+				"2025-12-31_000000-before-veyra-source"}) {
 		writeFile(root / L"backups" / fs::u8path(old) / L"user.ini", "old");
 	}
 	writeFile(root / L"backups" / L"not-a-backup" / L"keep.txt", "keep");
@@ -177,12 +179,14 @@ int main()
 	for (const auto &e : fs::directory_iterator(root / L"backups")) {
 		left.push_back(e.path().filename().u8string());
 	}
-	CHECK(left.size() == 6); // five backups and the folder that is not one
+	CHECK(left.size() == 8); // five prunable backups, two milestone backups and the folder that is not one
 	CHECK(fs::exists(root / L"backups" / L"not-a-backup" / L"keep.txt"));
 	CHECK(!fs::exists(root / L"backups" / L"2026-01-01_000000-before-33.0.3-cf.1"));
-	CHECK(!fs::exists(root / L"backups" / L"2026-01-02_000000-before-studio-import"));
+	// Final review I5: the milestone backups are kept, the oldest one too.
+	CHECK(fs::is_regular_file(root / L"backups" / L"2026-01-02_000000-before-studio-import" / L"user.ini"));
+	CHECK(fs::is_regular_file(root / L"backups" / L"2025-12-31_000000-before-veyra-source" / L"user.ini"));
 	CHECK(fs::exists(root / L"backups" / L"2026-01-03_000000-before-first-run"));
-	CHECK(b.pruned.size() == 2);
+	CHECK(b.pruned == std::vector<std::string>{"2026-01-01_000000-before-33.0.3-cf.1"});
 	// A second backup in the same second gets -2.
 	const BackupResult b2 = backupConfigRoot(root, now);
 	CHECK(b2.ok && b2.name == "2026-12-13_102030-before-first-run-2");

@@ -104,7 +104,8 @@ Open **Tools > CertiFried updates…**.
 
 - **Update channel:** **Stable** (the default) or **Beta (early builds)**.
 - The app checks for updates every 6 hours, or when you click **Check now**. A new version downloads in the background and is checked against its published checksum. It installs when you close the app, and the app opens again by itself.
-- Before every update, Setup backs up your settings folder (the newest 5 backups are kept). If the backup fails, the update stops and nothing changes; the app tells you at the next start.
+- Before every update, Setup backs up your settings folder (the newest 5 update and first-run backups are kept). A backup made before a one-time change, such as `...-before-studio-import` or `...-before-veyra-source`, is never deleted by the app or Setup; delete it yourself when you no longer need it. If the backup fails, the update stops and nothing changes; the app tells you at the next start.
+- An update never closes your other programs. If another program (Discord, a browser) is using the app's virtual camera while the update runs, Setup keeps the camera file that is in use and replaces it at a later update.
 
 **Rolling back.** The app keeps the installers of the last few versions you installed (the newest 3). If an update causes trouble, click **Roll back to <version>** in the same window. The kept installer is checked first; the rollback then runs when you close the app, and the app opens again on the earlier version. After a rollback, the version you rolled back from (and anything older) is not offered again; the next newer version is. Rollback is only offered to versions that can back up your settings safely, so very early betas are not offered. If there is nothing to roll back to, the window says why.
 
@@ -161,7 +162,7 @@ Either way, the uninstaller never changes OBS Studio or its settings, and never 
 | The app (installed for you) | `%LOCALAPPDATA%\Programs\CertiFried Studio App` |
 | The app (installed for all users) | `C:\Program Files\CertiFried Studio App` |
 | Your settings | `%APPDATA%\certifried-studio-app` |
-| Settings backups (newest 5) | `%APPDATA%\certifried-studio-app\backups` |
+| Settings backups (newest 5 update backups, plus any one-time backups) | `%APPDATA%\certifried-studio-app\backups` |
 | A portable copy's settings | the `config` folder inside the portable folder |
 | Diagnostics files | your Desktop |
 

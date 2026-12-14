@@ -86,8 +86,12 @@ DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
-; The updater runs this installer silently after the app exits.
-CloseApplications=yes
+; Final review I4: never close other programs. A silent run (the updater's) always lets Windows' Restart Manager close
+; every program that holds a file Setup replaces (Inno's ClickThroughPages: silent installs close applications unless
+; /NOCLOSEAPPLICATIONS), and with the virtual camera registered that is every program that listed cameras (Discord,
+; browsers), which then do not come back. The app's own processes are waited for by app-wait.iss instead, and the
+; virtual camera's DLLs have their own [Files] entries below.
+CloseApplications=no
 RestartApplications=no
 ; Never reuse the previous run's tasks: a silent update must not copy OBS settings again.
 UsePreviousTasks=no
@@ -118,7 +122,15 @@ Source: "certifried\README.md"; Flags: dontcopy
 Source: "COPYING"; Flags: dontcopy
 ; The app. Debug symbols and the package bookkeeping files are not needed at runtime.
 ; portable_mode.txt is excluded so an installed copy never runs in portable mode.
-Source: "{#PackageDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,\certifried-manifest.json,\.certifried-package-out,\portable_mode.txt,\config"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#PackageDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,\certifried-manifest.json,\.certifried-package-out,\portable_mode.txt,\config,\core\win-dshow\data\obs-virtualcam-module*.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Final review I4: the virtual camera's DShow filters. Once the camera is registered, every program that listed cameras
+; (Discord, browsers) has one loaded. They are official OBS files with version resources, so without ignoreversion an
+; unchanged version is skipped ("Same version. Skipping.") and never touched. A changed one that another program holds
+; is kept for a later update (VirtualCamDllReplaceable logs it) instead of failing the update: a silent run answers
+; Setup's suppressed Abort/Retry/Ignore box with Abort, and restartreplace needs administrator rights, which a per-user
+; install does not have.
+Source: "{#PackageDir}\core\win-dshow\data\obs-virtualcam-module64.dll"; DestDir: "{app}\core\win-dshow\data"; Check: VirtualCamDllReplaceable('obs-virtualcam-module64.dll')
+Source: "{#PackageDir}\core\win-dshow\data\obs-virtualcam-module32.dll"; DestDir: "{app}\core\win-dshow\data"; Check: VirtualCamDllReplaceable('obs-virtualcam-module32.dll')
 
 [Icons]
 Name: "{group}\CertiFried Studio"; Filename: "{app}\bin\64bit\certifried-studio.exe"; WorkingDir: "{app}\bin\64bit"
@@ -389,6 +401,29 @@ begin
   Result := RegKeyExists(HKLM64, VirtualCamClsidKey) or RegKeyExists(HKLM32, VirtualCamClsidKey);
 end;
 
+{ Final review I4: [Files] Check of the virtual camera's DLLs. False, with a log line, when the installed copy is held by
+  another program (a loaded DLL cannot be opened for writing): Setup then keeps it and replaces it at a later update,
+  rather than closing that program (CloseApplications=no) or failing the whole update. True when it is free or not
+  installed yet; Inno's version check then decides. }
+function VirtualCamDllReplaceable(const FileName: String): Boolean;
+var
+  Path: String;
+  Stream: TFileStream;
+begin
+  Result := True;
+  Path := ExpandConstant('{app}\core\win-dshow\data\') + FileName;
+  if not FileExists(Path) then
+    Exit;
+  try
+    Stream := TFileStream.Create(Path, fmOpenReadWrite or fmShareExclusive);
+    Stream.Free;
+  except
+    Result := False;
+    Log('CertiFried: ' + Path + ' is in use by another program, so the installed copy is kept (it is replaced at a ' +
+      'later update): ' + GetExceptionMessage);
+  end;
+end;
+
 { R24: Installed = 1 and Major.Minor >= 14.44 in either registry view. }
 function VcRuntimeOk: Boolean;
 var
@@ -623,6 +658,38 @@ begin
     end;
 end;
 
+{ Final review I5: the backups keep-5 pruning may delete: <stamp>-before-<x.y.z>-cf.<n>[-<k>] (this installer's) and
+  <stamp>-before-first-run[-<k>] (the app's first-run wizard). Every other -before-<name> backup is a milestone (Studio's
+  import, the Veyra switch-over, ...): a restore point of a one-time change, never pruned and not counted. The same rule
+  as the bridge's isPrunableBackupName (firstrun-rules.hpp); keep both in sync. }
+function IsRepeatSuffix(const S: String): Boolean;
+var
+  T: String;
+  N: Integer;
+begin
+  T := S;
+  if T = '' then
+    Result := True
+  else
+    Result := TakeText(T, '-') and TakeNumber(T, N) and (T = '');
+end;
+
+function IsPrunableBackupName(const Name: String): Boolean;
+var
+  S: String;
+  N: Integer;
+begin
+  Result := IsBackupName(Name);
+  if not Result then
+    Exit;
+  S := Copy(Name, 26, Length(Name));
+  if TakeText(S, 'first-run') then
+    Result := IsRepeatSuffix(S)
+  else
+    Result := TakeNumber(S, N) and TakeText(S, '.') and TakeNumber(S, N) and TakeText(S, '.') and
+      TakeNumber(S, N) and TakeText(S, '-cf.') and TakeNumber(S, N) and IsRepeatSuffix(S);
+end;
+
 function BackupsDir: String;
 begin
   Result := SettingsDir + '\backups';
@@ -648,8 +715,9 @@ begin
     Log('Could not fully remove ' + Dir);
 end;
 
-{ Keeps the newest Keep backups. Names start with the yyyy-mm-dd_hhnnss stamp and a same-second
-  repeat only appends -<n>, so name order is age order. }
+{ Keeps the newest Keep prunable backups (IsPrunableBackupName: versions and first-run); milestone backups are never
+  deleted and do not count (final review I5). Names start with the yyyy-mm-dd_hhnnss stamp and a same-second repeat
+  only appends -<n>, so name order is age order. }
 procedure PruneBackups(const Keep: Integer);
 var
   FindRec: TFindRec;
@@ -663,7 +731,7 @@ begin
         repeat
           if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
              ((FindRec.Attributes and FILE_ATTRIBUTE_REPARSE_POINT) = 0) and
-             IsBackupName(FindRec.Name) then
+             IsPrunableBackupName(FindRec.Name) then
             Names.Add(FindRec.Name);
         until not FindNext(FindRec);
       finally
@@ -706,8 +774,8 @@ end;
   same-second repeat), without: backups\, updates\ (kept installers, the updater's Setup log), logs\,
   crashes\, profiler_data\, the updater's pending download, the obs-browser caches (BrowserExcludeDirs) and
   Studio's downloaded voice files and logs (StudioExcludeDirs, R12).
-  Prunes to the newest KeepBackups only when the copy succeeded; an incomplete copy is deleted instead of
-  being counted. Returns False if the copy failed. }
+  Prunes to the newest KeepBackups (versions and first-run; milestone backups stay) only when the copy succeeded; an
+  incomplete copy is deleted instead of being counted. Returns False if the copy failed. }
 function BackupSettings: Boolean;
 var
   Base, Name, Dst, Browser, Excludes: String;
