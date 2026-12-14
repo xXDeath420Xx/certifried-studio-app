@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import {
   parseVeyraPin, formatVeyraPin, veyraReleaseUrl, parseDependents, isApiSet, forbiddenRuntime, dllClosure, veyraShipList,
   checkVeyraRun, pickVeyraArtifact, fetchVeyraZip, verifyVeyraAsset, tarExe, compareForkTags, latestForkRelease, veyraBump,
-  veyraSourceText, licenceFor, VEYRA_ARTIFACT,
+  veyraSourceText, licenceFor, ffmpegFeatures, checkHosted, checkAncestry, VEYRA_ARTIFACT,
 } from './veyra-lib.mjs';
 
 const tmp = (prefix) => mkdtempSync(join(tmpdir(), prefix));
@@ -384,6 +384,7 @@ const rel = (tag, extra = {}) => ({
   assets: [
     { name: `Veyra-${tag.length}-win64-ci-no-gpu-runtimes.zip`, digest: `sha256:${'1'.repeat(64)}` },
     { name: 'SHA256SUMS', digest: `sha256:${'2'.repeat(64)}` },
+    { name: 'FFmpeg-9.0.2-source.tar.gz', digest: `sha256:${'3'.repeat(64)}` },
   ],
   ...extra,
 });
@@ -419,6 +420,15 @@ test('veyra-watch.mjs: repo and decide read the pin; bad usage is exit 1, an unu
     assert.equal(got.repo, pin.repo);
     writeFileSync(f, JSON.stringify([rel('certifried-v9.9.9-1', { assets: [] })]));
     assert.equal(run('decide', f).status, 2);
+    assert.equal(run('base').stdout.trim(), pin.tag ?? `run:${pin.runId}`);
+    const c = join(dir, 'compare.json');
+    writeFileSync(c, JSON.stringify({ status: 'ahead' }));
+    assert.equal(run('ancestry', c, 'certifried-headless-a64c3af', 'b'.repeat(40)).status, 0);
+    writeFileSync(c, JSON.stringify({ status: 'diverged' }));
+    const bad = run('ancestry', c, 'certifried-headless-a64c3af', 'b'.repeat(40));
+    assert.equal(bad.status, 2);
+    assert.match(bad.stderr, /does not contain the pinned certifried-headless-a64c3af/);
+    assert.equal(run('ancestry', c).status, 1);
     assert.equal(run('decide').status, 1);
     assert.equal(run('write', 'x').status, 1);
     assert.equal(run('nope').status, 1);
@@ -436,44 +446,89 @@ test('veyraBump: a certifried-headless-<commit> pin moves to any watcher release
   assert.equal(veyraBump(pin, [rel('certifried-headless-a64c3af')]).bump, false);
 });
 
-test('veyraSourceText: names the source tag and commit, the build, and every shipped third-party library with its licence', () => {
-  const { runId, ...noRun } = GOOD;
-  const pin = { ...noRun, tag: 'certifried-headless-a64c3af' };
-  const commit = 'a64c3af4e1ab10e5a7bfbaa6b087ebba7732e375';
-  const info = {
-    commit,
-    vcpkgCommit: '30ef65cad98f08e7197c9a1656fbd871bcb72f2d',
-    vcpkgPackages: [
-      'dav1d:x64-windows                                 1.5.4               dav1d is a new open-source AV1 decoder',
-      'ffmpeg:x64-windows                                9.0.2               A library to decode',
-      'ffmpeg[avcodec]:x64-windows                                           Build the avcodec library',
-      'zlib:x64-windows                                  1.3.2#2             A compression library',
-    ],
-    sdks: [{ name: 'libdovi 3.4.0 (dovi_tool 2.3.3)', repo: 'quietvoid/dovi_tool', commit: 'd1abe0e27ff2c7ab3339614d06db9f8a058af6b2' }],
-  };
-  const text = veyraSourceText(pin, info);
+const SRC_INFO = {
+  commit: 'a64c3af4e1ab10e5a7bfbaa6b087ebba7732e375',
+  vcpkgCommit: '30ef65cad98f08e7197c9a1656fbd871bcb72f2d',
+  vcpkgPackages: [
+    'dav1d:x64-windows                                 1.5.4               dav1d is a new open-source AV1 decoder',
+    'ffmpeg:x64-windows                                9.0.2               A library to decode',
+    ...['avcodec', 'avfilter', 'avformat', 'dav1d', 'swresample', 'swscale', 'zlib'].map((f) => `ffmpeg[${f}]:x64-windows                                           Build ${f}`),
+    'ffmpeg-bin2c:x64-windows                          9.0.1               Host tool bin2c for FFmpeg build',
+    'freetype[zlib]:x64-windows-static                                     Use zlib',
+    'zlib:x64-windows                                  1.3.2#2             A compression library',
+  ],
+  sdks: { sdks: [{ name: 'libdovi 3.4.0 (dovi_tool 2.3.3)', repo: 'quietvoid/dovi_tool', commit: 'd1abe0e27ff2c7ab3339614d06db9f8a058af6b2' }] },
+};
+const SHIPPED = ['avcodec-63.dll', 'avformat-63.dll', 'avutil-61.dll', 'dav1d.dll', 'dovi.dll', 'swresample-7.dll', 'swscale-10.dll', 'vcruntime140.dll', 'z.dll'];
+const HEADLESS_PIN = (() => { const { runId, ...noRun } = GOOD; return { ...noRun, tag: 'certifried-headless-a64c3af' }; })();
+
+test('veyraSourceText: the source tag and commit, the build, one line per shipped DLL, and FFmpeg\'s source on the same release', () => {
+  const pin = HEADLESS_PIN;
+  const info = SRC_INFO;
+  const text = veyraSourceText(pin, info, SHIPPED);
   assert.match(text, /GPL-3\.0/);
-  assert.match(text, new RegExp(`https://github\\.com/xXDeath420Xx/Veyra-NRVideo/tree/certifried-headless-a64c3af \\(commit ${commit}\\)`));
+  assert.match(text, new RegExp(`https://github\\.com/xXDeath420Xx/Veyra-NRVideo/tree/certifried-headless-a64c3af \\(commit ${info.commit}\\)`));
   assert.match(text, /releases\/tag\/certifried-headless-a64c3af/);
-  assert.match(text, /FFmpeg 9\.0\.2, LGPL-2\.1-or-later/);
-  assert.match(text, /dav1d 1\.5\.4/);
-  assert.match(text, /zlib 1\.3\.2/);
-  assert.match(text, /libdovi 3\.4\.0/);
-  assert.match(text, /vcruntime140\.dll/);
+  for (const d of SHIPPED) assert.match(text, new RegExp(`\\r\\n  ${d.replace('.', '\\.')}: `), d);
+  assert.equal(text.split('\r\n').filter((l) => /^ {2}\S+\.dll: /.test(l)).length, SHIPPED.length, 'exactly one line per shipped DLL');
+  assert.match(text, /avcodec-63\.dll: FFmpeg 9\.0\.2 \(libavcodec\), LGPL-2\.1-or-later/);
+  assert.match(text, /dav1d\.dll: dav1d 1\.5\.4/);
+  assert.match(text, /z\.dll: zlib 1\.3\.2,/);
+  assert.match(text, /dovi\.dll: libdovi 3\.4\.0 \(quietvoid\/dovi_tool at d1abe0e2/);
+  assert.match(text, /features core|features avcodec, avfilter, avformat, dav1d, swresample, swscale, zlib/);
+  assert.match(text, /https:\/\/github\.com\/xXDeath420Xx\/Veyra-NRVideo\/releases\/download\/certifried-headless-a64c3af\/FFmpeg-9\.0\.2-source\.tar\.gz/);
   assert.match(text, /30ef65cad98f08e7197c9a1656fbd871bcb72f2d/);
   assert.match(text, /No NVIDIA/);
   assert.ok(text.endsWith('\r\n') && !/[^\r]\n/.test(text), 'CRLF lines');
+  // What ships decides what is described: no z.dll, an extra vcruntime140_1.dll.
+  const other = veyraSourceText(pin, info, [...SHIPPED.filter((d) => d !== 'z.dll'), 'vcruntime140_1.dll']);
+  assert.doesNotMatch(other, /z\.dll|zlib 1\.3\.2/);
+  assert.match(other, /vcruntime140_1\.dll: Microsoft Visual C\+\+ runtime/);
+  assert.throws(() => veyraSourceText(pin, info, [...SHIPPED, 'libssl-3.dll']), /cannot describe libssl-3\.dll/);
+  assert.throws(() => veyraSourceText(pin, info), /shipped DLLs/);
   // A headless tag names its commit: the package must have been built from it.
-  assert.throws(() => veyraSourceText(pin, { ...info, commit: 'b'.repeat(40) }), /built from b{40}, not the commit certifried-headless-a64c3af names/);
-  // The fork writes sdks as its sdk-manifest.json object: {"sdks": [...]}.
-  assert.equal(veyraSourceText(pin, { ...info, sdks: { sdks: info.sdks } }), text);
-  // Run pins link the commit itself.
-  assert.match(veyraSourceText(GOOD, info), new RegExp(`/tree/${commit}\r\n`));
-  // A package without one of the libraries' versions is refused rather than described wrongly.
-  assert.throws(() => veyraSourceText(pin, { ...info, vcpkgPackages: info.vcpkgPackages.slice(1) }), /dav1d/);
-  assert.throws(() => veyraSourceText(pin, { ...info, sdks: [] }), /libdovi/);
-  assert.throws(() => veyraSourceText(pin, { ...info, sdks: { sdks: 'x' } }), /libdovi/);
-  assert.throws(() => veyraSourceText(pin, { ...info, commit: 'x' }), /commit/);
+  assert.throws(() => veyraSourceText(pin, { ...info, commit: 'b'.repeat(40) }, SHIPPED), /built from b{40}, not the commit certifried-headless-a64c3af names/);
+  // A bare sdks array is accepted too.
+  assert.equal(veyraSourceText(pin, { ...info, sdks: info.sdks.sdks }, SHIPPED), text);
+  // A run pin has no release to host FFmpeg's source: not shippable.
+  assert.throws(() => veyraSourceText(GOOD, info, SHIPPED), /no release to host FFmpeg's source/);
+  // A package without one of the shipped libraries' versions is refused rather than described wrongly.
+  assert.throws(() => veyraSourceText(pin, { ...info, vcpkgPackages: info.vcpkgPackages.slice(1) }, SHIPPED), /dav1d/);
+  assert.throws(() => veyraSourceText(pin, { ...info, sdks: [] }, SHIPPED), /libdovi/);
+  assert.throws(() => veyraSourceText(pin, { ...info, sdks: { sdks: 'x' } }, SHIPPED), /libdovi/);
+  assert.throws(() => veyraSourceText(pin, { ...info, commit: 'x' }, SHIPPED), /commit/);
+});
+
+test('ffmpegFeatures: only the known LGPL features; gpl, nonfree or anything unknown stops the build', () => {
+  assert.deepEqual(ffmpegFeatures(SRC_INFO), ['avcodec', 'avfilter', 'avformat', 'dav1d', 'swresample', 'swscale', 'zlib']);
+  const withFeature = (f) => ({ ...SRC_INFO, vcpkgPackages: [...SRC_INFO.vcpkgPackages, `ffmpeg[${f}]:x64-windows   Build ${f}`] });
+  assert.throws(() => ffmpegFeatures(withFeature('gpl')), /ffmpeg\[gpl\], so it is not the LGPL build/);
+  assert.throws(() => ffmpegFeatures(withFeature('nonfree')), /ffmpeg\[nonfree\]/);
+  assert.throws(() => ffmpegFeatures(withFeature('x264')), /ffmpeg\[x264\] is not in the known LGPL feature set/);
+  assert.throws(() => ffmpegFeatures({ ...SRC_INFO, vcpkgPackages: SRC_INFO.vcpkgPackages.filter((l) => !l.startsWith('ffmpeg[')) }), /no ffmpeg\[\.\.\.\] features/);
+  // The SOURCE.txt licence line follows: a gpl build is never described as LGPL.
+  assert.throws(() => veyraSourceText(HEADLESS_PIN, withFeature('gpl'), SHIPPED), /gpl/);
+});
+
+test('checkHosted: HEAD 200 passes; 404 names the missing file; a dropped connection is tried again', async () => {
+  const url = 'https://github.com/o/r/releases/download/t/FFmpeg-9.0.2-source.tar.gz';
+  const calls = [];
+  await checkHosted((u, o) => { calls.push(o.method); return Promise.resolve(new Response(null, { status: 200 })); }, url, { retryDelayMs: 0 });
+  assert.deepEqual(calls, ['HEAD']);
+  await assert.rejects(checkHosted(() => Promise.resolve(new Response(null, { status: 404 })), url, { retryDelayMs: 0 }), /FFmpeg-9\.0\.2-source\.tar\.gz is not hosted \(HTTP 404\)/);
+  let n = 0;
+  const flaky = () => (++n < 3 ? Promise.reject(new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } })) : Promise.resolve(new Response(null, { status: 200 })));
+  await checkHosted(flaky, url, { retryDelayMs: 0 });
+  assert.equal(n, 3);
+  await assert.rejects(checkHosted(() => Promise.reject(new TypeError('fetch failed')), url, { retryDelayMs: 0 }), /after 3 attempts/);
+});
+
+test('checkAncestry: the candidate must contain the pinned commit', () => {
+  assert.doesNotThrow(() => checkAncestry({ status: 'ahead' }, 'certifried-headless-a64c3af', 'b'.repeat(40)));
+  assert.doesNotThrow(() => checkAncestry({ status: 'identical' }, 'a', 'b'));
+  assert.throws(() => checkAncestry({ status: 'diverged' }, 'certifried-headless-a64c3af', 'bbb'), /bbb does not contain the pinned certifried-headless-a64c3af \(GitHub compare status "diverged"\)/);
+  assert.throws(() => checkAncestry({ status: 'behind' }, 'a', 'b'), /behind/);
+  assert.throws(() => checkAncestry(null, 'a', 'b'), /not a JSON object/);
 });
 
 test('veyraBump: a run pin moves to any fork release; a tag pin only to a newer one; checks the zip and its digest', () => {
@@ -489,6 +544,9 @@ test('veyraBump: a run pin moves to any fork release; a tag pin only to a newer 
   const twoZips = rel('certifried-v2.2.7-1');
   twoZips.assets.push({ name: 'Other.zip', digest: `sha256:${'3'.repeat(64)}` });
   assert.throws(() => veyraBump(GOOD, [twoZips]), /exactly one \.zip/);
+  const noSource = rel('certifried-v2.2.7-1');
+  noSource.assets = noSource.assets.filter((a) => !a.name.endsWith('.tar.gz'));
+  assert.throws(() => veyraBump(GOOD, [noSource]), /exactly one FFmpeg-<version>-source\.tar\.gz asset/);
   assert.throws(() => veyraBump(GOOD, [rel('certifried-v2.2.7-1', { assets: [{ name: 'x.zip', digest: null }] })]), /digest/);
   assert.throws(() => veyraBump(GOOD, [rel('certifried-v2.2.7-1', { assets: [{ name: 'x y.zip', digest: `sha256:${'1'.repeat(64)}` }] })]), /asset/);
 });

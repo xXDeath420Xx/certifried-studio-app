@@ -215,7 +215,8 @@ jobs:
           fi
 
           # Every value below comes out of veyra-lib.mjs checks: repo owner/name, tag certifried-v<x.y.z>-<n>,
-          # asset a plain .zip name, sha256 64 hex. The fork's answers are not trusted beyond that.
+          # asset a plain .zip name, sha256 64 hex (and the release must carry FFmpeg's source archive). The fork's
+          # answers are not trusted beyond that.
           repo=$(node certifried/build/veyra-watch.mjs repo)
           releases=$(mktemp)
           gh api "repos/$repo/releases?per_page=100" > "$releases"
@@ -269,6 +270,38 @@ jobs:
             } > "$body"
             echo "digest mismatch for $asset of $tag"
             open_issue "Veyra $tag: digest mismatch" "$body"
+            exit 0
+          fi
+
+          # The candidate must be built on top of what is pinned now: its BUILD-INFO.json commit, read from the zip
+          # just checked, must contain the pinned commit, or it may lack what the app relies on (e.g. --runtime-root).
+          built=$(unzip -p "$dl/$asset" '*/BUILD-INFO.json' | sed '1s/^\xEF\xBB\xBF//' | jq -r .commit || true)
+          pinbase=$(node certifried/build/veyra-watch.mjs base)
+          if [[ $pinbase == run:* ]]; then
+            pinbase=$(gh api "repos/$repo/actions/runs/${pinbase#run:}" --jq .head_sha)
+          fi
+          ancestry_ok=false
+          if [[ $built =~ ^[0-9a-f]{40}$ ]] && [[ $pinbase =~ ^[A-Za-z0-9._-]{1,100}$ ]]; then
+            cmp=$(mktemp)
+            if gh api "repos/$repo/compare/$pinbase...$built" --jq '{status}' > "$cmp" 2> "$err" \
+              && node certifried/build/veyra-watch.mjs ancestry "$cmp" "$pinbase" "$built" 2> "$err"; then
+              ancestry_ok=true
+            fi
+          else
+            echo "BUILD-INFO.json commit \`${built:0:64}\` or pinned base \`${pinbase:0:100}\` is not usable" > "$err"
+          fi
+          if [ "$ancestry_ok" != true ]; then
+            cat "$err"
+            {
+              echo "The Veyra fork's \`$tag\` is not built on the pinned \`$pinbase\`. Nothing was changed."
+              echo
+              echo '```'
+              cat "$err"
+              echo '```'
+              echo
+              echo "Run: $run_url"
+            } > "$body"
+            open_issue "Veyra $tag: not built on the pinned commit" "$body"
             exit 0
           fi
 

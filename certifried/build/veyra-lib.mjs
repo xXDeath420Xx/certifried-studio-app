@@ -366,48 +366,129 @@ function vcpkgVersion(info, name) {
   throw new Error(`BUILD-INFO.json lists no ${name} version (vcpkgPackages); SOURCE.txt cannot describe the shipped ${name}`);
 }
 
-// SOURCE.txt for <app>\veyra-headless\ (GPL-3.0 section 6 for Veyra, LGPL-2.1 section 6 for FFmpeg): where the exact
-// source is, how the package was built, and which third-party libraries ship next to it under which licence. `info` is
-// the package's BUILD-INFO.json (inside the digest-pinned zip). Throws rather than describe a package wrongly.
-export function veyraSourceText(pinIn, info) {
+// FFmpeg features the build may enable (vcpkg's "ffmpeg[<feature>]" lines in BUILD-INFO.json). Each is LGPL-2.1-or-later
+// as built. "gpl" and "nonfree" change the licence (nonfree: not redistributable at all); any other feature pulls in a
+// library whose licence nobody has checked. Either way the build stops instead of shipping a wrong licence statement.
+const FFMPEG_LGPL_FEATURES = new Set(['core', 'avcodec', 'avformat', 'avfilter', 'swresample', 'swscale', 'dav1d', 'zlib']);
+export function ffmpegFeatures(info) {
+  const lines = Array.isArray(info?.vcpkgPackages) ? info.vcpkgPackages : [];
+  const features = [];
+  for (const line of lines) {
+    const m = typeof line === 'string' ? /^ffmpeg\[([^\]]{1,64})\]:/.exec(line) : null;
+    if (!m) continue;
+    const f = m[1];
+    if (f === 'gpl' || f === 'nonfree') throw new Error(`BUILD-INFO.json: FFmpeg is built with ffmpeg[${f}], so it is not the LGPL build SOURCE.txt describes; the app does not ship it`);
+    if (!FFMPEG_LGPL_FEATURES.has(f)) throw new Error(`BUILD-INFO.json: ffmpeg[${show(f).slice(1, -1)}] is not in the known LGPL feature set (${[...FFMPEG_LGPL_FEATURES].join(', ')}); check its licence before shipping`);
+    features.push(f);
+  }
+  if (!features.length) throw new Error('BUILD-INFO.json lists no ffmpeg[...] features; the FFmpeg licence cannot be checked');
+  return features;
+}
+
+// The FFmpeg corresponding-source archive the fork attaches to each release next to the zip
+// (veyra-fork scripts/ci/make-ffmpeg-source.py).
+export const ffmpegSourceAsset = (version) => `FFmpeg-${version}-source.tar.gz`;
+const FFMPEG_SOURCE = /^FFmpeg-\d{1,4}\.\d{1,4}(\.\d{1,4})?-source\.tar\.gz$/;
+
+// Where SOURCE.txt says FFmpeg's corresponding source is: the archive on the same release as the zip. A run pin has no
+// release, so it cannot be shipped.
+export function veyraFfmpegSourceUrl(pinIn, info) {
+  const pin = parseVeyraPin(pinIn);
+  if (!pin.tag) throw new Error('veyra-pin.json names a workflow run: it has no release to host FFmpeg\'s source next to the binaries; pin a fork release');
+  return `https://github.com/${pin.repo}/releases/download/${pin.tag}/${ffmpegSourceAsset(vcpkgVersion(info, 'ffmpeg'))}`;
+}
+
+// One SOURCE.txt line per shipped DLL (the closure), with its library, version and licence text.
+function dllLine(dll, v) {
+  const lib = /^(avcodec|avformat|avutil|swresample|swscale)-\d+\.dll$/i.exec(dll);
+  if (lib) return `${dll}: FFmpeg ${v.ffmpeg} (lib${lib[1].toLowerCase()}), LGPL-2.1-or-later (licenses\\FFMPEG-COPYRIGHT.txt)`;
+  if (/^dav1d\.dll$/i.test(dll)) return `${dll}: dav1d ${v.dav1d}, BSD-2-Clause and the notices in licenses\\DAV1D-COPYRIGHT.txt`;
+  if (/^z\.dll$/i.test(dll)) return `${dll}: zlib ${v.zlib()}, zlib licence (licenses\\zlib\\LICENSE.txt)`;
+  if (/^dovi\.dll$/i.test(dll)) return `${dll}: libdovi ${v.dovi()}, MIT (licenses\\LIBDOVI-LICENSE.txt)`;
+  if (/^vcruntime140(_1)?\.dll$/i.test(dll)) return `${dll}: Microsoft Visual C++ runtime, Microsoft Distributable Code (THIRD_PARTY_NOTICES.md)`;
+  throw new Error(`SOURCE.txt cannot describe ${dll} (no known library and licence)`);
+}
+
+// SOURCE.txt for <app>\veyra-headless\ (GPL-3.0 section 6 for Veyra, LGPL-2.1 section 4 for FFmpeg): where the exact
+// source is, how the package was built, and each shipped DLL (`shipped`: the closure) with its library and licence.
+// `info` is the package's BUILD-INFO.json (inside the digest-pinned zip). Throws rather than describe a package wrongly.
+export function veyraSourceText(pinIn, info, shipped) {
   const pin = parseVeyraPin(pinIn);
   plainObject(info, 'BUILD-INFO.json');
   if (typeof info.commit !== 'string' || !HEX40.test(info.commit)) throw new Error('BUILD-INFO.json has no commit');
   const headless = pin.tag ? HEADLESS_TAG.exec(pin.tag) : null;
   if (headless && !info.commit.startsWith(headless[1])) throw new Error(`${pin.asset} was built from ${info.commit}, not the commit ${pin.tag} names`);
-  const ffmpeg = vcpkgVersion(info, 'ffmpeg');
-  const dav1d = vcpkgVersion(info, 'dav1d');
-  const zlib = vcpkgVersion(info, 'zlib');
+  if (!Array.isArray(shipped)) throw new Error('veyraSourceText: no list of shipped DLLs');
+  const features = ffmpegFeatures(info);
+  const sourceUrl = veyraFfmpegSourceUrl(pin, info);
+  if (typeof info.vcpkgCommit !== 'string' || !HEX40.test(info.vcpkgCommit)) throw new Error('BUILD-INFO.json has no vcpkgCommit');
   // sdks is the fork's C:\sdk-manifest.json: {"sdks": [{name, repo, commit}, ...]} (a bare array is accepted too).
   const sdkList = Array.isArray(info.sdks) ? info.sdks : Array.isArray(info.sdks?.sdks) ? info.sdks.sdks : [];
-  const doviSdk = sdkList.find((x) => x && typeof x.name === 'string' && /^libdovi \d/.test(x.name));
-  const dovi = doviSdk ? /^libdovi (\d{1,4}\.\d{1,4}\.\d{1,4})/.exec(doviSdk.name) : null;
-  if (!dovi) throw new Error('BUILD-INFO.json names no libdovi version (sdks); SOURCE.txt cannot describe the shipped dovi.dll');
-  const doviCommit = typeof doviSdk.commit === 'string' && HEX40.test(doviSdk.commit) ? ` at ${doviSdk.commit}` : '';
-  if (typeof info.vcpkgCommit !== 'string' || !HEX40.test(info.vcpkgCommit)) throw new Error('BUILD-INFO.json has no vcpkgCommit');
+  const versions = {
+    ffmpeg: vcpkgVersion(info, 'ffmpeg'),
+    dav1d: null,
+    zlib: () => vcpkgVersion(info, 'zlib'),
+    dovi: () => {
+      const sdk = sdkList.find((x) => x && typeof x.name === 'string' && /^libdovi \d/.test(x.name));
+      const m = sdk ? /^libdovi (\d{1,4}\.\d{1,4}\.\d{1,4})/.exec(sdk.name) : null;
+      if (!m) throw new Error('BUILD-INFO.json names no libdovi version (sdks); SOURCE.txt cannot describe the shipped dovi.dll');
+      return `${m[1]} (quietvoid/dovi_tool${typeof sdk.commit === 'string' && HEX40.test(sdk.commit) ? ` at ${sdk.commit}` : ''})`;
+    },
+  };
+  if (shipped.some((d) => /^dav1d\.dll$/i.test(d))) versions.dav1d = vcpkgVersion(info, 'dav1d');
+  const lines = [...shipped].sort((a, b) => a.localeCompare(b)).map((d) => `  ${dllLine(d, versions)}`);
+  const ffmpegShipped = shipped.some((d) => /^(avcodec|avformat|avutil|swresample|swscale)-\d+\.dll$/i.test(d));
   const fork = `https://github.com/${pin.repo}`;
-  const source = pin.tag ? `${fork}/tree/${pin.tag} (commit ${info.commit})` : `${fork}/tree/${info.commit}`;
-  const build = pin.runId ? `${fork}/actions/runs/${pin.runId}` : `${fork}/releases/tag/${pin.tag}`;
   return [
     `${VEYRA_EXE} is a modified build of Veyra, a separate program licensed under the GPL-3.0 (see LICENSE).`,
     'CertiFried Studio starts it to show Veyra\'s output; it is not part of CertiFried Studio\'s own code.',
-    `Source code: ${source}`,
-    `Built by:    ${build} (the fork's .github/workflows/windows-build.yml)`,
+    `Source code: ${fork}/tree/${pin.tag} (commit ${info.commit})`,
+    `Built by:    ${fork}/releases/tag/${pin.tag} (the fork's .github/workflows/windows-build.yml)`,
     `Package:     ${pin.asset} (sha256 ${pin.sha256})`,
     '',
-    'Third-party libraries in this folder (licence texts in licenses\\ and THIRD_PARTY_NOTICES.md, exact build in BUILD-INFO.json):',
-    `  avcodec, avformat, avutil, swresample, swscale: FFmpeg ${ffmpeg}, LGPL-2.1-or-later, built without GPL or nonfree`,
-    `    parts (licenses\\FFMPEG-COPYRIGHT.txt). Built by vcpkg ${info.vcpkgCommit} with the patches and recipe in the`,
-    `    source code above (scripts/ffmpeg, scripts/ci/make-ffmpeg-overlay.py); upstream https://github.com/FFmpeg/FFmpeg/tree/n${ffmpeg}.`,
-    '    You may replace these DLLs with your own build of the same FFmpeg version.',
-    `  dav1d.dll: dav1d ${dav1d}, BSD-2-Clause and the notices in licenses\\DAV1D-COPYRIGHT.txt.`,
-    `  z.dll: zlib ${zlib}, zlib licence (licenses\\zlib\\LICENSE.txt).`,
-    `  dovi.dll: libdovi ${dovi[1]} (quietvoid/dovi_tool${doviCommit}), MIT (licenses\\LIBDOVI-LICENSE.txt).`,
-    '  vcruntime140.dll: Microsoft Visual C++ runtime, Microsoft Distributable Code (THIRD_PARTY_NOTICES.md).',
+    'Libraries in this folder (licence texts in licenses\\ and THIRD_PARTY_NOTICES.md, exact build in BUILD-INFO.json):',
+    ...lines,
+    ...(ffmpegShipped ? [
+      '',
+      `FFmpeg ${versions.ffmpeg} is LGPL-2.1-or-later as built: vcpkg ${info.vcpkgCommit}, features ${features.join(', ')}`,
+      '(no GPL or nonfree part). Its complete corresponding source (the upstream archive and the vcpkg port with every',
+      `patch) is on the same release: ${sourceUrl}`,
+      'You may replace these FFmpeg DLLs with your own build of the same FFmpeg version.',
+    ] : []),
     '',
     'No NVIDIA (NGX, DLSS), AMD FidelityFX or Intel XeSS runtime is included; they are loaded from your own Veyra install.',
     '',
   ].join('\r\n');
+}
+
+// Whether a URL answers 200 to HEAD (redirects followed): the release really hosts the file SOURCE.txt names.
+// Dropped connections are tried again like downloads.
+export async function checkHosted(fetchImpl, url, { retryDelayMs = 5000, log = () => {} } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    let res;
+    try {
+      res = await fetchImpl(url, { method: 'HEAD', redirect: 'follow' });
+    } catch (e) {
+      if (attempt >= DOWNLOAD_ATTEMPTS) throw new Error(`${shown(url)}: ${why(e)} after ${attempt} attempts`);
+      log(`${shown(url)}: attempt ${attempt} of ${DOWNLOAD_ATTEMPTS} failed: ${why(e)}; trying again`);
+      await new Promise((r) => setTimeout(r, retryDelayMs * 2 ** (attempt - 1)));
+      continue;
+    }
+    if (res.status === 200) return;
+    if (res.status >= 500 && attempt < DOWNLOAD_ATTEMPTS) {
+      await new Promise((r) => setTimeout(r, retryDelayMs * 2 ** (attempt - 1)));
+      continue;
+    }
+    throw new Error(`${shown(url)} is not hosted (HTTP ${res.status}); SOURCE.txt would name a missing file`);
+  }
+}
+
+// The app's watcher: the compare API's answer for <pinned>...<candidate commit>. The candidate must contain the pinned
+// commit (status "ahead" or "identical"); otherwise it may lack what the app relies on (e.g. --runtime-root).
+export function checkAncestry(cmp, base, head) {
+  plainObject(cmp, 'compare');
+  if (cmp.status === 'ahead' || cmp.status === 'identical') return;
+  throw new Error(`${head} does not contain the pinned ${base} (GitHub compare status ${show(cmp.status)}); not pinned`);
 }
 
 // ── the app's watcher: is there a newer fork prerelease? ────────────────────────────────────
@@ -450,6 +531,8 @@ export function veyraBump(pinIn, releases) {
   if (zips.length !== 1) throw new Error(`fork release ${latest.tag} must have exactly one .zip asset, it has ${zips.length}`);
   const m = typeof zips[0].digest === 'string' ? /^sha256:([0-9a-f]{64})$/.exec(zips[0].digest) : null;
   if (!m) throw new Error(`fork release ${latest.tag}: ${show(zips[0].name)} has no sha256 digest`);
+  const sources = (Array.isArray(latest.assets) ? latest.assets : []).filter((a) => a && typeof a.name === 'string' && FFMPEG_SOURCE.test(a.name));
+  if (sources.length !== 1) throw new Error(`fork release ${latest.tag} must have exactly one FFmpeg-<version>-source.tar.gz asset (FFmpeg's corresponding source), it has ${sources.length}`);
   const next = parseVeyraPin({ repo: pin.repo, tag: latest.tag, asset: zips[0].name, sha256: m[1] });
   const reason = pin.tag && FORK_TAG.test(pin.tag) ? `${next.tag} is newer than ${pin.tag}` : `${next.tag} replaces ${pin.tag ?? `run ${pin.runId}`}`;
   return { bump: true, ...next, reason };

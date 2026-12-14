@@ -69,7 +69,7 @@ import {
   readFlatTarGz, zipNames, pluginSources, packageBin,
 } from './engine-lib.mjs';
 import {
-  parseVeyraPin, parseDependents, dllClosure, veyraShipList, forbiddenRuntime, fetchVeyraZip, extractZip, veyraSourceText, VEYRA_EXE,
+  parseVeyraPin, parseDependents, dllClosure, veyraShipList, forbiddenRuntime, fetchVeyraZip, extractZip, veyraSourceText, veyraFfmpegSourceUrl, checkHosted, VEYRA_EXE,
 } from './veyra-lib.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -343,7 +343,10 @@ async function buildVeyra(pin, dest, dl, work) {
     mkdirSync(dirname(join(dest, f)), { recursive: true });
     copyFileSync(join(root, f), join(dest, f));
   }
-  writeFileSync(join(dest, 'SOURCE.txt'), veyraSourceText(pin, info));
+  // SOURCE.txt names FFmpeg's corresponding source on the release; it must really be there.
+  const sourceText = veyraSourceText(pin, info, closure.ship);
+  await checkHosted(fetch, veyraFfmpegSourceUrl(pin, info), { log });
+  writeFileSync(join(dest, 'SOURCE.txt'), sourceText);
   rmSync(x, { recursive: true, force: true });
   log(`veyra-headless: ${pin.repo} ${pin.runId ? `run ${pin.runId}` : pin.tag}, commit ${info.commit}`);
   log(`veyra-headless: ${VEYRA_EXE} links from its folder: ${closure.ship.join(', ')}`);
