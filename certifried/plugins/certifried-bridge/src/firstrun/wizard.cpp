@@ -546,6 +546,7 @@ void openFromMenu()
 
 void onExit()
 {
+	closeElevatedCopies(); // final review m4: a copy still running posts nothing to Qt from now on
 	if (g_ctx.configRoot.empty()) {
 		return;
 	}

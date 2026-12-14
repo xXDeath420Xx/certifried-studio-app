@@ -901,6 +901,16 @@ std::optional<std::string> withStreamBitrate(std::string_view text, std::uint32_
 	return j.dump();
 }
 
+// ---------------------------------------------------------------- the menu item
+
+WizardMenuItem wizardMenuItem(bool outputsBusy)
+{
+	if (outputsBusy) {
+		return {false, "Run the first-run wizard again\xE2\x80\xA6 (not while live or recording)"};
+	}
+	return {true, "Run the first-run wizard again\xE2\x80\xA6"};
+}
+
 // ---------------------------------------------------------------- backups
 
 std::string backupStamp(const std::tm &t)

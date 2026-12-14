@@ -96,7 +96,9 @@ using ElevatedRunner = std::function<ElevatedRun(const std::wstring &exe, const 
 // The call that shows Windows' prompt and starts the helper (ShellExecuteExW by default; tests inject one): true when it
 // started, else false with the Windows error code.
 using ShellLaunch = std::function<bool(SHELLEXECUTEINFOW &sei, DWORD &error)>;
-ElevatedRun runElevated(const std::wstring &exe, const std::wstring &args, const ShellLaunch &launch = {});
+// `owner` (final review m4): the window Windows' prompt belongs to (the wizard), as the call now runs on a worker.
+ElevatedRun runElevated(const std::wstring &exe, const std::wstring &args, const ShellLaunch &launch = {},
+			HWND owner = nullptr);
 // The plugins, staged as this user in a new folder under %TEMP% (copyPlugin's layout), then ONE elevated robocopy of
 // that folder into `target` (elevatedCopyArgs; never overwrites). The staging folder is removed afterwards. `copied` gets
 // the plugins whose DLL is in `target` afterwards. A helper that did not start is Declined for ERROR_CANCELLED, else

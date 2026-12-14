@@ -166,6 +166,22 @@ void onUi(std::function<void()> fn)
 std::wstring appExe();
 bool portableMode();
 
+// Final review m4: an output runs (stream, recording, replay buffer, virtual camera), or the frontend says a stream is
+// being prepared (proc certifried_frontend_busy, rule G01; without it the four outputs alone decide). Qt UI thread.
+bool outputsBusyNow()
+{
+	if (obs_frontend_streaming_active() || obs_frontend_recording_active() || obs_frontend_replay_buffer_active() ||
+	    obs_frontend_virtualcam_active()) {
+		return true;
+	}
+	calldata_t cd;
+	calldata_init(&cd);
+	const bool found = proc_handler_call(obs_get_proc_handler(), "certifried_frontend_busy", &cd);
+	const bool busy = found && calldata_bool(&cd, "busy");
+	calldata_free(&cd);
+	return busy;
+}
+
 // Task 4.3: the older Electron Studio's uninstaller was started from the updates dialog. Its uninstall removes the
 // certifried-studio:// link registration it made, so once it is gone (checked every 2 s, for at most 5 minutes) the
 // links are put back on this app by the start-time rule (registerLinksAtStart: installed copies only, and only when
@@ -1258,8 +1274,25 @@ bool obs_module_load(void)
 		cf::firstrun::onModuleLoad(std::move(fr));
 		if (!g_configRoot.empty()) {
 			if (QMenu *menu = toolsMenu()) {
-				QAction *again = menu->addAction(QStringLiteral("Run the first-run wizard again…"));
-				QObject::connect(again, &QAction::triggered, again, []() { cf::firstrun::openFromMenu(); });
+				QAction *again = menu->addAction(
+					QString::fromStdString(cf::firstrun::wizardMenuItem(false).text));
+				// Final review m4: never while live or recording (the wizard's Finish changes settings and
+				// restarts the app); the item says why when it is off.
+				QObject::connect(menu, &QMenu::aboutToShow, again, [again]() {
+					try {
+						const auto item = cf::firstrun::wizardMenuItem(outputsBusyNow());
+						again->setEnabled(item.enabled);
+						again->setText(QString::fromStdString(item.text));
+					} catch (...) {
+					}
+				});
+				QObject::connect(again, &QAction::triggered, again, []() {
+					if (outputsBusyNow()) {
+						blog(LOG_INFO, "[certifried-bridge] first run: not opened again while an output runs");
+						return;
+					}
+					cf::firstrun::openFromMenu();
+				});
 			}
 		}
 	}

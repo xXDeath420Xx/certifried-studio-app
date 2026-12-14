@@ -287,6 +287,15 @@ void testBackups()
 	CHECK(backupsToPrune(all, 0).size() == 4);
 }
 
+// Final review m4: the menu item is off while an output runs, and says why.
+void testWizardMenuItem()
+{
+	const WizardMenuItem idle = wizardMenuItem(false);
+	CHECK(idle.enabled && idle.text == "Run the first-run wizard again\xE2\x80\xA6");
+	const WizardMenuItem live = wizardMenuItem(true);
+	CHECK(!live.enabled && live.text.find("not while live or recording") != std::string::npos);
+}
+
 void testRecommendation()
 {
 	const std::string good =
@@ -720,5 +729,6 @@ int main()
 	testTrigger();
 	testRestartDecision();
 	testPeExports();
+	testWizardMenuItem();
 	return CHECK_RESULT();
 }

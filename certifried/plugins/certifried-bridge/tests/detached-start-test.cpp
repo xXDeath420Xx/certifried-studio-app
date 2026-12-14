@@ -39,6 +39,25 @@ void waitForExit(qint64 pid)
 
 int main()
 {
+	// Final review m8: the modifier also drops STARTF_USESTDHANDLES and the standard handles, keeping other flags.
+	{
+		STARTUPINFOW si{};
+		si.cb = sizeof(si);
+		si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+		si.hStdInput = reinterpret_cast<HANDLE>(0x40);
+		si.hStdOutput = reinterpret_cast<HANDLE>(0x44);
+		si.hStdError = reinterpret_cast<HANDLE>(0x48);
+		QProcess::CreateProcessArguments a{};
+		a.inheritHandles = true;
+		a.startupInfo = &si;
+		cf::applyNoInherit(&a);
+		CHECK(!a.inheritHandles);
+		CHECK((si.dwFlags & STARTF_USESTDHANDLES) == 0);
+		CHECK((si.dwFlags & STARTF_USESHOWWINDOW) != 0);
+		CHECK(si.hStdInput == nullptr && si.hStdOutput == nullptr && si.hStdError == nullptr);
+		cf::applyNoInherit(nullptr); // harmless
+	}
+
 	SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE}; // inheritable, like asio's sockets
 	HANDLE readEnd = nullptr;
 	HANDLE writeEnd = nullptr;

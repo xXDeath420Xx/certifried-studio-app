@@ -82,17 +82,27 @@ std::optional<std::string> ownCurrentProfileIni(const std::filesystem::path &con
 
 enum PageId { kPageObs = 0, kPageStudio, kPageTier, kPageRecording };
 
+// OBS_FRONTEND_EVENT_EXIT (final review m4): an elevated plugin copy still running on its worker posts nothing to Qt
+// after this (the app is closing; the helper itself ends by its own 5-minute deadline).
+void closeElevatedCopies();
+
 class ObsPage : public QWizardPage {
 public:
 	ObsPage(std::shared_ptr<WizardState> state, QWidget *parent = nullptr);
 	bool validatePage() override;
 	int nextId() const override;
-	// "Copy plugins (Windows will ask for permission)": the person's click (or CI's smokeElevate run). Blocks while
-	// Windows asks and the helper copies.
+	// "Copy plugins (Windows will ask for permission)": the person's click (or CI's smokeElevate run). Final review m4:
+	// Windows' prompt and the helper (up to 5 minutes) run on a worker, so the app's window stays responsive; the page
+	// says it is copying, and Next waits until it is done. A second call meanwhile does nothing.
 	void copyElevated();
+	bool copying() const { return copying_; }
 
 private:
 	std::vector<std::wstring> checkedPlugins() const;
+	// UI thread: the worker's outcome.
+	void elevatedDone(ElevatedCopy outcome, const std::vector<std::wstring> &copied,
+			  const std::vector<std::wstring> &names);
+	bool copying_ = false;
 
 	std::shared_ptr<WizardState> state_;
 	QCheckBox *copy_ = nullptr;

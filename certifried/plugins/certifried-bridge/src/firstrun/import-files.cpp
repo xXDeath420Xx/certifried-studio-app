@@ -385,11 +385,12 @@ static std::wstring robocopyExe()
 	return n == 0 || n >= MAX_PATH ? std::wstring() : std::wstring(sys, n) + L"\\robocopy.exe";
 }
 
-ElevatedRun runElevated(const std::wstring &exe, const std::wstring &args, const ShellLaunch &launch)
+ElevatedRun runElevated(const std::wstring &exe, const std::wstring &args, const ShellLaunch &launch, HWND owner)
 {
 	ElevatedRun r;
 	SHELLEXECUTEINFOW sei{};
 	sei.cbSize = sizeof(sei);
+	sei.hwnd = owner;
 	sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
 	sei.lpVerb = L"runas";
 	sei.lpFile = exe.c_str();

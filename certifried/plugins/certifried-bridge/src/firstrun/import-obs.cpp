@@ -6,23 +6,62 @@
 #include "firstrun/pages.hpp"
 
 #include <QCheckBox>
+#include <QCoreApplication>
 #include <QLabel>
 #include <QListWidget>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QVBoxLayout>
 
 #include <obs-module.h>
 
+#include <objbase.h>
 #include <shlobj.h>
 
 #include <algorithm>
+#include <memory>
+#include <mutex>
+#include <thread>
 
 namespace cf::firstrun {
 
 namespace fs = std::filesystem;
 
 namespace {
+
+// Final review m4: the elevated copy's worker posts its outcome to the UI thread only while the gate is open
+// (closeElevatedCopies at OBS_FRONTEND_EVENT_EXIT shuts it, before Qt goes). Never freed: a detached worker may finish
+// at any time before the process ends.
+struct ElevatedGate {
+	std::mutex mutex;
+	bool open = true;
+};
+ElevatedGate &elevatedGate()
+{
+	static ElevatedGate *gate = new ElevatedGate();
+	return *gate;
+}
+
+// Any thread (blog is).
+void logElevatedOutcome(ElevatedCopy outcome, size_t copied, size_t asked)
+{
+	blog(LOG_INFO, "[certifried-bridge] first run: elevated plugin copy: %s, %zu of %zu copied",
+	     outcome == ElevatedCopy::Copied     ? "copied"
+	     : outcome == ElevatedCopy::Partial  ? "partly copied"
+	     : outcome == ElevatedCopy::Declined ? "declined"
+						 : "failed",
+	     copied, asked);
+}
+
+// A detached worker runs this module's code, so the module stays loaded until the process ends (as the performance
+// guard and the browser docks' barrier do).
+bool pinThisModule()
+{
+	HMODULE self = nullptr;
+	return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+				  reinterpret_cast<LPCWSTR>(&pinThisModule), &self) != FALSE;
+}
 
 fs::path knownFolder(REFKNOWNFOLDERID id)
 {
@@ -331,16 +370,23 @@ std::vector<std::wstring> ObsPage::checkedPlugins() const
 	return out;
 }
 
+void closeElevatedCopies()
+{
+	std::lock_guard<std::mutex> lock(elevatedGate().mutex);
+	elevatedGate().open = false;
+}
+
 // Revised ruling: ONE elevated helper (robocopy through ShellExecuteExW "runas") copies only the files; the app is never
-// elevated. Declined or failed: the manual steps for what is still missing. Only on the person's click.
+// elevated. Declined or failed: the manual steps for what is still missing. Only on the person's click. Final review
+// m4: on a worker, so the UI thread never waits for Windows' prompt or the copy.
 void ObsPage::copyElevated()
 {
 	WizardState &s = *state_;
 	if ((s.acceptAll && !s.plugins.smokeElevate) || s.plugins.mode != PluginCopyMode::Elevate) {
 		return;
 	}
-	// Once: Windows' prompt may run a message loop, and a second click (or CI's driver) must not start a second helper.
-	if (!elevate_ || !elevate_->isEnabled()) {
+	// Once: a second click (or CI's driver) must not start a second helper.
+	if (copying_ || !elevate_ || !elevate_->isEnabled()) {
 		return;
 	}
 	const std::vector<std::wstring> names = checkedPlugins();
@@ -348,23 +394,80 @@ void ObsPage::copyElevated()
 		return;
 	}
 	elevate_->setEnabled(false);
-	std::vector<std::wstring> copied;
-	const ElevatedCopy outcome =
-		copyPluginsElevated(s.obs.programDir, names, s.plugins.target,
-				    [](const std::wstring &exe, const std::wstring &args) { return runElevated(exe, args); },
-				    &copied);
+	plugins_->setEnabled(false);
+	copying_ = true;
+	elevateResult_->setText(QStringLiteral("Copying the plugins: Windows asks for permission first. CertiFried Studio "
+					       "keeps running meanwhile; Next waits until the copy is done."));
+	elevateResult_->show();
+	if (!pinThisModule()) {
+		blog(LOG_WARNING, "[certifried-bridge] first run: this module could not be kept loaded (error %lu)",
+		     GetLastError());
+	}
+	const fs::path programDir = s.obs.programDir;
+	const fs::path target = s.plugins.target;
+	const HWND owner = reinterpret_cast<HWND>(window()->winId());
+	QPointer<ObsPage> page(this);
+	try {
+		std::thread([programDir, target, names, owner, page]() {
+			ElevatedCopy outcome = ElevatedCopy::Failed;
+			std::vector<std::wstring> copied;
+			try {
+				// ShellExecuteExW wants COM on its thread.
+				const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+				outcome = copyPluginsElevated(
+					programDir, names, target,
+					[owner](const std::wstring &exe, const std::wstring &args) {
+						return runElevated(exe, args, {}, owner);
+					},
+					&copied);
+				if (SUCCEEDED(co)) {
+					CoUninitialize();
+				}
+			} catch (...) {
+				outcome = ElevatedCopy::Failed;
+				copied.clear();
+			}
+			logElevatedOutcome(outcome, copied.size(), names.size());
+			try {
+				std::lock_guard<std::mutex> lock(elevatedGate().mutex);
+				if (!elevatedGate().open || !qApp) {
+					return; // the app is closing
+				}
+				QMetaObject::invokeMethod(
+					qApp,
+					[page, outcome, copied, names]() {
+						try {
+							if (page) {
+								page->elevatedDone(outcome, copied, names);
+							}
+						} catch (...) {
+							blog(LOG_WARNING,
+							     "[certifried-bridge] first run: the elevated plugin copy's result "
+							     "could not be shown");
+						}
+					},
+					Qt::QueuedConnection);
+			} catch (...) {
+			}
+		}).detach();
+	} catch (...) {
+		// No worker: nothing was started, so this is a plain failure the page can show now.
+		logElevatedOutcome(ElevatedCopy::Failed, 0, names.size());
+		elevatedDone(ElevatedCopy::Failed, {}, names);
+	}
+}
+
+void ObsPage::elevatedDone(ElevatedCopy outcome, const std::vector<std::wstring> &copied,
+			   const std::vector<std::wstring> &names)
+{
+	copying_ = false;
+	WizardState &s = *state_;
 	std::vector<std::wstring> missing;
 	for (const std::wstring &n : names) {
 		if (std::find(copied.begin(), copied.end(), n) == copied.end()) {
 			missing.push_back(n);
 		}
 	}
-	blog(LOG_INFO, "[certifried-bridge] first run: elevated plugin copy: %s, %zu of %zu copied",
-	     outcome == ElevatedCopy::Copied     ? "copied"
-	     : outcome == ElevatedCopy::Partial  ? "partly copied"
-	     : outcome == ElevatedCopy::Declined ? "declined"
-						 : "failed",
-	     copied.size(), names.size());
 	const std::vector<std::string> lines = elevatedCopyLines(outcome, copied, missing, s.obs.programDir.wstring(),
 								 s.plugins.target.wstring());
 	s.pluginLines.insert(s.pluginLines.end(), lines.begin(), lines.end());
@@ -386,6 +489,9 @@ void ObsPage::copyElevated()
 
 bool ObsPage::validatePage()
 {
+	if (copying_) {
+		return false; // final review m4: the elevated copy's worker still runs; its result belongs to this page
+	}
 	WizardState &s = *state_;
 	s.copySettings = copy_ && copy_->isChecked();
 	s.pluginsChosen.clear();

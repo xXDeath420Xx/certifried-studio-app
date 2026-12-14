@@ -227,6 +227,14 @@ std::vector<ConfigChange> tierChanges(const TierRecommendation &r, const TierVid
 // is not a JSON object (it is then left alone).
 std::optional<std::string> withStreamBitrate(std::string_view streamEncoderJson, std::uint32_t kbps);
 
+// ---- Final review m4: Tools > CertiFried Studio > "Run the first-run wizard again..." is off while an output runs
+// (stream, recording, replay buffer, virtual camera) or a stream is being prepared, and says why.
+struct WizardMenuItem {
+	bool enabled = true;
+	std::string text;
+};
+WizardMenuItem wizardMenuItem(bool outputsBusy);
+
 // ---- Backups of the config root before the imports (spec 10.7): <yyyy-mm-dd_hhnnss>-before-first-run, the installer's
 // names, pruned to the newest 5 of the version and first-run backups together (ruling R13: one keep-5 set with the
 // installer's). Milestone backups (Studio's import, the Veyra switch-over, ...) are never pruned (final review I5).
