@@ -699,20 +699,30 @@ param([string] $Path, [string] $Ready)
 Add-Type -Namespace CfInstallerTest -Name Kernel32 -MemberDefinition '[DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] public static extern System.IntPtr LoadLibraryExW(string f, System.IntPtr h, uint flags);'
 $h = [CfInstallerTest.Kernel32]::LoadLibraryExW($Path, [IntPtr]::Zero, 0x20)
 if ($h -eq [IntPtr]::Zero) { exit 3 }
-Set-Content -LiteralPath $Ready -Value 'held'
+Set-Content -LiteralPath $Ready -Value $PID
 Start-Sleep -Seconds 600
 '@
 function Start-DllHolder([string] $Path) {
     $ready = Join-Path $LogDir ("cf-hold-ready-" + [guid]::NewGuid().ToString('N') + '.txt')
-    $p = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile', '-File', $HoldScript, '-Path', $Path, '-Ready', $ready) -WindowStyle Hidden -PassThru
+    # One quoted string: Start-Process joins an argument array with spaces and quotes nothing, and the app folder's
+    # path has spaces ("CertiFried Studio App").
+    $holdArgs = '-NoProfile -File "{0}" -Path "{1}" -Ready "{2}"' -f $HoldScript, $Path, $ready
+    $p = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $holdArgs -WindowStyle Hidden -PassThru
     $null = $p.Handle
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
-    while (-not (Test-Path -LiteralPath $ready) -and -not $p.HasExited -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 200 }
-    Check (Test-Path -LiteralPath $ready) 'install 4d: the dummy program holds the virtual camera DLL' "exited: $($p.HasExited)"
+    $holderPid = 0
+    while ($holderPid -eq 0 -and [DateTime]::UtcNow -lt $deadline) {
+        if (Test-Path -LiteralPath $ready) { $holderPid = [int]((Get-Content -LiteralPath $ready -Raw) -replace '\s', '') }
+        else { Start-Sleep -Milliseconds 200 }
+    }
+    Check ($holderPid -gt 0) 'install 4d: the dummy program holds the virtual camera DLL' "launcher exited: $($p.HasExited)"
+    # The process that holds the DLL is the one that wrote its own id (a packaged pwsh may run under another process).
+    $holder = Get-Process -Id $holderPid
+    $null = $holder.Handle
     $locked = $false
     try { $s = [System.IO.File]::Open($Path, 'Open', 'ReadWrite', 'None'); $s.Close() } catch { $locked = $true }
     Check $locked 'install 4d: the held DLL cannot be opened for writing'
-    return $p
+    return $holder
 }
 function Stop-DllHolder([System.Diagnostics.Process] $P) {
     if (-not $P.HasExited) { Stop-Process -Id $P.Id -Force; $null = $P.WaitForExit(10000) }
