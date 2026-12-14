@@ -107,6 +107,17 @@ const char *fixExplanation(FixId fix)
 	return info(fix).explanation;
 }
 
+FrontendBusy frontendBusyAnswer(bool frontendLoaded, bool procFound, bool procBusy)
+{
+	if (!frontendLoaded) {
+		return {true, false};
+	}
+	if (!procFound) {
+		return {true, true};
+	}
+	return {procBusy, false};
+}
+
 std::vector<FixId> fixesFor(const std::vector<Finding> &findings)
 {
 	std::vector<FixId> out;
@@ -146,6 +157,18 @@ bool bitrateControlled(std::string_view rc)
 		}
 	}
 	return false;
+}
+
+std::string bitrateDetail(int64_t kbps, int64_t next, bool recordingShares)
+{
+	return std::to_string(kbps) + " -> " + std::to_string(next) + " kbps." +
+	       (recordingShares ? kBitrateSharedNote : "");
+}
+
+std::string bitrateAppliedMessage(int64_t kbps, int64_t next, bool recordingShares)
+{
+	return "The stream bitrate is now " + std::to_string(next) + " kbps (was " + std::to_string(kbps) + ")." +
+	       (recordingShares ? kBitrateSharedNote : "");
 }
 
 std::optional<Resolution> lowerOutputResolution(Resolution base, Resolution current)

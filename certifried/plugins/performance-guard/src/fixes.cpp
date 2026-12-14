@@ -223,19 +223,26 @@ namespace {
 // libobs may call it until each output is destroyed.
 cf::OutputWatch g_watch;
 bool g_frontendProcMissingLogged = false;
+// UI thread: OBS_FRONTEND_EVENT_FINISHED_LOADING was seen, so the frontend's procs exist (final review m2).
+bool g_frontendLoaded = false;
 
 // The frontend's own view (proc certifried_frontend_busy, rule G01): an output runs, or a stream is being prepared
-// (setupStreamingGuard not ready). UI thread. Without the proc (a frontend built without G01) the answer is "busy":
-// a video reset is never risked without the frontend's word.
+// (setupStreamingGuard not ready). UI thread. Before FINISHED_LOADING (the proc is registered after the modules load)
+// and without the proc (a frontend built without G01) the answer is "busy": a video reset is never risked without the
+// frontend's word. Only a proc still missing after FINISHED_LOADING is logged (frontendBusyAnswer).
 bool frontendBusyProc()
 {
+	if (!g_frontendLoaded) {
+		return frontendBusyAnswer(false, false, false).busy;
+	}
 	proc_handler_t *ph = obs_get_proc_handler();
 	calldata_t cd;
 	calldata_init(&cd);
 	const bool found = ph && proc_handler_call(ph, "certifried_frontend_busy", &cd);
-	const bool busy = !found || calldata_bool(&cd, "busy");
+	const FrontendBusy answer = frontendBusyAnswer(true, found, found && calldata_bool(&cd, "busy"));
+	const bool busy = answer.busy;
 	calldata_free(&cd);
-	if (!found && !g_frontendProcMissingLogged) {
+	if (answer.warnMissing && !g_frontendProcMissingLogged) {
 		g_frontendProcMissingLogged = true;
 		blog(LOG_WARNING,
 		     "[performance-guard] the frontend has no certifried_frontend_busy proc; the fixes that "
@@ -247,6 +254,9 @@ bool frontendBusyProc()
 
 void noteOutputEvent(enum obs_frontend_event event)
 {
+	if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING) {
+		g_frontendLoaded = true;
+	}
 	// The frontend creates its outputs before *_STARTING and starts them right after: watch them now.
 	if (cf::isOutputStartingEvent(event)) {
 		g_watch.refresh();
@@ -591,6 +601,18 @@ std::vector<FixView> FixManager::views() const
 
 // ---- lower_bitrate_10 -------------------------------------------------------------------------------------------------
 
+namespace {
+// Final review m10: the recording output uses the stream's own video encoder (Simple mode, "Same as stream").
+bool recordingSharesEncoder(obs_encoder_t *streamEncoder)
+{
+	if (!streamEncoder) {
+		return false;
+	}
+	OBSOutputAutoRelease rec = obs_frontend_get_recording_output();
+	return rec && obs_output_get_video_encoder(rec) == streamEncoder;
+}
+} // namespace
+
 bool FixManager::bitrateAvailable(std::string *detail, int64_t *current) const
 {
 	auto why = [&](const char *text) {
@@ -625,7 +647,7 @@ bool FixManager::bitrateAvailable(std::string *detail, int64_t *current) const
 		return why("The bitrate is already as low as this fix goes.");
 	}
 	if (detail) {
-		*detail = std::to_string(kbps) + " -> " + std::to_string(*next) + " kbps.";
+		*detail = bitrateDetail(kbps, *next, recordingSharesEncoder(enc));
 	}
 	if (current) {
 		*current = kbps;
@@ -650,7 +672,7 @@ bool FixManager::applyBitrate(std::string &message)
 	OBSDataAutoRelease d = obs_data_create();
 	obs_data_set_int(d, "bitrate", *next);
 	obs_encoder_update(enc, d);
-	message = "The stream bitrate is now " + std::to_string(*next) + " kbps (was " + std::to_string(kbps) + ").";
+	message = bitrateAppliedMessage(kbps, *next, recordingSharesEncoder(enc));
 	return true;
 }
 

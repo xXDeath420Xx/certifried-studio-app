@@ -50,6 +50,16 @@ const char *fixTitle(FixId fix);
 const char *fixExplanation(FixId fix);
 inline constexpr const char *kAvailableAfterStop = "Available after you stop.";
 
+// The frontend's own "busy" word (proc certifried_frontend_busy, rule G01). The frontend registers the proc in
+// InitPrimitives, after the modules load, so before OBS_FRONTEND_EVENT_FINISHED_LOADING it is not asked at all: busy,
+// and no warning (final review m2: the old warning at every start was false). After that, a missing proc is busy and
+// worth one warning (a frontend built without G01).
+struct FrontendBusy {
+	bool busy = true;
+	bool warnMissing = false;
+};
+FrontendBusy frontendBusyAnswer(bool frontendLoaded, bool procFound, bool procBusy);
+
 // The concrete fixes the findings point at, de-duplicated, in finding order then each finding's fixIds order.
 std::vector<FixId> fixesFor(const std::vector<Finding> &findings);
 
@@ -62,6 +72,12 @@ std::optional<int64_t> lowerBitrate10(int64_t kbps);
 // The encoder's rate control uses its "bitrate" setting (CBR, VBR, ABR and the AMF variants), compared without case.
 // An empty value counts as bitrate-controlled (x264's default is CBR). CQP, CRF, ICQ, lossless and the like are not.
 bool bitrateControlled(std::string_view rateControl);
+// Final review m10: the dock's detail and the result line of lower_bitrate_10. When the recording shares the stream's
+// video encoder (Simple output mode, recording quality "Same as stream"), spec 8 allows lowering it, but the person is
+// told: both texts end with kBitrateSharedNote.
+inline constexpr const char *kBitrateSharedNote = " The recording uses the same encoder, so it is lowered too.";
+std::string bitrateDetail(int64_t kbps, int64_t next, bool recordingShares);
+std::string bitrateAppliedMessage(int64_t kbps, int64_t next, bool recordingShares);
 
 struct Resolution {
 	uint32_t width = 0, height = 0;

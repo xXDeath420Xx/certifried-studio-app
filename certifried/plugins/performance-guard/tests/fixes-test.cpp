@@ -540,6 +540,32 @@ static void outputsStarting()
 	CHECK(!cf::outputsBusy(false, false, false));
 }
 
+// Final review m10: a recording that shares the stream's encoder is named in both texts.
+static void bitrateTexts()
+{
+	CHECK(bitrateDetail(6000, 5400, false) == "6000 -> 5400 kbps.");
+	CHECK(bitrateDetail(6000, 5400, true) == std::string("6000 -> 5400 kbps.") + kBitrateSharedNote);
+	CHECK(bitrateAppliedMessage(6000, 5400, false) == "The stream bitrate is now 5400 kbps (was 6000).");
+	const std::string shared = bitrateAppliedMessage(6000, 5400, true);
+	CHECK(shared.find("recording") != std::string::npos && shared.find("5400") != std::string::npos);
+}
+
+// Final review m2: before FINISHED_LOADING the frontend's proc does not exist yet: busy, no warning; after it, a missing
+// proc is busy and warned about once; a present proc's answer is used.
+static void frontendBusy()
+{
+	for (const bool found : {false, true}) {
+		for (const bool busy : {false, true}) {
+			const FrontendBusy early = frontendBusyAnswer(false, found, busy);
+			CHECK(early.busy && !early.warnMissing);
+		}
+	}
+	const FrontendBusy missing = frontendBusyAnswer(true, false, false);
+	CHECK(missing.busy && missing.warnMissing);
+	CHECK(!frontendBusyAnswer(true, true, false).busy && !frontendBusyAnswer(true, true, false).warnMissing);
+	CHECK(frontendBusyAnswer(true, true, true).busy && !frontendBusyAnswer(true, true, true).warnMissing);
+}
+
 static void status()
 {
 	CHECK(statusLevel({}) == StatusLevel::Green);
@@ -629,6 +655,8 @@ int main()
 	autoStepSpacing();
 	autoIgnoresInfo();
 	autoNeverCapsBrowsers();
+	frontendBusy();
+	bitrateTexts();
 	outputsStarting();
 	status();
 	json();
