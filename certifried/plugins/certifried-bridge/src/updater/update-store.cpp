@@ -163,6 +163,7 @@ UpdaterSettings loadSettings(const std::string &updaterJsonPath)
 	s.declined = parseVersion(stringField(*j, "declined"));
 	s.stableVersion = parseVersion(stringField(*j, "stableVersion"));
 	s.electronRetire = parseRetireAnswer(stringField(*j, "electronRetire"));
+	s.portableNotified = parseVersion(stringField(*j, "portableNotified"));
 	return s;
 }
 
@@ -180,6 +181,9 @@ bool saveSettings(const std::string &updaterJsonPath, const UpdaterSettings &s)
 	}
 	if (s.electronRetire != RetireAnswer::None) {
 		j["electronRetire"] = retireAnswerName(s.electronRetire);
+	}
+	if (s.portableNotified) {
+		j["portableNotified"] = formatVersion(*s.portableNotified);
 	}
 	return writeJsonFile(updaterJsonPath, j);
 }
@@ -413,9 +417,9 @@ bool adminPromptDeclined(const InstallAttempt &a, InstallLogState log, bool setu
 	return log == InstallLogState::NotFinished || (log == InstallLogState::EndedOther && !logProgressed);
 }
 
-ExitInstall exitInstall(bool restartHandoff, bool rollbackRequested, bool pendingNewerUpdate)
+ExitInstall exitInstall(bool portable, bool restartHandoff, bool rollbackRequested, bool pendingNewerUpdate)
 {
-	if (restartHandoff) {
+	if (portable || restartHandoff) {
 		return ExitInstall::None;
 	}
 	if (rollbackRequested) {
@@ -427,6 +431,34 @@ ExitInstall exitInstall(bool restartHandoff, bool rollbackRequested, bool pendin
 bool skipDeclined(const UpdaterSettings &s, const CfVersion &version, bool manualCheck)
 {
 	return !manualCheck && s.declined && compareVersions(*s.declined, version) == 0;
+}
+
+UpdateAction updateAction(bool portable)
+{
+	return portable ? UpdateAction::NotifyOnly : UpdateAction::Download;
+}
+
+bool rollbackAllowed(bool portable)
+{
+	return !portable;
+}
+
+std::string portableZipName(const CfVersion &v)
+{
+	return "CertiFried-Studio-" + formatVersion(v) + "-Portable.zip";
+}
+
+std::string portableUpdateText(const CfVersion &available, const CfVersion &current)
+{
+	return "CertiFried Studio " + formatVersion(available) + " is available (this copy is " + formatVersion(current) +
+	       "). This is a portable copy, so it does not update itself: download " + portableZipName(available) +
+	       " from the releases page (Open releases page in Tools > CertiFried updates), unzip it into a new folder "
+	       "and copy this copy's config folder across.";
+}
+
+bool notifyPortable(const UpdaterSettings &s, const CfVersion &available)
+{
+	return !s.portableNotified || compareVersions(*s.portableNotified, available) != 0;
 }
 
 } // namespace cf

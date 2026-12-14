@@ -621,3 +621,14 @@ export function veyraSourceCheck({ running, stopped, log, width, height }) {
   if (stray.length) return { pass: false, detail: `logged: ${stray[0].slice(0, 200)}` };
   return { pass: true, detail: `${running.width}x${running.height}, ${running.framesCopied} frames, then "${stopped.text}" with no handle open` };
 }
+
+// Final review I3: the smoke runs a portable copy (config\ next to the app), so its updater must say it never installs
+// (the bridge's start line) and must never download or start Setup.
+export const PORTABLE_UPDATER_LINE = '[certifried-bridge] portable copy: updates are checked and shown, never installed by Setup';
+export function portableUpdaterCheck(text) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  if (!lines.some((l) => l.includes(PORTABLE_UPDATER_LINE))) return { pass: false, detail: 'no "portable copy: updates ... never installed by Setup" line in the log' };
+  const bad = lines.find((l) => /\[certifried-bridge\] (started installer|could not start installer|Downloading update)/.test(l));
+  if (bad) return { pass: false, detail: `the portable copy's updater went on: ${bad.trim().slice(0, 200)}` };
+  return { pass: true, detail: 'portable: notify only, no download, no Setup' };
+}

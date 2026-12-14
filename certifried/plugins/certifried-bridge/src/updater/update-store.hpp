@@ -56,6 +56,8 @@ struct UpdaterSettings {
 	std::optional<CfVersion> stableVersion;
 	// Task 4.3: the answer to "Remove the older CertiFried Studio?" (retire-rules.hpp).
 	RetireAnswer electronRetire = RetireAnswer::None;
+	// Final review I3: a portable copy said "<v> is available" for this version (once per version by itself).
+	std::optional<CfVersion> portableNotified;
 };
 
 UpdaterSettings loadSettings(const std::string &updaterJsonPath); // defaults when missing or malformed
@@ -164,8 +166,26 @@ bool adminPromptDeclined(const InstallAttempt &a, InstallLogState log, bool setu
 
 // Review I1: what the exit-time updater starts. None during a Restart elevated hand-off (the new elevated copy is
 // starting; the update stays queued for a later exit); otherwise a requested rollback first, then a pending update.
+// Final review I3: None, always, in a portable copy.
 enum class ExitInstall { None, Rollback, Update };
-ExitInstall exitInstall(bool restartHandoff, bool rollbackRequested, bool pendingNewerUpdate);
+ExitInstall exitInstall(bool portable, bool restartHandoff, bool rollbackRequested, bool pendingNewerUpdate);
+
+// ---------------------------------------------------------------- Final review I3: portable copies
+
+// A portable copy never downloads or runs Setup: Setup would install a per-user copy into
+// %LOCALAPPDATA%\Programs\CertiFried Studio App with the settings in %APPDATA%\certifried-studio-app and restart into
+// it, leaving the portable copy old and the person in another app with other settings. It checks, says the newer
+// version is there and where the portable zip is, and offers no rollback. An installed copy downloads as before.
+enum class UpdateAction { Download, NotifyOnly };
+UpdateAction updateAction(bool portable);
+bool rollbackAllowed(bool portable);
+// CertiFried-Studio-<v>-Portable.zip, the release asset the CI publishes beside the Setup.
+std::string portableZipName(const CfVersion &v);
+// The status line and notice: "<v> is available ... download <zip> from the releases page ...".
+std::string portableUpdateText(const CfVersion &available, const CfVersion &current);
+// Whether an automatic check of a portable copy shows the notice for this version: once per version
+// (UpdaterSettings::portableNotified). A manual check shows the text in the updates dialog instead.
+bool notifyPortable(const UpdaterSettings &s, const CfVersion &available);
 
 // The automatic checks skip a version whose administrator prompt was declined; a manual check does not.
 bool skipDeclined(const UpdaterSettings &s, const CfVersion &version, bool manualCheck);

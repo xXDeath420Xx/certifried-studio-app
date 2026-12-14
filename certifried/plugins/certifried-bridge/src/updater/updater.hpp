@@ -38,9 +38,11 @@ class Updater : public QObject {
 	Q_OBJECT
 
 public:
-	// pluginConfigDir: <root>/plugin_config/certifried-bridge, configRoot: <root>.
+	// pluginConfigDir: <root>/plugin_config/certifried-bridge, configRoot: <root>. portable (final review I3): a portable
+	// copy checks and tells the person about a newer version, but never downloads or runs Setup and offers no rollback
+	// (update-store.hpp updateAction, exitInstall, rollbackAllowed).
 	Updater(const std::filesystem::path &pluginConfigDir, const std::filesystem::path &configRoot,
-		const CfVersion &current, QObject *parent = nullptr);
+		const CfVersion &current, bool portable, QObject *parent = nullptr);
 	~Updater() override;
 
 	// Removes stale pending files, checks if a check is due (never checked, or 6 h since the
@@ -76,6 +78,7 @@ public:
 	// Task 3.4: installed for all users (Program Files): updates ask Windows for administrator rights at exit, and
 	// rollback never goes below kMinAllUsersVersion.
 	bool allUsersInstall() const { return allUsers_; }
+	bool portable() const { return portable_; }
 	CfVersion rollbackMinimum() const;
 
 	// Fix round 1 (review I1): an update or rollback would start at this close (the guard keeps Restart elevated off
@@ -95,6 +98,8 @@ public:
 
 signals:
 	void statusChanged(const QString &status);
+	// Final review I3: an automatic check of a portable copy found a newer version (once per version).
+	void portableUpdateAvailable(const QString &text);
 
 private:
 	void checkIfDue();
@@ -131,6 +136,7 @@ private:
 	UpdaterSettings settings_;
 	std::optional<CfVersion> rollbackTo_;
 	bool allUsers_ = false;
+	bool portable_ = false;
 	bool manualCheck_ = false;
 	bool handoff_ = false;
 

@@ -9,7 +9,7 @@ import {
   parseProcessPaths, isUnder, isLoopbackAddress, appListenersCheck, engineGoneCheck,
   guardDockCheck, guardLiveSafetyCheck, guardLatestCheck, guardFrontendCheck,
   guardElevationCheck, diagnosticsCheck, handoffCheck, moduleNoticeCheck, MODULE_NOTICE_SMOKE,
-  veyraSourceCheck,
+  veyraSourceCheck, portableUpdaterCheck, PORTABLE_UPDATER_LINE,
 } from './checks.mjs';
 
 test('isHybridMp4Header: ftyp at bytes 4-7', () => {
@@ -660,4 +660,13 @@ test('veyraSourceCheck: the header size, 60 frames, then the status frame with e
   assert.match(veyraSourceCheck({ running: null, stopped, log, width: 320, height: 180 }).detail, /no source/);
   const bad = log + '\n12:00:02.000: [veyra-source] a control round failed';
   assert.match(veyraSourceCheck({ running, stopped, log: bad, width: 320, height: 180 }).detail, /a control round failed/);
+});
+
+test('portableUpdaterCheck: the portable copy says it never installs, and never downloads or starts Setup (final review I3)', () => {
+  const start = `12:00:00.000: ${PORTABLE_UPDATER_LINE}`;
+  const ok = ['12:00:00.000: [certifried-bridge] loaded 33.0.3-cf.130', start].join('\r\n');
+  assert.equal(portableUpdaterCheck(ok).pass, true, portableUpdaterCheck(ok).detail);
+  assert.match(portableUpdaterCheck('12:00:00.000: [certifried-bridge] loaded 33.0.3-cf.130').detail, /no "portable copy/);
+  assert.match(portableUpdaterCheck(`${ok}\n12:00:09.000: [certifried-bridge] started installer CertiFried-Studio-33.0.3-cf.131-Setup.exe (pid 4)`).detail, /went on: .*started installer/);
+  assert.match(portableUpdaterCheck(`${ok}\n12:00:09.000: [certifried-bridge] Downloading update 33.0.3-cf.131…`).detail, /Downloading update/);
 });

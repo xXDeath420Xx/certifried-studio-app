@@ -185,7 +185,8 @@ QFuture<bool> hashInBackground(std::string path, std::string sha256)
 
 } // namespace
 
-Updater::Updater(const fs::path &pluginConfigDir, const fs::path &configRoot, const CfVersion &current, QObject *parent)
+Updater::Updater(const fs::path &pluginConfigDir, const fs::path &configRoot, const CfVersion &current, bool portable,
+		 QObject *parent)
 	: QObject(parent),
 	  pluginDir_(pluginConfigDir),
 	  pendingDir_(pluginConfigDir / "pending"),
@@ -194,9 +195,13 @@ Updater::Updater(const fs::path &pluginConfigDir, const fs::path &configRoot, co
 	  installedDir_(configRoot / "updates" / "installed"),
 	  attemptJson_(pluginConfigDir / "install-attempt.json"),
 	  installLog_(configRoot / "updates" / "last-install.log"),
-	  current_(current)
+	  current_(current),
+	  portable_(portable)
 {
 	settings_ = loadSettings(u8(settingsJson_));
+	if (portable_) {
+		blog(LOG_INFO, "[certifried-bridge] portable copy: updates are checked and shown, never installed by Setup");
+	}
 	// Task 3.4: installed for all users (Program Files, or Inno's uninstall entry in HKLM names this folder)?
 	allUsers_ = isAllUsersInstall(appDirectory(),
 				      {knownFolder(FOLDERID_ProgramFiles), knownFolder(FOLDERID_ProgramFilesX86)},
@@ -227,7 +232,11 @@ QString Updater::releasesPageUrl()
 void Updater::start()
 {
 	reportLastInstall();
-	cleanupStalePending();
+	if (updateAction(portable_) == UpdateAction::NotifyOnly) {
+		discardPending(); // a download from before this rule is never installed from a portable copy
+	} else {
+		cleanupStalePending();
+	}
 	checkIfDue();
 	timer_.start();
 }
@@ -557,6 +566,19 @@ void Updater::handleReleases(QNetworkReply *reply)
 		return;
 	}
 
+	// Final review I3: a portable copy says so and links the portable zip; it never downloads Setup.
+	if (updateAction(portable_) == UpdateAction::NotifyOnly) {
+		discardPending();
+		const QString text = QString::fromStdString(portableUpdateText(update->version, current_));
+		setStatus(text);
+		if (!manualCheck_ && notifyPortable(settings_, update->version)) {
+			settings_.portableNotified = update->version;
+			saveSettings();
+			emit portableUpdateAvailable(text);
+		}
+		return;
+	}
+
 	// Task 3.4: its administrator prompt was declined; only "Check now" downloads it again.
 	if (skipDeclined(settings_, update->version, manualCheck_)) {
 		discardPending();
@@ -589,6 +611,9 @@ void Updater::handleReleases(QNetworkReply *reply)
 
 void Updater::download(const ReleaseInfo &release)
 {
+	if (updateAction(portable_) != UpdateAction::Download) {
+		return; // final review I3: never in a portable copy (handleReleases does not get here)
+	}
 	const QUrl url(QString::fromStdString(release.installer->url));
 	const QUrl expectedPrefix(QStringLiteral("https://github.com/" CF_UPDATE_REPO "/releases/download/"));
 	if (url.scheme() != QLatin1String("https") || url.host().toLower() != QLatin1String("github.com") ||
@@ -748,17 +773,28 @@ void Updater::cleanupStalePending()
 
 std::optional<CfVersion> Updater::rollbackVersion() const
 {
+	if (!rollbackAllowed(portable_)) {
+		return std::nullopt;
+	}
 	return rollbackTarget(recordedInstalledVersions(u8(installedDir_)), current_, rollbackMinimum());
 }
 
 bool Updater::rollbackOnlyBelowMinimum() const
 {
+	if (!rollbackAllowed(portable_)) {
+		return false;
+	}
 	const auto recorded = recordedInstalledVersions(u8(installedDir_));
 	return !rollbackTarget(recorded, current_, rollbackMinimum()) && rollbackTarget(recorded, current_);
 }
 
 void Updater::requestRollback()
 {
+	if (!rollbackAllowed(portable_)) {
+		setStatus(QStringLiteral("A portable copy does not roll back: unzip the earlier portable zip into a new folder "
+					 "and copy your config folder across."));
+		return;
+	}
 	const auto target = rollbackVersion();
 	if (!target) {
 		setStatus(rollbackOnlyBelowMinimum()
@@ -847,6 +883,9 @@ bool Updater::launchInstaller(const fs::path &exe, const CfVersion &target, bool
 
 bool Updater::installQueued() const
 {
+	if (exitInstall(portable_, false, true, true) == ExitInstall::None) {
+		return false; // final review I3: a portable copy starts no installer
+	}
 	if (rollbackTo_) {
 		return true;
 	}
@@ -872,9 +911,11 @@ void Updater::onExit()
 
 	const auto pending = loadPending(u8(pendingJson_));
 	const bool pendingNewer = pending && compareVersions(pending->version, current_) > 0;
-	switch (exitInstall(handoff_, rollbackTo_.has_value(), pendingNewer)) {
+	switch (exitInstall(portable_, handoff_, rollbackTo_.has_value(), pendingNewer)) {
 	case ExitInstall::None:
-		if (handoff_ && (rollbackTo_ || pendingNewer)) {
+		if (portable_ && (rollbackTo_ || pendingNewer)) {
+			blog(LOG_INFO, "[certifried-bridge] portable copy: no installer started at this exit");
+		} else if (handoff_ && (rollbackTo_ || pendingNewer)) {
 			// Review I1: Restart elevated is handing over to a new elevated copy right now; an installer started now would
 			// wait for that copy, close it and start the app unelevated. The update stays queued for a later exit (a rollback
 			// request is per session and must be asked for again).

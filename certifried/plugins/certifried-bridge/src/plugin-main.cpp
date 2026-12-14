@@ -1299,7 +1299,16 @@ bool obs_module_load(void)
 		return true;
 	}
 
-	g_updater = new cf::Updater(pluginDir, configRoot, *current);
+	// Final review I3: a portable copy checks and says so, but never runs Setup (which would install another copy).
+	g_updater = new cf::Updater(pluginDir, configRoot, *current, portableMode());
+	QObject::connect(g_updater, &cf::Updater::portableUpdateAvailable, g_updater,
+			 [](const QString &text) {
+				 try {
+					 showStartupNotice(text);
+				 } catch (...) {
+					 blog(LOG_WARNING, "[certifried-bridge] the portable update notice failed");
+				 }
+			 });
 	obs_frontend_add_tools_menu_item("CertiFried updates…", openUpdatesDialog, nullptr);
 	// Fix round 1 (Task 3.4 review I1), for the performance guard's "Restart elevated", Qt UI thread only (another thread
 	// gets queued=true and no hand-off; after EXIT, when the updater is gone, nothing is queued):

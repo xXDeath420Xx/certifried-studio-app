@@ -37,7 +37,7 @@ CertiFried Studio and the older CertiFried Studio app never run at the same time
 
 ### Portable copy
 
-Each release also has `CertiFried-Studio-<version>-Portable.zip`. It has the same Studio engine and performance guard as the installed app. Unzip it into a folder you can write to (not Program Files) and run `bin\64bit\certifried-studio.exe`. A portable copy keeps all of its settings in the `config` folder inside that folder, and changes nothing else on the PC. To move to a newer portable copy, unzip the new zip into a new folder and copy your `config` folder across.
+Each release also has `CertiFried-Studio-<version>-Portable.zip`. It has the same Studio engine and performance guard as the installed app. Unzip it into a folder you can write to (not Program Files) and run `bin\64bit\certifried-studio.exe`. A portable copy keeps all of its settings in the `config` folder inside that folder, and changes nothing else on the PC. A portable copy checks for updates and tells you when a newer version is out (**Tools > CertiFried updates…** shows it too), but it never installs anything: to move to a newer portable copy, download its `Portable.zip` from the releases page, unzip it into a new folder and copy your `config` folder across. It has no rollback either; keep the older folder if you may want to go back.
 
 ## The first run
 

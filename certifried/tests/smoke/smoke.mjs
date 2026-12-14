@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from '../../tools/measure/lib/obs-client.mjs';
-import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, guardFactsCheck, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck, wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck, parseProcessPaths, isUnder, appListenersCheck, engineGoneCheck, guardDockCheck, guardLiveSafetyCheck, guardLatestCheck, guardFrontendCheck, guardElevationCheck, diagnosticsCheck, handoffCheck, moduleNoticeCheck, veyraSourceCheck } from './lib/checks.mjs';
+import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, guardFactsCheck, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck, wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck, parseProcessPaths, isUnder, appListenersCheck, engineGoneCheck, guardDockCheck, guardLiveSafetyCheck, guardLatestCheck, guardFrontendCheck, guardElevationCheck, diagnosticsCheck, handoffCheck, moduleNoticeCheck, veyraSourceCheck, portableUpdaterCheck } from './lib/checks.mjs';
 import { prepareFixture, makePassword } from './lib/fixture.mjs';
 import { parseArgs, formatReport, attachCommand, smokeFileText } from './lib/report.mjs';
 
@@ -1220,6 +1220,11 @@ async function run(args) {
     const notice = log ? moduleNoticeCheck(readFileSync(log, 'utf8')) : { pass: false, detail: 'no log' };
     add('module-notice', notice.pass, notice.detail);
     console.log(`smoke: module-notice: ${notice.detail}`);
+
+    // portable-updater (final review I3): this portable copy's updater never downloads or starts Setup.
+    const portableUpd = log ? portableUpdaterCheck(readFileSync(log, 'utf8')) : { pass: false, detail: 'no log' };
+    add('portable-updater', portableUpd.pass, portableUpd.detail);
+    console.log(`smoke: portable-updater: ${portableUpd.detail}`);
 
     // veyra-source (Task 5.4): the header's size and 60 frames, then the status frame with every handle released, and
     // nothing logged by the source.

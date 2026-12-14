@@ -304,11 +304,42 @@ int main()
 
 		// Review I1: what the exit-time updater starts. Nothing during a Restart elevated hand-off (the update stays
 		// queued for a later exit); otherwise a requested rollback first, then a pending newer update.
-		CHECK(cf::exitInstall(false, true, true) == cf::ExitInstall::Rollback);
-		CHECK(cf::exitInstall(false, false, true) == cf::ExitInstall::Update);
-		CHECK(cf::exitInstall(false, false, false) == cf::ExitInstall::None);
-		CHECK(cf::exitInstall(true, true, true) == cf::ExitInstall::None);
-		CHECK(cf::exitInstall(true, false, true) == cf::ExitInstall::None);
+		CHECK(cf::exitInstall(false, false, true, true) == cf::ExitInstall::Rollback);
+		CHECK(cf::exitInstall(false, false, false, true) == cf::ExitInstall::Update);
+		CHECK(cf::exitInstall(false, false, false, false) == cf::ExitInstall::None);
+		CHECK(cf::exitInstall(false, true, true, true) == cf::ExitInstall::None);
+		CHECK(cf::exitInstall(false, true, false, true) == cf::ExitInstall::None);
+
+		// Final review I3: a portable copy never starts Setup at exit (no update, no rollback, whatever is queued),
+		// never downloads (notify only) and offers no rollback; an installed copy is unchanged.
+		for (const bool handoff : {false, true}) {
+			for (const bool rollback : {false, true}) {
+				for (const bool pending : {false, true}) {
+					CHECK(cf::exitInstall(true, handoff, rollback, pending) == cf::ExitInstall::None);
+				}
+			}
+		}
+		CHECK(cf::updateAction(true) == cf::UpdateAction::NotifyOnly);
+		CHECK(cf::updateAction(false) == cf::UpdateAction::Download);
+		CHECK(!cf::rollbackAllowed(true));
+		CHECK(cf::rollbackAllowed(false));
+		CHECK(cf::portableZipName(v6) == "CertiFried-Studio-33.0.3-cf.6-Portable.zip");
+		const std::string ptext = cf::portableUpdateText(v6, *parseVersion("33.0.3-cf.5"));
+		CHECK(ptext.find("33.0.3-cf.6 is available") != std::string::npos);
+		CHECK(ptext.find("CertiFried-Studio-33.0.3-cf.6-Portable.zip") != std::string::npos);
+		CHECK(ptext.find("releases page") != std::string::npos);
+		CHECK(ptext.find("Setup") == std::string::npos);
+		// The notice once per version; a newer version is said again.
+		cf::UpdaterSettings ps;
+		CHECK(cf::notifyPortable(ps, v6));
+		ps.portableNotified = v6;
+		CHECK(!cf::notifyPortable(ps, v6));
+		CHECK(cf::notifyPortable(ps, *parseVersion("33.0.3-cf.7")));
+		const fs::path portablePath = dir / "updater-portable.json";
+		CHECK(cf::saveSettings(portablePath.u8string(), ps));
+		const auto pback = cf::loadSettings(portablePath.u8string());
+		CHECK(pback.portableNotified && cf::compareVersions(*pback.portableNotified, v6) == 0);
+		CHECK(!cf::loadSettings((dir / "updater-declined-missing.json").u8string()).portableNotified);
 
 		// A declined version is not downloaded again by the automatic checks (no prompt at every exit); Check now may.
 		cf::UpdaterSettings s;
