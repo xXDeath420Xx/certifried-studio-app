@@ -53,3 +53,14 @@ test('user guide: says what the installer and uninstaller say', () => {
   // The one-time question about the older app.
   assert.match(guide, /\*\*Remove the older CertiFried Studio\?\*\*/);
 });
+
+test('user guide: the Veyra source says how to add and use it (Task 5.4)', () => {
+  const section = guide.slice(guide.indexOf('## The Veyra source'), guide.indexOf('## The older CertiFried Studio app'));
+  assert.doesNotMatch(section, /later beta|will explain|arrives/);
+  assert.match(section, /\*\*Veyra \(enhanced capture\)\*\*/);
+  assert.match(section, /\*\*Keep Veyra running when hidden\*\*/);
+  assert.match(section, /Install Veyra to use this/);
+  assert.match(section, /Not available on this PC/);
+  assert.match(section, /Veyra's window is open/);
+  assert.match(section, /different graphics card/);
+});

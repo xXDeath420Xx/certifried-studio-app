@@ -24,6 +24,7 @@ function fixture() {
     'obs-plugins/64bit/certifried-bridge.dll': 'dll',
     'obs-plugins/64bit/certifried-bridge.pdb': 'pdb',
     'obs-plugins/64bit/performance-guard.dll': 'dll',
+    'obs-plugins/64bit/veyra-source.dll': 'dll',
     'data/obs-studio/locale/en-US.ini': 'ini',
     'data/nested/certifried-manifest.json': '{}',
     'certifried-manifest.json': '{"version":"33.0.3-cf.14"}',
@@ -60,6 +61,7 @@ test('portableFileList: sorted, forward slashes, exclusions applied', () => {
       'data/obs-studio/locale/en-US.ini',
       'obs-plugins/64bit/certifried-bridge.dll',
       'obs-plugins/64bit/performance-guard.dll',
+      'obs-plugins/64bit/veyra-source.dll',
       'studio-engine/app/src/main/main.js',
       'studio-engine/node.exe',
     ]);
@@ -82,7 +84,7 @@ test('makePortable: zip holds the files plus an empty portable_mode.txt, no stag
     const r = makePortable({ packageDir: pkg, outDir: out });
     assert.equal(r.version, '33.0.3-cf.14');
     assert.equal(r.zipPath, join(out, 'CertiFried-Studio-33.0.3-cf.14-Portable.zip'));
-    assert.equal(r.fileCount, 11);
+    assert.equal(r.fileCount, 12);
     assert.deepEqual(readdirSync(out), ['CertiFried-Studio-33.0.3-cf.14-Portable.zip']);
     const x = join(root, 'extracted');
     mkdirSync(x);
@@ -99,6 +101,8 @@ test('makePortable: zip holds the files plus an empty portable_mode.txt, no stag
     assert.equal(readFileSync(join(x, 'studio-engine', 'app', 'src', 'main', 'main.js'), 'utf8'), 'js');
     assert.equal(readFileSync(join(x, 'obs-plugins', '64bit', 'performance-guard.dll'), 'utf8'), 'dll');
     assert.equal(readFileSync(join(x, 'obs-plugins', '64bit', 'certifried-bridge.dll'), 'utf8'), 'dll');
+    // Task 5.4: the Veyra source.
+    assert.equal(readFileSync(join(x, 'obs-plugins', '64bit', 'veyra-source.dll'), 'utf8'), 'dll');
     assert.equal(existsSync(join(x, 'obs-plugins', '64bit', 'certifried-bridge.pdb')), false);
     assert.equal(readFileSync(join(x, 'core', 'obs-websocket', 'obs-websocket.dll'), 'utf8'), 'dll');
     assert.equal(readFileSync(join(x, 'core', 'win-dshow', 'data', 'virtualcam-install.bat'), 'utf8'), 'bat');

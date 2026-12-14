@@ -110,7 +110,27 @@ Open **Tools > CertiFried updates…**.
 
 ## The Veyra source
 
-The Veyra source arrives in a later beta. It will show the picture from your own Veyra install directly in a scene, without the virtual camera in between. It will be optional and off until you add it, and it will only be offered when your graphics card supports it and the performance check says the PC has room for it. This section will explain how to set it up when it arrives.
+The Veyra source shows the picture from your own Veyra install directly in a scene, without the virtual camera in between. Veyra runs without its window, inside the app; it uses the Veyra install you already have, with its capture device, effects and presets. It is optional: nothing about Veyra runs until you add the source.
+
+**Adding it.** In a scene, click **+** and choose **Veyra (enhanced capture)**. When the source is shown (in the program, the preview or a projector), the app starts Veyra and its capture; you see Veyra's enhanced picture at the size Veyra makes it (for example 2560x1440). When the source is hidden, the capture stops 10 seconds later, and Veyra itself closes after 5 minutes unused, so showing it again is quick.
+
+**Its settings** (right-click the source, **Properties**):
+
+- **Capture device** and **Quality preset**: the devices and presets from your Veyra install. They fill in once Veyra runs. Leave them on **The device Veyra used last** and **Veyra's current effects** to use what you set in Veyra's own window. Changes are saved in Veyra's settings, so its window sees them too.
+- **Keep Veyra running when hidden**: off by default. Turn it on to have Veyra start with the app and keep capturing when the source is hidden.
+- **Stop Veyra after it is hidden for**: the 10 seconds above, if you want another delay.
+- **Veyra folder**: only needed when the app cannot find your Veyra install by itself (for example a portable copy that was never open while the app ran). Choose the folder that holds `Veyra.exe`.
+
+**When it cannot show a picture**, the source shows a dark frame with the reason in plain words, and the stream and recording carry on:
+
+- **Install Veyra to use this**: no Veyra install was found. The source's properties link to the official Veyra releases page.
+- **Veyra's window is open. Close it to use Veyra inside CertiFried Studio.**: the Veyra window holds the capture device. Close it, and the source starts by itself.
+- **Veyra is using a different graphics card than CertiFried Studio**: both must render on the same graphics card. Set the same card for both in **Windows Settings > System > Display > Graphics**.
+- **Veyra stopped**, or Veyra's own reason (for example a capture device that is unplugged). If Veyra stops unexpectedly, the app starts it again by itself and tells you only if that keeps happening.
+
+The source type is always in the list, but its properties say **Not available on this PC** when there is no Veyra install, or when your graphics card has no supported path (an NVIDIA RTX card with Veyra's NVIDIA runtimes, or an AMD or Intel card with FidelityFX or XeSS). When the Performance dock sees the graphics card already working at its limit, the properties warn that Veyra may cause dropped frames.
+
+**Sound.** The source shows the picture only. Veyra plays its capture device's sound itself, like its window does; route it in Windows' per-app sound settings (it appears as `veyra-headless.exe`).
 
 ## The older CertiFried Studio app
 

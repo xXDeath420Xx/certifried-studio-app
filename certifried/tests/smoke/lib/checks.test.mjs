@@ -9,6 +9,7 @@ import {
   parseProcessPaths, isUnder, isLoopbackAddress, appListenersCheck, engineGoneCheck,
   guardDockCheck, guardLiveSafetyCheck, guardLatestCheck, guardFrontendCheck,
   guardElevationCheck, diagnosticsCheck, handoffCheck, moduleNoticeCheck, MODULE_NOTICE_SMOKE,
+  veyraSourceCheck,
 } from './checks.mjs';
 
 test('isHybridMp4Header: ftyp at bytes 4-7', () => {
@@ -642,4 +643,21 @@ test('moduleNoticeCheck: exactly one notice line, for the fixture scene and the 
   assert.match(moduleNoticeCheck([line, line].join('\n')).detail, /2 notice lines, expected one/);
   const other = '18:01:03.000: [performance-guard] module notice: Scene \'Scene\' uses Other, which is turned off. Turn it back on in Tools \u2192 Plugin Manager.';
   assert.match(moduleNoticeCheck(other).detail, /unexpected notice/);
+});
+
+test('veyraSourceCheck: the header size, 60 frames, then the status frame with every handle released and no warning (Task 5.4)', () => {
+  const running = { name: 'Veyra', width: 320, height: 180, framesCopied: 75, display: 'frame', verdict: 'ready', openObjects: 5 };
+  const stopped = { name: 'Veyra', width: 320, height: 180, framesCopied: 80, display: 'status', verdict: 'producer-gone', openObjects: 0, text: 'Veyra stopped' };
+  const log = '12:00:00.000: [veyra-source] smoke: vendor certifried-veyra-smoke registered (CF_SMOKE=1)\n12:00:01.000: other line';
+  const ok = veyraSourceCheck({ running, stopped, log, width: 320, height: 180 });
+  assert.equal(ok.pass, true, ok.detail);
+  assert.match(veyraSourceCheck({ running: { ...running, width: 1920 }, stopped, log, width: 320, height: 180 }).detail, /size 1920x180/);
+  assert.match(veyraSourceCheck({ running: { ...running, framesCopied: 59 }, stopped, log, width: 320, height: 180 }).detail, /59 frames/);
+  assert.match(veyraSourceCheck({ running: { ...running, display: 'status' }, stopped, log, width: 320, height: 180 }).detail, /not showing frames/);
+  assert.match(veyraSourceCheck({ running, stopped: { ...stopped, openObjects: 1 }, log, width: 320, height: 180 }).detail, /1 shared object/);
+  assert.match(veyraSourceCheck({ running, stopped: { ...stopped, display: 'last-frame' }, log, width: 320, height: 180 }).detail, /status frame/);
+  assert.match(veyraSourceCheck({ running, stopped: { ...stopped, text: '' }, log, width: 320, height: 180 }).detail, /no status text/);
+  assert.match(veyraSourceCheck({ running: null, stopped, log, width: 320, height: 180 }).detail, /no source/);
+  const bad = log + '\n12:00:02.000: [veyra-source] a control round failed';
+  assert.match(veyraSourceCheck({ running, stopped, log: bad, width: 320, height: 180 }).detail, /a control round failed/);
 });

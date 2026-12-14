@@ -98,16 +98,17 @@ inline bool samePath(const std::wstring &a, const std::wstring &b)
 						  static_cast<int>(y.size()), TRUE) == CSTR_EQUAL;
 }
 
-// The app's own modules: the app's two in <app>\obs-plugins\64bit.
+// The app's own modules in <app>\obs-plugins\64bit (Task 5.4 added the Veyra source).
 inline const std::vector<std::wstring> &bundledOwnModules()
 {
-	static const std::vector<std::wstring> names = {L"certifried-bridge.dll", L"performance-guard.dll"};
+	static const std::vector<std::wstring> names = {L"certifried-bridge.dll", L"performance-guard.dll",
+							L"veyra-source.dll"};
 	return names;
 }
 
 // Task 4.4a: a module the app ships (the package's), as opposed to a third-party one. Shipped are every core module
 // (<app>\core\<name>\, the official zip's: libobs loads only the names on its compiled list from there) and the app's
-// own two in <app>\obs-plugins\64bit (bundledOwnModules). Everything else is third-party: <app>\plugins\ (where a
+// own in <app>\obs-plugins\64bit (bundledOwnModules). Everything else is third-party: <app>\plugins\ (where a
 // portable copy loads plugins from, and where the first-run wizard copies OBS Studio's plugins for it),
 // C:\ProgramData\obs-studio\plugins, any other DLL in <app>\obs-plugins\64bit, and any other folder. `full` is an
 // absolute path (absoluteFrom); an empty or relative appDir ships nothing.

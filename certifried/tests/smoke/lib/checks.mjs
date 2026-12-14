@@ -604,3 +604,20 @@ export function moduleNoticeCheck(text) {
   if (notices.length > 1) return { pass: false, detail: `${notices.length} notice lines, expected one` };
   return { pass: true, detail: notices[0] };
 }
+
+// Task 5.4: the "Veyra (enhanced capture)" source against the test producer (certifried-veyra-smoke vendor answers).
+// running: the source's entry while the producer published; stopped: after the producer was killed mid-frame.
+// The source must have the header's size, have copied 60 frames and show them; then show the status frame with
+// plain text and every shared object released; and log nothing but its vendor line.
+export function veyraSourceCheck({ running, stopped, log, width, height }) {
+  if (!running || !stopped) return { pass: false, detail: 'no source in the vendor answer' };
+  if (running.width !== width || running.height !== height) return { pass: false, detail: `size ${running.width}x${running.height}, header ${width}x${height}` };
+  if (!(running.framesCopied >= 60)) return { pass: false, detail: `only ${running.framesCopied} frames copied` };
+  if (running.display !== 'frame') return { pass: false, detail: `not showing frames (${running.display}, ${running.verdict})` };
+  if (stopped.display !== 'status') return { pass: false, detail: `no status frame after the producer died (${stopped.display}, ${stopped.verdict})` };
+  if (stopped.openObjects !== 0) return { pass: false, detail: `${stopped.openObjects} shared object(s) still open after the producer died` };
+  if (!stopped.text) return { pass: false, detail: 'no status text on the status frame' };
+  const stray = String(log ?? '').split(/\r?\n/).filter((l) => l.includes('[veyra-source]') && !l.includes('smoke: vendor certifried-veyra-smoke registered'));
+  if (stray.length) return { pass: false, detail: `logged: ${stray[0].slice(0, 200)}` };
+  return { pass: true, detail: `${running.width}x${running.height}, ${running.framesCopied} frames, then "${stopped.text}" with no handle open` };
+}

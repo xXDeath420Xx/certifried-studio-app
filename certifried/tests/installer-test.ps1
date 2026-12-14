@@ -420,6 +420,8 @@ foreach ($f in @('streamdeck\com.certifried.studio.streamDeckPlugin', 'loupedeck
 foreach ($f in @('veyra-headless.exe', 'LICENSE', 'SOURCE.txt')) {
     Check (Test-Path -LiteralPath (Join-Path $AppDir "veyra-headless\$f") -PathType Leaf) "install 1: veyra-headless\$f installed (Task 5.3)"
 }
+# Task 5.4: the "Veyra (enhanced capture)" source.
+Check (Test-Path -LiteralPath (Join-Path $AppDir 'obs-plugins\64bit\veyra-source.dll') -PathType Leaf) "install 1: obs-plugins\64bit\veyra-source.dll installed (Task 5.4)"
 
 # processes running from the installed studio-engine folder (the engine's node.exe and the helpers it starts). Windows
 # reports a process's path as it was started, so the folder's 8.3 short form counts too.

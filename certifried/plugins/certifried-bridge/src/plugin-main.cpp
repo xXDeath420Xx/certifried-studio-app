@@ -7,7 +7,8 @@
 // PC feedback tones, played natively on the chosen Windows output device (Task 2.10, audio/sound-player.hpp); and
 // obs-websocket's config.json, the server on with a password, 127.0.0.1 only unless the person allows other devices
 // (Task 2.11, services/ws-config.hpp; rules W01, W02); and the first-run wizard (Task 4.1, firstrun/wizard.hpp; rule
-// F01).
+// F01); and headless Veyra, supervised for the "Veyra (enhanced capture)" sources (Task 5.4, veyra/veyra-host.hpp;
+// proc handlers certifried_veyra_ensure and certifried_veyra_info).
 
 #include "audio/mic-tap.hpp"
 #include "audio/sound-player.hpp"
@@ -36,6 +37,7 @@
 #include "updater/updater.hpp"
 #include "updater/updates-dialog.hpp"
 #include "updater/version.hpp"
+#include "veyra/veyra-host.hpp"
 
 #include "path-rules.hpp" // certifried/shared (Task 3.4)
 
@@ -114,6 +116,12 @@ std::shared_ptr<cf::DockSmokeState> g_smoke; // CF_SMOKE=1 only
 // The CertiFried dock pages found in this app's own user.ini ExtraBrowserDocks at start (their addresses hold a dock
 // key; memory only). Studio asks for them (docks.imported) and names the ones it took (docks.importDone).
 std::vector<cf::ServerDock> g_importedDocks;
+
+// Task 5.4: headless Veyra's supervisor, made in obs_module_load. Never deleted (the Veyra sources' worker threads may
+// still call its procs while OBS shuts down); stop() at OBS_FRONTEND_EVENT_EXIT ends the child and makes every later
+// call answer "off".
+cf::veyra::VeyraHost *g_veyra = nullptr;
+void stopVeyraHost();
 
 // Task 2.8. Made in startEngine (prompts, hotkeys) and obs_module_load (the link pipe). Qt thread only, except that
 // the hotkeys and the pipe call back from their own threads (through onUi).
@@ -918,6 +926,9 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 		if (g_prompts) {
 			g_prompts->closeAll();
 		}
+		// Task 5.4: headless Veyra ends before the updater too (it replaces <app>\veyra-headless). At most ~3.5 s, and
+		// only when it runs.
+		stopVeyraHost();
 		// Before the updater: an update started at exit replaces studio-engine's files.
 		stopEngine(cf::Supervisor::kQuitGrace);
 		g_prompts.reset();
@@ -1018,6 +1029,72 @@ bool resolvePaths(fs::path &pluginDir, fs::path &configRoot)
 	return !ec;
 }
 
+// Task 5.4: the Veyra sources' procs (plugins/veyra-source). Any thread; they never wait on the child.
+//   void certifried_veyra_ensure(in string folder, out string json): a source wants Veyra now (starts it if needed);
+//     json is veyra-rules.hpp hostJson, with port, session and token once it is ready. Never log it.
+//   void certifried_veyra_info(in string folder, out string json): the same without wanting Veyra, port or token.
+// folder: the source's "Veyra folder" setting (UTF-8, may be empty).
+std::string procFolder(calldata_t *cd)
+{
+	const char *folder = calldata_string(cd, "folder");
+	if (!folder) {
+		return {};
+	}
+	const std::size_t n = strnlen(folder, 2049);
+	return n > 2048 ? std::string() : std::string(folder, n);
+}
+
+void procVeyraEnsure(void *, calldata_t *cd)
+{
+	try {
+		const std::string json = g_veyra ? g_veyra->ensure(procFolder(cd)) : std::string(R"({"state":"off"})");
+		calldata_set_string(cd, "json", json.c_str());
+	} catch (...) {
+		calldata_set_string(cd, "json", R"({"state":"failed","text":"Veyra could not be started."})");
+	}
+}
+
+void procVeyraInfo(void *, calldata_t *cd)
+{
+	try {
+		const std::string json = g_veyra ? g_veyra->info(procFolder(cd)) : std::string(R"({"state":"off"})");
+		calldata_set_string(cd, "json", json.c_str());
+	} catch (...) {
+		calldata_set_string(cd, "json", R"({"state":"failed"})");
+	}
+}
+
+void startVeyraHost()
+{
+	cf::veyra::HostConfig cfg;
+	cfg.appDir = fs::path(appExe()).parent_path().parent_path().parent_path();
+	cfg.exe = cfg.appDir / L"veyra-headless" / L"veyra-headless.exe";
+	if (!g_pluginDir.empty()) {
+		cfg.memoryFile = g_pluginDir / L"veyra-install.txt";
+	}
+	cfg.parentPid = GetCurrentProcessId();
+	cf::veyra::HostCallbacks cb;
+	cb.log = [](const std::string &line) {
+		blog(LOG_INFO, "[certifried-bridge] %s", line.c_str());
+	};
+	cb.notice = [](const std::string &text) {
+		const QString t = QString::fromStdString(text);
+		onUi([t]() { showNotice(QStringLiteral("CertiFried Studio"), t); });
+	};
+	g_veyra = new cf::veyra::VeyraHost(std::move(cfg), std::move(cb));
+	proc_handler_add(obs_get_proc_handler(), "void certifried_veyra_ensure(in string folder, out string json)",
+			 procVeyraEnsure, nullptr);
+	proc_handler_add(obs_get_proc_handler(), "void certifried_veyra_info(in string folder, out string json)",
+			 procVeyraInfo, nullptr);
+}
+
+void stopVeyraHost()
+{
+	if (g_veyra) {
+		g_veyra->stop();
+	}
+}
+
 } // namespace
 
 bool obs_module_load(void)
@@ -1041,6 +1118,10 @@ bool obs_module_load(void)
 		g_pluginDir = g_configRoot / L"plugin_config" / L"certifried-bridge";
 	}
 	obs_frontend_add_event_callback(onFrontendEvent, nullptr);
+
+	// Task 5.4: before any scene is loaded (a Veyra source may ask for Veyra as its scene loads). Nothing starts until
+	// a source asks.
+	startVeyraHost();
 
 	// Task 4.1: the first-run wizard's proc (rule F01 calls it in OBSInit), and what the last run left for this start
 	// (OBS Studio's browser dock profile, before OBS starts the browser).
@@ -1299,6 +1380,7 @@ void obs_module_unload(void)
 	(void)g_prompts.release();
 	// Normally already stopped at OBS_FRONTEND_EVENT_EXIT. If that never came, close the job now.
 	stopEngine(std::chrono::milliseconds(0));
+	stopVeyraHost();
 	// The Updater is deleted on OBS_FRONTEND_EVENT_EXIT while Qt is still running. If that event
 	// never came, it is left alone: deleting Qt objects after the application is gone is unsafe.
 }

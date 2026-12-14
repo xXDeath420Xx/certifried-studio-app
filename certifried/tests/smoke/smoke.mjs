@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // End-to-end smoke test of the packaged app. Usage:
-//   node certifried/tests/smoke/smoke.mjs --package out/package [--attach-to-release vX.Y.Z]
+//   node certifried/tests/smoke/smoke.mjs --package out/package [--attach-to-release vX.Y.Z] [--veyra-producer <exe>]
 // Always runs on a temp copy of the package (config/ gets the websocket password and portable_mode.txt
 // would change the package's behaviour), so the package dir stays clean and shippable.
 // Exits 0 when every check passes, 1 otherwise. Prints "PASS|FAIL <name>" per check and "RESULT PASS|FAIL".
@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectObs } from '../../tools/measure/lib/obs-client.mjs';
-import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, guardFactsCheck, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck, wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck, parseProcessPaths, isUnder, appListenersCheck, engineGoneCheck, guardDockCheck, guardLiveSafetyCheck, guardLatestCheck, guardFrontendCheck, guardElevationCheck, diagnosticsCheck, handoffCheck, moduleNoticeCheck } from './lib/checks.mjs';
+import { isHybridMp4Header, parseNetConnections, nonLoopback, checkLog, titleOk, parseAllowList, isNotReady, engineReadies, parseProcessInfo, htmlTitle, guardFactsCheck, dockCheck, trayCheck, serverDocksCheck, vendorList, scanSecrets, localDocksCheck, shortcutCheck, linkCopyCheck, micTapCheck, soundCheck, parseProcessList, engineJobCheck, wsConfigReady, listenersCheck, wsPasswordCheck, refusalCheck, parseProcessPaths, isUnder, appListenersCheck, engineGoneCheck, guardDockCheck, guardLiveSafetyCheck, guardLatestCheck, guardFrontendCheck, guardElevationCheck, diagnosticsCheck, handoffCheck, moduleNoticeCheck, veyraSourceCheck } from './lib/checks.mjs';
 import { prepareFixture, makePassword } from './lib/fixture.mjs';
 import { parseArgs, formatReport, attachCommand, smokeFileText } from './lib/report.mjs';
 
@@ -250,6 +250,46 @@ async function engineJobSmoke(client, child, logsDir) {
     return { steps };
   } finally {
     if (pingPid) { try { process.kill(pingPid); } catch { /* already gone */ } }
+  }
+}
+
+// Task 5.4: the "Veyra (enhanced capture)" source against the test producer (cf-veyra-test-producer, built with the
+// plugin tests). The app was started with CF_SMOKE_VEYRA_SESSION=<session>, so the source reads that session's shared
+// objects directly (no bridge, no headless Veyra). The source goes into the program scene; once it has rendered, the
+// veyra-source vendor names OBS's adapter and the producer starts on it (320x180 at 60 fps). Then the producer is
+// killed mid-frame. Returns the source's vendor entries while frames flowed and after the kill.
+const VEYRA_SMOKE_SIZE = { width: 320, height: 180 };
+async function veyraSourceSmoke(client, producerExe, session) {
+  const name = 'Smoke Veyra';
+  const vendor = async () => (await client.request('CallVendorRequest', { vendorName: 'certifried-veyra-smoke', requestType: 'state', requestData: {} }))?.responseData ?? {};
+  const entry = (st) => (Array.isArray(st.sources) ? st.sources.find((x) => x.name === name) : null) ?? null;
+  const until = async (want, ms) => {
+    let last = {};
+    const t0 = Date.now();
+    for (;;) {
+      try { last = await vendor(); } catch (e) { last = { error: e.message }; }
+      if (want(last) || Date.now() - t0 > ms) return last;
+      await sleep(250);
+    }
+  };
+  const { currentProgramSceneName: scene } = await client.request('GetCurrentProgramScene');
+  await client.request('CreateInput', { sceneName: scene, inputName: name, inputKind: 'certifried_veyra_source', inputSettings: {}, sceneItemEnabled: true });
+  let producer = null;
+  try {
+    const st = await until((x) => x.adapterLow || x.adapterHigh, 10000);
+    if (!st.adapterLow && !st.adapterHigh) return { running: null, stopped: null, detail: 'the source never rendered (no adapter)' };
+    const luid = `${(st.adapterLow >>> 0).toString(16)}:${(st.adapterHigh >>> 0).toString(16)}`;
+    producer = spawn(producerExe, ['--session', session, '--width', String(VEYRA_SMOKE_SIZE.width), '--height', String(VEYRA_SMOKE_SIZE.height), '--fps', '60', '--adapter-luid', luid], { stdio: 'ignore', windowsHide: true });
+    const producerExit = new Promise((r) => { producer.once('exit', r); producer.once('error', r); });
+    const live = await until((x) => { const e = entry(x); return e && e.framesCopied >= 60 && e.display === 'frame'; }, 20000);
+    const running = entry(live);
+    producer.kill(); // TerminateProcess: the producer dies mid-frame
+    await producerExit;
+    const after = await until((x) => { const e = entry(x); return e && e.display === 'status' && e.openObjects === 0; }, 8000);
+    return { running, stopped: entry(after) };
+  } finally {
+    if (producer && producer.exitCode === null) producer.kill();
+    try { await client.request('RemoveInput', { inputName: name }); } catch { /* reported by the check */ }
   }
 }
 
@@ -903,9 +943,12 @@ async function run(args) {
     }
 
     // CF_SMOKE=1: the bridge registers its smoke vendor (certifried-smoke); a normal start never has it.
+    // Task 5.4: CF_SMOKE_VEYRA_SESSION points the Veyra source at the test producer's session (CF_SMOKE=1 only).
     let secretHashes = new Set();
     let localKey = null;
-    const child = spawn(exe, ['--multi', '--profile', 'Smoke', '--collection', 'Smoke'], { cwd: binDir, stdio: 'ignore', windowsHide: false, env: { ...process.env, CF_SMOKE: '1' } });
+    const veyraSession = randomBytes(8).toString('hex');
+    let veyraResult = null;
+    const child = spawn(exe, ['--multi', '--profile', 'Smoke', '--collection', 'Smoke'], { cwd: binDir, stdio: 'ignore', windowsHide: false, env: { ...process.env, CF_SMOKE: '1', CF_SMOKE_VEYRA_SESSION: veyraSession } });
     let spawnError = null;
     child.on('error', (e) => { spawnError = e; });
     const exited = new Promise((r) => { child.once('exit', r); child.once('error', r); });
@@ -1069,6 +1112,13 @@ async function run(args) {
           add('engine-job', r.pass, r.detail);
           console.log(`smoke: engine-job: ${r.detail}`);
         } catch (e) { add('engine-job', false, e.message); }
+        // veyra-source (Task 5.4): only with --veyra-producer (the test producer exe from the plugin tests' build).
+        if (args.veyraProducer) {
+          try {
+            veyraResult = await veyraSourceSmoke(client, resolve(args.veyraProducer), veyraSession);
+            console.log(`smoke: veyra-source: running=${JSON.stringify(veyraResult.running)} stopped=${JSON.stringify(veyraResult.stopped)}`);
+          } catch (e) { veyraResult = { running: null, stopped: null, detail: e.message }; }
+        }
         // diagnostics (Task 3.4): Help > Create diagnostics file, with planted secrets that must not be in the zip.
         try {
           const r = await diagnosticsSmoke(client, configRoot, wsConfig?.password ?? '');
@@ -1170,6 +1220,16 @@ async function run(args) {
     const notice = log ? moduleNoticeCheck(readFileSync(log, 'utf8')) : { pass: false, detail: 'no log' };
     add('module-notice', notice.pass, notice.detail);
     console.log(`smoke: module-notice: ${notice.detail}`);
+
+    // veyra-source (Task 5.4): the header's size and 60 frames, then the status frame with every handle released, and
+    // nothing logged by the source.
+    if (args.veyraProducer) {
+      const r = veyraResult?.detail && !veyraResult.running
+        ? { pass: false, detail: veyraResult.detail }
+        : veyraSourceCheck({ running: veyraResult?.running, stopped: veyraResult?.stopped, log: log ? readFileSync(log, 'utf8') : '', ...VEYRA_SMOKE_SIZE });
+      add('veyra-source', r.pass, r.detail);
+      console.log(`smoke: veyra-source: ${r.detail}`);
+    }
 
     // 24 refused-electron-mutex, 25 refused-electron-process (Task 2.11; rules M01, M02), after the app has gone.
     for (const [name, blocker] of [

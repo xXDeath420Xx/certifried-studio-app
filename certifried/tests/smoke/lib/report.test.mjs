@@ -4,7 +4,11 @@ import { parseArgs, formatReport, attachCommand, smokeFileText } from './report.
 
 test('parseArgs: package required', () => {
   assert.throws(() => parseArgs([]), /--package/);
-  assert.deepEqual(parseArgs(['--package', 'out/package']), { packageDir: 'out/package', attachTo: null });
+  assert.deepEqual(parseArgs(['--package', 'out/package']), { packageDir: 'out/package', attachTo: null, veyraProducer: null });
+});
+test('parseArgs: --veyra-producer names the test producer exe (Task 5.4)', () => {
+  assert.equal(parseArgs(['--package', 'p', '--veyra-producer', 'b/cf-veyra-test-producer.exe']).veyraProducer, 'b/cf-veyra-test-producer.exe');
+  assert.throws(() => parseArgs(['--package', 'p', '--veyra-producer']), /--veyra-producer/);
 });
 test('parseArgs: attach-to-release and scratch', () => {
   const a = parseArgs(['--package', 'p', '--attach-to-release', 'v1.2.3', '--scratch']);

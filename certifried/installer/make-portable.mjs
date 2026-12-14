@@ -25,6 +25,7 @@ export const PORTABLE_REQUIRED = [
   'studio-engine/app/',
   'obs-plugins/64bit/certifried-bridge.dll',
   'obs-plugins/64bit/performance-guard.dll',
+  'obs-plugins/64bit/veyra-source.dll',
 ];
 
 // The PORTABLE_REQUIRED entries missing from the package folder pkg.

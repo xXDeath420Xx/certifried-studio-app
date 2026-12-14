@@ -11,7 +11,9 @@ set_target_properties(certifried-bridge-tests PROPERTIES FOLDER certifried/tests
 # firstrun-rules (Task 4.1): the first-run wizard's plugin choice, MP4 detection, script paths, backups and parsers;
 # firstrun-files: its backup, OBS settings copy, browser profile, plugin copy and close-time plan on folders in %TEMP%.
 # retire-rules (Task 4.3): when the app offers to remove the older Electron Studio, and its uninstall entry's shape.
-set(_cf_tests version releases update-store detached-start frame backoff host-link engine-config shell-rules dock-rules tray-rules accelerator service-rules resampler mic-rules tones sound-rules run-script ws-config app-exclusion scrub zip diagnostics firstrun-rules firstrun-files retire-rules)
+# veyra-rules (Task 5.4): finding the person's Veyra install, veyra-headless.exe's command line, environment and ready
+# line, and when the bridge keeps it running.
+set(_cf_tests version releases update-store detached-start frame backoff host-link engine-config shell-rules dock-rules tray-rules accelerator service-rules resampler mic-rules tones sound-rules run-script ws-config app-exclusion scrub zip diagnostics firstrun-rules firstrun-files retire-rules veyra-rules)
 foreach(test_name IN LISTS _cf_tests)
   set(test_target "certifried-test-${test_name}")
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test-${test_name}.cpp")
@@ -79,4 +81,24 @@ set_tests_properties(
   PROPERTIES
     ENVIRONMENT_MODIFICATION
       "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt::Core>;PATH=path_list_prepend:$<TARGET_FILE_DIR:FFmpeg::avcodec>"
+)
+
+# The bridge's supervision of headless Veyra (Task 5.4, src/veyra/veyra-host.cpp) with a fake veyra-headless.exe that
+# keeps the exe's launch contract (arguments, token on stdin, ready line, a token-checked control server).
+add_executable(cf-fake-veyra-headless WIN32 fake-headless.cpp)
+target_link_libraries(cf-fake-veyra-headless PRIVATE ws2_32 shell32)
+set_target_properties(cf-fake-veyra-headless PROPERTIES FOLDER certifried/tests)
+add_executable(certifried-test-veyra-host veyra-host-test.cpp check.hpp)
+target_link_libraries(certifried-test-veyra-host PRIVATE certifried-bridge-core)
+target_compile_definitions(
+  certifried-test-veyra-host
+  PRIVATE CF_FAKE_HEADLESS=L"$<TARGET_FILE:cf-fake-veyra-headless>"
+)
+add_dependencies(certifried-test-veyra-host cf-fake-veyra-headless)
+set_target_properties(certifried-test-veyra-host PROPERTIES FOLDER certifried/tests)
+add_dependencies(certifried-bridge-tests certifried-test-veyra-host)
+add_test(NAME certifried-veyra-host COMMAND certifried-test-veyra-host)
+set_tests_properties(
+  certifried-veyra-host
+  PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt::Core>"
 )

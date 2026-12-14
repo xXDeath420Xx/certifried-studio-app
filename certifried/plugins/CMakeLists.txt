@@ -23,3 +23,4 @@ endif()
 
 add_subdirectory(certifried-bridge)
 add_subdirectory(performance-guard)
+add_subdirectory(veyra-source)

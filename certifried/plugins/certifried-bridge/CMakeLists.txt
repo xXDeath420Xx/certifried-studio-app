@@ -70,6 +70,11 @@ target_sources(
     src/updater/update-store.hpp
     src/updater/version.cpp
     src/updater/version.hpp
+    src/veyra/veyra-host.cpp
+    src/veyra/veyra-host.hpp
+    src/veyra/veyra-rules.cpp
+    src/veyra/veyra-rules.hpp
+    ../../shared/loopback-http.hpp
 )
 target_include_directories(certifried-bridge-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 # certifried/shared: path-rules.hpp (Task 3.4), shared with the performance guard.
@@ -87,6 +92,9 @@ target_link_libraries(certifried-bridge-core PUBLIC Qt::Core nlohmann_json::nloh
 # ws-config's password generator (BCryptGenRandom); the diagnostics file (Task 3.4): Studio's secrets opened only to be
 # removed (crypt32 DPAPI, bcrypt AES-GCM), the graphics cards (dxgi), the Desktop folder (shell32, ole32).
 target_link_libraries(certifried-bridge-core PRIVATE bcrypt crypt32 dxgi shell32 ole32 advapi32)
+# Task 5.4: headless Veyra's supervisor (src/veyra/veyra-host.hpp) asks it to quit over its control API
+# (certifried/shared/loopback-http.hpp, Winsock).
+target_link_libraries(certifried-bridge-core PUBLIC ws2_32)
 set_target_properties(certifried-bridge-core PROPERTIES FOLDER certifried)
 
 # The plugin itself.

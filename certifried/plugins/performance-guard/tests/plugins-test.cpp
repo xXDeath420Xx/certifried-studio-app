@@ -47,6 +47,7 @@ static void paths()
 	const std::wstring exeDir = app + L"\\bin\\64bit";
 	CHECK(!moduleIsThirdParty(L"../../obs-plugins/64bit/certifried-bridge.dll", exeDir, app));
 	CHECK(!moduleIsThirdParty(L"..\\..\\obs-plugins\\64bit\\Performance-Guard.dll", exeDir, app));
+	CHECK(!moduleIsThirdParty(L"../../obs-plugins/64bit/veyra-source.dll", exeDir, app)); // Task 5.4
 	CHECK(!moduleIsThirdParty(L"../../core/obs-ffmpeg/obs-ffmpeg.dll", exeDir, app));
 	CHECK(!moduleIsThirdParty(app + L"\\core\\win-capture\\win-capture.dll", exeDir, app));
 	CHECK(moduleIsThirdParty(L"C:/ProgramData/obs-studio/plugins/obs-ndi/bin/64bit/obs-ndi.dll", exeDir, app));

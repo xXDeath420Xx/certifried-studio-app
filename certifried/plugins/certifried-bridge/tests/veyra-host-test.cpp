@@ -1,0 +1,271 @@
+// veyra-host (Task 5.4): the bridge's supervision of veyra-headless.exe, with cf-fake-veyra-headless in its place: no
+// exe / no install answers, the exact arguments it gets (the Veyra window's own profile, the install's current version
+// folder, the app's pid), the token on stdin and in the ready answer only, VEYRA_TEST_* kept out of its environment,
+// restarts with backoff and one notice after 3 failures, a broken ready line, the idle quit, info() never starting it,
+// and stop() ending even a child that ignores /quit (its job is closed).
+
+#include "loopback-http.hpp"
+
+#include "veyra/veyra-host.hpp"
+
+#include "check.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <windows.h>
+
+#include <atomic>
+#include <fstream>
+#include <string>
+
+using namespace cf::veyra;
+using nlohmann::json;
+namespace fs = std::filesystem;
+
+namespace {
+
+void writeFile(const fs::path &p, const std::string &text)
+{
+	fs::create_directories(p.parent_path());
+	std::ofstream(p, std::ios::binary) << text;
+}
+
+struct Fixture {
+	fs::path base, root, app;
+	std::string version = "2.2.2-3d842f21f325";
+	Fixture()
+	{
+		wchar_t tmp[MAX_PATH];
+		GetTempPathW(MAX_PATH, tmp);
+		base = fs::path(tmp) / (L"cf-veyra-host-" + std::to_wstring(GetCurrentProcessId()));
+		std::error_code ec;
+		fs::remove_all(base, ec);
+		root = base / L"Veyra Portable";
+		app = base / L"CertiFried Studio App";
+		writeFile(root / L"portable-package.txt", "VEYRA_PORTABLE_V1\nNVIDIA\n");
+		writeFile(root / L"current-version.txt", version + "\n\n");
+		writeFile(root / L"versions" / version / L"runtime" / L"config" / L"ngx-local.json", "{}");
+		writeFile(root / L"versions" / version / L"runtime" / L"experimental" / L"nvngx_dlss.dll", "x");
+		fs::create_directories(app);
+	}
+	~Fixture()
+	{
+		std::error_code ec;
+		fs::remove_all(base, ec);
+	}
+	std::string folder() const { return root.u8string(); }
+	HostConfig config(const fs::path &exe) const
+	{
+		HostConfig c;
+		c.exe = exe;
+		c.appDir = app;
+		c.memoryFile = base / L"veyra-install.txt";
+		c.onlyNamedFolders = true;
+		c.wantedFor = std::chrono::milliseconds(1500);
+		c.idleQuit = std::chrono::milliseconds(2500);
+		c.readyTimeout = std::chrono::milliseconds(3000);
+		c.quitGrace = std::chrono::milliseconds(1000);
+		return c;
+	}
+};
+
+json parse(const std::string &s)
+{
+	return json::parse(s, nullptr, false);
+}
+
+// Calls ensure() every 100 ms (a source that wants Veyra) until `done` or `ms` pass.
+template<class F> json ensureUntil(VeyraHost &host, const std::string &folder, F done, DWORD ms)
+{
+	json j;
+	const ULONGLONG until = GetTickCount64() + ms;
+	do {
+		j = parse(host.ensure(folder));
+		if (done(j)) {
+			return j;
+		}
+		Sleep(100);
+	} while (GetTickCount64() < until);
+	return j;
+}
+
+bool processEnds(uint32_t pid, DWORD ms)
+{
+	if (!pid) {
+		return true;
+	}
+	HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid);
+	if (!h) {
+		return true;
+	}
+	const bool ended = WaitForSingleObject(h, ms) == WAIT_OBJECT_0;
+	CloseHandle(h);
+	return ended;
+}
+
+void setMode(const wchar_t *mode)
+{
+	SetEnvironmentVariableW(L"CF_FAKE_HEADLESS_MODE", mode);
+}
+
+void noExeNoInstall(const Fixture &f)
+{
+	setMode(nullptr);
+	{
+		VeyraHost host(f.config(f.app / L"missing.exe"), {});
+		const json j = ensureUntil(host, f.folder(), [](const json &x) { return x["state"] == "no_exe"; }, 3000);
+		CHECK(j["state"] == "no_exe");
+		CHECK(host.starts() == 0);
+	}
+	{
+		VeyraHost host(f.config(CF_FAKE_HEADLESS), {});
+		const json j = ensureUntil(host, "", [](const json &x) { return x["state"] == "no_install"; }, 3000);
+		CHECK(j["state"] == "no_install");
+		CHECK(j["install"]["found"] == false);
+		CHECK(host.starts() == 0);
+		// info() names the install without starting anything.
+		const json i = parse(host.info(f.folder()));
+		CHECK(i["install"]["found"] == true && i["install"]["nvidia"] == true && i["install"]["amd"] == false);
+		CHECK(!i.contains("token"));
+	}
+	{
+		VeyraHost host(f.config(CF_FAKE_HEADLESS), {});
+		const json i = parse(host.info(f.folder()));
+		CHECK(i["state"] == "off");
+		Sleep(1500);
+		CHECK(host.starts() == 0);
+	}
+}
+
+void startsWithTheRightArguments(const Fixture &f)
+{
+	setMode(nullptr);
+	SetEnvironmentVariableW(L"VEYRA_TEST_ALLOW_WARP", L"1");
+	SetEnvironmentVariableW(L"veyra_test_headless_replay", L"x.mkv");
+	std::vector<std::string> lines;
+	HostCallbacks cb;
+	std::mutex m;
+	cb.log = [&](const std::string &l) {
+		std::lock_guard<std::mutex> lock(m);
+		lines.push_back(l);
+	};
+	VeyraHost host(f.config(CF_FAKE_HEADLESS), cb);
+	const json j = ensureUntil(host, f.folder(), [](const json &x) { return x["state"] == "ready"; }, 8000);
+	CHECK(j["state"] == "ready");
+	CHECK(j["port"].is_number_integer() && j["port"].get<int>() > 0);
+	CHECK(j["session"].is_string() && j["session"].get<std::string>().size() == 16);
+	CHECK(j["token"].is_string() && j["token"].get<std::string>().size() == 64);
+	CHECK(j["install"]["found"] == true && j["install"]["nvidia"] == true);
+	CHECK(host.starts() == 1);
+	const std::string token = j.value("token", "");
+	const cf_http::Response r = cf_http::request(j.value("port", 0), "GET", "/status", token, nullptr, 3000);
+	CHECK(r.answered && r.status == 200);
+	const json s = parse(r.body);
+	CHECK(s.value("session", "") == j.value("session", ""));
+	CHECK(fs::u8path(s.value("dataDir", "")) == f.root / L"runtime_local" / L"user-data-2.0.0");
+	CHECK(fs::u8path(s.value("runtimeRoot", "")) == f.root / L"versions" / f.version);
+	CHECK(s.value("parentPid", "") == std::to_string(GetCurrentProcessId()));
+	CHECK(s.value("envClean", false));
+	// A wrong token is refused by the child; the host passed the right one.
+	CHECK(cf_http::request(j.value("port", 0), "GET", "/status", "wrong-token-123456", nullptr, 3000).status == 401);
+	// The token is in no log line.
+	{
+		std::lock_guard<std::mutex> lock(m);
+		for (const auto &l : lines) {
+			CHECK(l.find(token) == std::string::npos);
+		}
+	}
+	// A named folder is not remembered (only an install found by itself is).
+	CHECK(!fs::exists(f.base / L"veyra-install.txt"));
+	// The child ends with stop().
+	const uint32_t pid = host.childPid();
+	CHECK(pid != 0);
+	host.stop();
+	CHECK(processEnds(pid, 3000));
+	CHECK(parse(host.ensure(f.folder()))["state"] == "off");
+	Sleep(800);
+	CHECK(host.starts() == 1); // never again after stop()
+	SetEnvironmentVariableW(L"VEYRA_TEST_ALLOW_WARP", nullptr);
+	SetEnvironmentVariableW(L"veyra_test_headless_replay", nullptr);
+}
+
+void restartsWithBackoff(const Fixture &f)
+{
+	setMode(L"crash");
+	std::atomic<int> notices{0};
+	HostCallbacks cb;
+	cb.notice = [&](const std::string &text) {
+		CHECK(text.find("not affected") != std::string::npos);
+		++notices;
+	};
+	VeyraHost host(f.config(CF_FAKE_HEADLESS), cb);
+	const ULONGLONG t0 = GetTickCount64();
+	ensureUntil(host, f.folder(), [&](const json &) { return notices.load() > 0; }, 15000);
+	const ULONGLONG took = GetTickCount64() - t0;
+	CHECK(notices.load() == 1);
+	CHECK(host.starts() >= 3);
+	// Backoff 1 s, then 2 s between the three starts: not a tight loop.
+	CHECK(took >= 3000);
+	host.stop();
+	setMode(nullptr);
+}
+
+void brokenReadyLine(const Fixture &f)
+{
+	setMode(L"badready");
+	VeyraHost host(f.config(CF_FAKE_HEADLESS), {});
+	const json j = ensureUntil(host, f.folder(), [](const json &x) { return x["state"] == "failed"; }, 6000);
+	CHECK(j["state"] == "failed");
+	CHECK(j.value("text", "") == "Veyra could not be started.");
+	CHECK(!j.contains("token"));
+	host.stop();
+	setMode(L"silent");
+	HostConfig c = f.config(CF_FAKE_HEADLESS);
+	c.readyTimeout = std::chrono::milliseconds(1000);
+	VeyraHost silent(c, {});
+	const json s = ensureUntil(silent, f.folder(), [](const json &x) { return x["state"] == "failed"; }, 6000);
+	CHECK(s["state"] == "failed");
+	silent.stop();
+	setMode(nullptr);
+}
+
+void idleQuitAndStop(const Fixture &f)
+{
+	setMode(nullptr);
+	VeyraHost host(f.config(CF_FAKE_HEADLESS), {});
+	const json j = ensureUntil(host, f.folder(), [](const json &x) { return x["state"] == "ready"; }, 8000);
+	CHECK(j["state"] == "ready");
+	const uint32_t pid = host.childPid();
+	// No more ensure(): after idleQuit (2.5 s here) it is asked to quit, and not started again.
+	CHECK(processEnds(pid, 6000));
+	Sleep(1000);
+	CHECK(host.childPid() == 0);
+	CHECK(host.starts() == 1);
+	CHECK(parse(host.info(f.folder()))["state"] == "off");
+	host.stop();
+
+	// A child that ignores /quit: stop() still ends it (its job is closed) within the grace.
+	setMode(L"deaf");
+	VeyraHost deaf(f.config(CF_FAKE_HEADLESS), {});
+	const json d = ensureUntil(deaf, f.folder(), [](const json &x) { return x["state"] == "ready"; }, 8000);
+	CHECK(d["state"] == "ready");
+	const uint32_t deafPid = deaf.childPid();
+	const ULONGLONG t0 = GetTickCount64();
+	deaf.stop();
+	CHECK(GetTickCount64() - t0 < 3000);
+	CHECK(processEnds(deafPid, 2000));
+	setMode(nullptr);
+}
+
+} // namespace
+
+int main()
+{
+	Fixture f;
+	noExeNoInstall(f);
+	startsWithTheRightArguments(f);
+	restartsWithBackoff(f);
+	brokenReadyLine(f);
+	idleQuitAndStop(f);
+	return CHECK_RESULT();
+}

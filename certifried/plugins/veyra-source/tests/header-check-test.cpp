@@ -1,0 +1,283 @@
+// header-check (Task 5.4): the "Veyra (enhanced capture)" source's rules on the shared header: magic, version,
+// format, size and slot checks, the adapter LUID, a stale or dead producer, the 500 ms / 2 s timing, the open retry,
+// the status frame's text and the runtime note's wording for the GPU in use.
+
+#include "header-check.hpp"
+
+#include "check.hpp"
+
+#include <cstring>
+#include <string>
+
+using namespace cf::veyra;
+
+namespace {
+
+HeaderSnapshot good()
+{
+	HeaderSnapshot h;
+	h.magic = kMagic;
+	h.version = kVersion;
+	h.width = 2560;
+	h.height = 1440;
+	h.dxgiFormat = kFormatR8G8B8A8Unorm;
+	h.adapter = {0x1234, 7};
+	h.frameCounter = 42;
+	h.latestSlot = 1;
+	h.producerAlive = 4242;
+	h.status = kStatusOk;
+	return h;
+}
+
+const Luid kObs{0x1234, 7};
+
+void magicAndVersion()
+{
+	CHECK(checkHeader(good(), kObs, true) == HeaderVerdict::Ready);
+	// The fork's bytes "CFVY".
+	const char bytes[4] = {'C', 'F', 'V', 'Y'};
+	uint32_t m = 0;
+	std::memcpy(&m, bytes, 4);
+	CHECK(m == kMagic);
+
+	HeaderSnapshot h = good();
+	h.magic = 0; // the producer has not finished the header
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::NotReady);
+	h.magic = kMagic ^ 1;
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::Unknown);
+	h = good();
+	h.version = 2;
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::Unknown);
+	h.version = 0;
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::Unknown);
+}
+
+void formatSizeSlots()
+{
+	HeaderSnapshot h = good();
+	h.dxgiFormat = 10; // R16G16B16A16_FLOAT: never published
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::Unknown);
+	h = good();
+	h.width = kMaxSide + 1;
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::Unknown);
+	h = good();
+	h.height = 0; // objects described with no size
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::Unknown);
+	h = good();
+	h.latestSlot = 3;
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::Unknown);
+	h.latestSlot = kNoSlot; // nothing to show is fine
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::Ready);
+	// No textures yet: width 0, no slot, no adapter.
+	h = good();
+	h.width = h.height = 0;
+	h.dxgiFormat = 0;
+	h.adapter = {};
+	h.latestSlot = kNoSlot;
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::NoObjects);
+	// A slot published while the size says "no objects" is not a header we understand.
+	h.latestSlot = 0;
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::Unknown);
+}
+
+void adapterLuid()
+{
+	HeaderSnapshot h = good();
+	h.adapter = {0x1235, 7};
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::AdapterMismatch);
+	h.adapter = {0x1234, 8};
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::AdapterMismatch);
+	// A zero LUID never mismatches (the producer writes it with its first objects).
+	h.adapter = {};
+	h.width = h.height = 0;
+	h.dxgiFormat = 0;
+	h.latestSlot = kNoSlot;
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::NoObjects);
+	// A dead producer wins over a mismatch (nothing to show either way; the reason is that it stopped).
+	h = good();
+	h.adapter = {9, 9};
+	CHECK(checkHeader(h, kObs, false) == HeaderVerdict::ProducerGone);
+}
+
+void staleProducer()
+{
+	HeaderSnapshot h = good();
+	h.producerAlive = 0; // a clean stop
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::ProducerGone);
+	h.producerAlive = 4242; // a pid that no longer runs (the caller asked Windows)
+	CHECK(checkHeader(h, kObs, false) == HeaderVerdict::ProducerGone);
+	// The version is checked before the producer: a header we don't understand stays "unknown".
+	h.version = 9;
+	CHECK(checkHeader(h, kObs, false) == HeaderVerdict::Unknown);
+}
+
+void timing()
+{
+	FrameTimer t;
+	// Nothing copied yet: the status frame at once.
+	CHECK(t.display(0) == Display::Status);
+	t.frameCopied(1000);
+	CHECK(t.display(1000) == Display::Frame);
+	CHECK(t.display(1499) == Display::Frame);
+	// No fresh frame for 500 ms: the last frame.
+	CHECK(t.display(1500) == Display::LastFrame);
+	CHECK(t.display(3499) == Display::LastFrame);
+	// 2 s after that: the status frame.
+	CHECK(t.display(3500) == Display::Status);
+	// A new frame brings it back.
+	t.frameCopied(4000);
+	CHECK(t.display(4000) == Display::Frame);
+
+	// The producer gone: the last frame at once, the status frame 2 s later.
+	t.producerLost(4100);
+	CHECK(t.display(4100) == Display::LastFrame);
+	CHECK(t.display(6099) == Display::LastFrame);
+	CHECK(t.display(6100) == Display::Status);
+	// A later loss report does not push the status frame back.
+	t.producerLost(6500);
+	CHECK(t.display(6500) == Display::Status);
+	// The next frame clears the loss.
+	t.frameCopied(7000);
+	CHECK(t.display(7000) == Display::Frame);
+
+	// reset(): back to "no frame".
+	t.reset();
+	CHECK(!t.haveFrame());
+	CHECK(t.display(7000) == Display::Status);
+	// ...and a new session opens at once, whatever was tried before.
+	FrameTimer r;
+	CHECK(r.shouldTryOpen(100));
+	CHECK(!r.shouldTryOpen(200));
+	r.reset();
+	CHECK(r.shouldTryOpen(300));
+}
+
+void retry()
+{
+	FrameTimer t;
+	CHECK(t.shouldTryOpen(0));
+	CHECK(!t.shouldTryOpen(1));
+	CHECK(!t.shouldTryOpen(1999));
+	CHECK(t.shouldTryOpen(2000));
+	CHECK(!t.shouldTryOpen(3000));
+	t.opened();
+	CHECK(t.shouldTryOpen(3001)); // a failure right after an open may try again at once
+}
+
+void statusText()
+{
+	// NUL inside the 128 bytes ends it.
+	char b[128] = {};
+	std::memcpy(b, "Veyra is stopped.", 17);
+	CHECK(safeStatusText(b, sizeof(b)) == "Veyra is stopped.");
+	// No NUL at all: 127 bytes at most.
+	char full[128];
+	std::memset(full, 'a', sizeof(full));
+	CHECK(safeStatusText(full, sizeof(full)).size() == 127);
+	// Control characters and invalid UTF-8 become '?'; valid UTF-8 stays.
+	const char bad[] = "a\x01" "b\xff" "c\xe2\x80\xa6";
+	CHECK(safeStatusText(bad, sizeof(bad)) == std::string("a?b?c\xe2\x80\xa6"));
+	// A cut-off multi-byte sequence at the end.
+	const char cut[] = {'o', 'k', '\xe2', '\x80'};
+	CHECK(safeStatusText(cut, sizeof(cut)) == "ok??");
+	CHECK(safeStatusText(nullptr, 0).empty());
+}
+
+void runtimeNote()
+{
+	const std::string msg = "Veyra could not start: the engine stopped (not in the Veyra install: NVIDIA, AMD, Intel runtimes)";
+	// NVIDIA card, NVIDIA missing: kept, in plain words.
+	const std::string nv = wordRuntimeNote(msg, GpuVendorId::Nvidia);
+	CHECK(nv.find("not in the Veyra install") == std::string::npos);
+	CHECK(nv.find("NVIDIA") != std::string::npos);
+	CHECK(nv.find("AMD") == std::string::npos);
+	CHECK(nv.find("Intel") == std::string::npos);
+	CHECK(nv.rfind("Veyra could not start: the engine stopped", 0) == 0);
+	// NVIDIA card, only AMD and Intel missing: the note goes.
+	const std::string other = "Veyra could not start: x (not in the Veyra install: AMD, Intel runtimes)";
+	CHECK(wordRuntimeNote(other, GpuVendorId::Nvidia) == "Veyra could not start: x");
+	// AMD card, AMD missing.
+	const std::string amd = wordRuntimeNote(other, GpuVendorId::Amd);
+	CHECK(amd.find("AMD") != std::string::npos && amd.find("Intel") == std::string::npos);
+	// Intel card.
+	const std::string intel = wordRuntimeNote(other, GpuVendorId::Intel);
+	CHECK(intel.find("Intel") != std::string::npos && intel.find("AMD") == std::string::npos);
+	// Unknown card: the note goes.
+	CHECK(wordRuntimeNote(other, GpuVendorId::Unknown) == "Veyra could not start: x");
+	// No note: unchanged.
+	CHECK(wordRuntimeNote("Veyra is stopped.", GpuVendorId::Nvidia) == "Veyra is stopped.");
+	// Something that only looks like a note in the middle is left alone.
+	const std::string mid = "a (not in the Veyra install: NVIDIA runtimes) b";
+	CHECK(wordRuntimeNote(mid, GpuVendorId::Nvidia) == mid);
+	CHECK(vendorFromPciId(0x10DE) == GpuVendorId::Nvidia);
+	CHECK(vendorFromPciId(0x1002) == GpuVendorId::Amd);
+	CHECK(vendorFromPciId(0x8086) == GpuVendorId::Intel);
+	CHECK(vendorFromPciId(0x1414) == GpuVendorId::Unknown);
+}
+
+void frameText()
+{
+	StatusInputs in;
+	CHECK(statusFrameText(in) == kTextStopped);
+	in.child = ChildState::Starting;
+	CHECK(statusFrameText(in) == kTextStarting);
+	in.child = ChildState::NoInstall;
+	CHECK(statusFrameText(in) == kTextInstall);
+	in.child = ChildState::NoExe;
+	CHECK(statusFrameText(in) == kTextNoExe);
+	in.child = ChildState::Failed;
+	in.childText = "Veyra stopped unexpectedly.";
+	CHECK(statusFrameText(in) == "Veyra stopped unexpectedly.");
+	in.childText.clear();
+	CHECK(statusFrameText(in) == kTextStopped);
+
+	// Ready, but the header is not open yet: starting. The producer gone while the bridge still says ready: stopped.
+	in.child = ChildState::Ready;
+	CHECK(statusFrameText(in) == kTextStarting);
+	in.producerGone = true;
+	CHECK(statusFrameText(in) == kTextStopped);
+	in.child = ChildState::Starting; // the bridge restarts it
+	CHECK(statusFrameText(in) == kTextStarting);
+	in.producerGone = false;
+
+	// A live header's own text wins over the bridge's state.
+	in.child = ChildState::Ready;
+	in.headerLive = true;
+	in.headerText = "Veyra's window is open. Close it to use Veyra inside CertiFried Studio.";
+	CHECK(statusFrameText(in) == in.headerText);
+	in.headerText.clear();
+	CHECK(statusFrameText(in) == kTextStopped);
+	// ...with the runtime note worded for the GPU in use.
+	in.vendor = GpuVendorId::Nvidia;
+	in.headerText = "Veyra could not start: x (not in the Veyra install: AMD, Intel runtimes)";
+	CHECK(statusFrameText(in) == "Veyra could not start: x");
+	// The exe's own "Install Veyra to use this." is the same message.
+	in.headerText = "Install Veyra to use this.";
+	CHECK(statusFrameText(in) == "Install Veyra to use this.");
+
+	// The adapter mismatch wins over everything but Direct3D 11.
+	in.adapterMismatch = true;
+	CHECK(statusFrameText(in) == kTextDifferentGpu);
+	in.unknownHeader = true;
+	CHECK(statusFrameText(in) == kTextDifferentGpu);
+	in.adapterMismatch = false;
+	CHECK(statusFrameText(in) == kTextUnknownHeader);
+	in.needsD3D11 = true;
+	CHECK(statusFrameText(in) == kTextNeedsD3D11);
+}
+
+} // namespace
+
+int main()
+{
+	magicAndVersion();
+	formatSizeSlots();
+	adapterLuid();
+	staleProducer();
+	timing();
+	retry();
+	statusText();
+	runtimeNote();
+	frameText();
+	return CHECK_RESULT();
+}

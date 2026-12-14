@@ -2,7 +2,7 @@ const REPO = 'xXDeath420Xx/certifried-studio-app';
 const TAG = /^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 
 export function parseArgs(argv) {
-  const out = { packageDir: null, attachTo: null };
+  const out = { packageDir: null, attachTo: null, veyraProducer: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--package') {
@@ -11,6 +11,10 @@ export function parseArgs(argv) {
     } else if (a === '--attach-to-release') {
       out.attachTo = argv[++i];
       if (!out.attachTo || !TAG.test(out.attachTo)) throw new Error('--attach-to-release needs a tag like vX.Y.Z');
+    } else if (a === '--veyra-producer') {
+      // Task 5.4: the test producer exe (built with the plugin tests), for the veyra-source check.
+      out.veyraProducer = argv[++i];
+      if (!out.veyraProducer) throw new Error('--veyra-producer needs a path');
     } else if (a === '--scratch') {
       // no-op alias: the run is always on a scratch copy
     } else {

@@ -199,14 +199,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "veyra headless test failed: $LASTEXITCODE" }
 
       # Runs on its own scratch copy of out/package (R26). Required: the runner creates a D3D11 device
-      # (Microsoft Basic Render Driver), see certifried/PATCHES.md (CI smoke test).
+      # (Microsoft Basic Render Driver), see certifried/PATCHES.md (CI smoke test). Task 5.4: the Veyra source is checked
+      # against the test producer built with the plugin tests (never packaged).
       - name: Smoke test
         id: smoke
         env:
           CF_SMOKE_LOG_DIR: ${{ github.workspace }}/out/smoke/app
         run: |
           New-Item -ItemType Directory -Force -Path out/smoke | Out-Null
-          node certifried/tests/smoke/smoke.mjs --package out/package 2>&1 | Tee-Object -FilePath out/smoke/smoke-output.txt
+          node certifried/tests/smoke/smoke.mjs --package out/package --veyra-producer "build_x64/certifried/plugins/veyra-source/tests/$env:CONFIG/cf-veyra-test-producer.exe" 2>&1 | Tee-Object -FilePath out/smoke/smoke-output.txt
           $code = $LASTEXITCODE
           if ($code -ne 0) { throw "smoke test failed: $code" }
 
