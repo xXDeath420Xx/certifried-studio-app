@@ -252,23 +252,57 @@ std::string scrubRtmp(const std::string &text)
 
 // ---------------------------------------------------------------- key=value, "key": "value"
 
+// Key names compared without case, '_' and '-' (final review m3): accessToken, access_token and access-token are one
+// name. `name` is already lower-cased.
+std::string normalKeyName(const std::string &name)
+{
+	std::string out;
+	out.reserve(name.size());
+	for (const char c : name) {
+		if (c != '_' && c != '-') {
+			out += c;
+		}
+	}
+	return out;
+}
+
+bool endsWith(const std::string &s, const char *suffix)
+{
+	const size_t n = std::strlen(suffix);
+	return s.size() >= n && s.compare(s.size() - n, n, suffix) == 0;
+}
+
+// Normalised names (normalKeyName).
 const std::set<std::string> &secretKeys()
 {
-	static const std::set<std::string> keys = {"key",           "stream_key",      "streamkey",
-						   "stream-key",    "password",        "passwd",
-						   "pwd",           "server_password", "passphrase",
-						   "streamid",      "token",           "access_token",
-						   "refresh_token", "id_token",        "bearer_token",
-						   "auth_token",    "oauth_token",     "client_secret",
-						   "secret",        "api_key",         "apikey",
-						   "x-api-key",     "authorization",   "proxy-authorization",
-						   "cookie",        "set-cookie"};
+	static const std::set<std::string> keys = {
+		"key",       "streamkey",   "password",     "passwd",       "pwd",           "serverpassword",
+		"passphrase", "streamid",   "token",        "accesstoken",  "refreshtoken",  "idtoken",
+		"bearertoken", "authtoken", "oauthtoken",   "clientsecret", "secret",        "apikey",
+		"xapikey",   "authorization", "proxyauthorization", "cookie", "setcookie"};
 	return keys;
+}
+
+// Final review m3: also any name that ends in token, secret, password or apikey (clientSecret, refreshToken,
+// twitchAccessToken, obsPassword, youtubeApiKey). `name` is lower-cased.
+bool isSecretKey(const std::string &name)
+{
+	const std::string k = normalKeyName(name);
+	if (secretKeys().count(k)) {
+		return true;
+	}
+	for (const char *suffix : {"token", "secret", "password", "apikey"}) {
+		if (endsWith(k, suffix)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 bool valueToLineEnd(const std::string &name)
 {
-	return name == "authorization" || name == "proxy-authorization" || name == "cookie" || name == "set-cookie";
+	const std::string k = normalKeyName(name);
+	return k == "authorization" || k == "proxyauthorization" || k == "cookie" || k == "setcookie";
 }
 
 std::string scrubKeyValues(const std::string &text)
@@ -288,7 +322,7 @@ std::string scrubKeyValues(const std::string &text)
 		}
 		std::string name = text.substr(i, j - i);
 		std::transform(name.begin(), name.end(), name.begin(), lowerAscii);
-		if (!secretKeys().count(name)) {
+		if (!isSecretKey(name)) {
 			i = j;
 			continue;
 		}

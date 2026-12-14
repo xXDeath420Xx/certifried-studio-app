@@ -210,6 +210,19 @@ std::string VeyraHost::info()
 	}
 }
 
+std::filesystem::path VeyraHost::headlessLog() const
+{
+	std::lock_guard<std::mutex> lock(mutex_);
+	const std::optional<VeyraInstall> &in = child_ ? childInstall_ : lookup_;
+	return in && !in->dataDir.empty() ? in->dataDir / L"headless.log" : std::filesystem::path();
+}
+
+std::string VeyraHost::tokenForScrub() const
+{
+	std::lock_guard<std::mutex> lock(mutex_);
+	return child_ ? child_->token : std::string();
+}
+
 std::string VeyraHost::view(bool withSecrets)
 {
 	std::error_code ec;

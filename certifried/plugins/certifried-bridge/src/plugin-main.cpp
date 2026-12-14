@@ -434,6 +434,15 @@ void createDiagnosticsFile(bool toSmokeFolder)
 			in.extraSecrets.push_back(token);
 		}
 	}
+	// Final review m5: Veyra's state line and headless.log (info() first: it refreshes the install lookup).
+	if (g_veyra) {
+		in.veyraState = g_veyra->info();
+		in.veyraLog = g_veyra->headlessLog();
+		std::string token = g_veyra->tokenForScrub();
+		if (!token.empty()) {
+			in.extraSecrets.push_back(std::move(token));
+		}
+	}
 	PWSTR profile = nullptr;
 	if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Profile, KF_FLAG_DEFAULT, nullptr, &profile)) && profile) {
 		in.profileDir = profile;

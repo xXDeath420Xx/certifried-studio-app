@@ -601,7 +601,7 @@ test('guardElevationCheck: Restart elevated only for a copy that is not elevated
 
 test('diagnosticsCheck: the fixed files and the planted crash report are in the zip, no planted secret is', () => {
   const secrets = [randomBytes(16).toString('hex'), randomBytes(16).toString('hex')];
-  const entries = ['README.txt', 'system.txt', 'modules.txt', 'performance-guard.json', 'performance-guard.txt',
+  const entries = ['README.txt', 'system.txt', 'modules.txt', 'performance-guard.json', 'performance-guard.txt', 'veyra.txt',
     'logs/obs/2026-12-12 10-00-00.txt', 'crashes/Crash 2099-12-31 23-59-59.txt'].map((name) => ({ name }));
   const result = { ok: true, file: 'x.zip', error: '', entries };
   const args = { result, zipText: 'PK... smoke-marker [removed] ...', secrets, crashName: 'Crash 2099-12-31 23-59-59.txt', marker: 'smoke-marker' };
@@ -613,7 +613,9 @@ test('diagnosticsCheck: the fixed files and the planted crash report are in the 
   assert.ok(!leak.detail.includes(secrets[1]), 'a secret is never printed');
   assert.match(diagnosticsCheck({ ...args, result: { ok: false, error: 'boom' } }).detail, /not made: boom/);
   assert.match(diagnosticsCheck({ ...args, result: { ...result, entries: entries.slice(1) } }).detail, /README\.txt missing/);
-  assert.match(diagnosticsCheck({ ...args, result: { ...result, entries: entries.slice(0, 6) } }).detail, /crash report is missing/);
+  assert.match(diagnosticsCheck({ ...args, result: { ...result, entries: entries.slice(0, 7) } }).detail, /crash report is missing/);
+  // Final review m5: Veyra's state file is always in it.
+  assert.match(diagnosticsCheck({ ...args, result: { ...result, entries: entries.filter((e) => e.name !== 'veyra.txt') } }).detail, /veyra\.txt missing/);
   assert.match(diagnosticsCheck({ ...args, zipText: 'PK nothing' }).detail, /text is not in the zip/);
 });
 

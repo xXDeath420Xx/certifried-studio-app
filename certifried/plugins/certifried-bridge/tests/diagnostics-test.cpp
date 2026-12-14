@@ -186,6 +186,13 @@ int main()
 	in.guardJson = "{\"facts\":null,\"findings\":[]}";
 	in.extraSecrets = {engineToken};
 	in.profileDir = L"C:\\Users\\testuser";
+	// Final review m5: Veyra's state and the end of its headless.log (a log bigger than the cap: its start is cut).
+	const std::string veyraToken = randomToken(64);
+	in.extraSecrets.push_back(veyraToken);
+	in.veyraState = "{\"state\":\"ready\",\"install\":{\"found\":true,\"nvidia\":true,\"amd\":false,\"intel\":false}}";
+	in.veyraLog = base / "Veyra" / "runtime_local" / "user-data-2.0.0" / "headless.log";
+	writeFile(in.veyraLog, "VEYRA-LOG-START" + std::string(cf::kMaxDiagnosticsVeyraLogBytes, 'v') + "\r\n" +
+				       "token " + veyraToken + " key=" + streamKey + "\r\nVEYRA-LOG-END keep\r\n");
 
 	const cf::DiagnosticsResult r = cf::createDiagnostics(in);
 	CHECK(r.ok);
@@ -199,7 +206,7 @@ int main()
 	      "logs/obs/2026-12-03 10-00-00.txt", "logs/studio-engine/studio-engine-2026-12-04.log",
 	      "logs/studio-engine/studio-engine-2026-12-03.log", "logs/studio-engine/studio-engine-2026-12-02.log",
 	      "crashes/Crash 2026-12-04 10-00-00.txt", "crashes/Crash 2026-12-03 10-00-00.txt",
-	      "crashes/Crash 2026-12-02 10-00-00.txt"}) {
+	      "crashes/Crash 2026-12-02 10-00-00.txt", "veyra.txt", "logs/veyra/headless.log"}) {
 		CHECK(has(r.entries, e));
 	}
 	CHECK(!has(r.entries, "logs/obs/2026-12-02 10-00-00.txt"));
@@ -210,13 +217,27 @@ int main()
 	CHECK(!zip.empty());
 	for (const std::string &secret :
 	     {dpapiSecret, untaggedSecret, localSecret, wsPassword, streamKey, servicePassword, engineToken,
-	      privateWord, privatePhrase, std::string("testuser")}) {
+	      veyraToken, privateWord, privatePhrase, std::string("testuser")}) {
 		CHECK(zip.find(secret) == std::string::npos);
 	}
 	CHECK(zip.find("keep-this-line") != std::string::npos);
 	CHECK(zip.find("[performance-guard] facts gpu \"Test GPU\"") != std::string::npos);
 	CHECK(zip.find("%USERPROFILE%\\AppData\\x") != std::string::npos);
 	CHECK(zip.find("33.0.3-cf.96") != std::string::npos);
+	CHECK(zip.find("VEYRA-LOG-END keep") != std::string::npos);  // the log's end is kept...
+	CHECK(zip.find("VEYRA-LOG-START") == std::string::npos);     // ...and its start cut at the cap
+	CHECK(zip.find("as the app's bridge sees it: {\"state\":\"ready\"") != std::string::npos);
+	CHECK(zip.find("user-data-2.0.0\\headless.log") != std::string::npos);
+	// Without a Veyra install: veyra.txt says so and there is no log entry.
+	{
+		cf::DiagnosticsInput none = in;
+		none.veyraState.clear();
+		none.veyraLog.clear();
+		const cf::DiagnosticsResult rn = cf::createDiagnostics(none);
+		CHECK(rn.ok && has(rn.entries, "veyra.txt") && !has(rn.entries, "logs/veyra/headless.log"));
+		const std::string zn = readFile(rn.file);
+		CHECK(zn.find("not available") != std::string::npos && zn.find("no Veyra install found") != std::string::npos);
+	}
 
 	// A second file never overwrites the first.
 	const cf::DiagnosticsResult r2 = cf::createDiagnostics(in);

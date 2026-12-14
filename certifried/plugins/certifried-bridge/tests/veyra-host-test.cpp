@@ -212,10 +212,14 @@ void startsWithTheRightArguments(const Fixture &f)
 	}
 	// A named folder is not remembered (only an install found by itself is).
 	CHECK(!fs::exists(f.base / L"veyra-install.txt"));
+	// Final review m5: the diagnostics file gets the running install's headless.log and the token to remove.
+	CHECK(host.headlessLog() == f.root / L"runtime_local" / L"user-data-2.0.0" / L"headless.log");
+	CHECK(host.tokenForScrub() == token);
 	// The child ends with stop().
 	const uint32_t pid = host.childPid();
 	CHECK(pid != 0);
 	host.stop();
+	CHECK(host.tokenForScrub().empty());
 	CHECK(processEnds(pid, 3000));
 	CHECK(parse(host.ensure())["state"] == "off");
 	Sleep(800);

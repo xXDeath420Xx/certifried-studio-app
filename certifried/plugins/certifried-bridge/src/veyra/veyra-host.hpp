@@ -79,6 +79,11 @@ public:
 	std::string ensure();
 	// The same JSON without port, session and token, and without wanting Veyra (the source's properties).
 	std::string info();
+	// Final review m5 (diagnostics): <data dir>\headless.log of the running Veyra's install, else of the install the
+	// last lookup found (call info() first); empty when there is none. And the running child's token, only to be removed
+	// from the diagnostics file (empty when nothing runs). Any thread.
+	std::filesystem::path headlessLog() const;
+	std::string tokenForScrub() const;
 	void stop();
 
 	// The app's own folder picker only (Qt thread): the install folder the person chose (or a folder inside it). False,

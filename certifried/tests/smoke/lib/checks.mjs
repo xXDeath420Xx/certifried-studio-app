@@ -559,7 +559,7 @@ export function diagnosticsCheck({ result, zipText, secrets = [], crashName, mar
   const fail = (detail) => ({ pass: false, detail });
   if (!result || result.ok !== true) return fail(`not made: ${result?.error ?? 'no result'}`);
   const names = vendorList(result.entries, 'name');
-  for (const n of ['README.txt', 'system.txt', 'modules.txt', 'performance-guard.json', 'performance-guard.txt']) {
+  for (const n of ['README.txt', 'system.txt', 'modules.txt', 'performance-guard.json', 'performance-guard.txt', 'veyra.txt']) {
     if (!names.includes(n)) return fail(`${n} missing`);
   }
   if (!names.some((n) => n.startsWith('logs/obs/'))) return fail('no OBS log in it');

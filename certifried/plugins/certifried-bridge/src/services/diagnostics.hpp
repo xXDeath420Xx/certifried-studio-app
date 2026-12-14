@@ -15,6 +15,10 @@
 //   logs/obs/<name>             the newest 3 OBS logs (<config root>\logs\YYYY-MM-DD HH-MM-SS.txt)
 //   logs/studio-engine/<name>   the newest 3 studio-engine logs (<config root>\logs\studio-engine-YYYY-MM-DD.log)
 //   crashes/<name>              the newest 3 crash reports (<config root>\crashes\Crash *.txt)
+//   veyra.txt                   final review m5: the bridge's Veyra state (certifried_veyra_info: no port, no token)
+//                               and where headless.log is
+//   logs/veyra/headless.log     the end of headless Veyra's log (<Veyra install>\runtime_local\user-data-2.0.0), at
+//                               most kMaxDiagnosticsVeyraLogBytes
 // Each file is at most kMaxFileBytes (its end is kept). Every text passes through cf::scrub (services/scrub.hpp) with:
 // the obs-websocket password (its config.json), the engine's token, the profiles' stream keys and service passwords
 // (basic\profiles\*\service.json), and every value of Studio's secrets.json, decrypted only to be matched (DPAPI as
@@ -34,6 +38,7 @@ namespace cf {
 
 inline constexpr size_t kDiagnosticsLogsEach = 3;
 inline constexpr size_t kMaxDiagnosticsFileBytes = 8 * 1024 * 1024;
+inline constexpr size_t kMaxDiagnosticsVeyraLogBytes = 2 * 1024 * 1024;
 
 struct DiagnosticsInput {
 	std::filesystem::path configRoot;
@@ -44,7 +49,9 @@ struct DiagnosticsInput {
 	bool portable = false;
 	std::string moduleList;                // modules.txt (UI thread: obs_enum_modules)
 	std::string guardJson;                 // performance_guard_latest, or ""
-	std::vector<std::string> extraSecrets; // known in memory only (the engine's session token)
+	std::vector<std::string> extraSecrets; // known in memory only (the engine's and Veyra's session tokens)
+	std::string veyraState;                // certifried_veyra_info's JSON (no port or token), or "" (no bridge host)
+	std::filesystem::path veyraLog;        // headless.log of the chosen Veyra install, or empty
 	std::wstring profileDir;               // %USERPROFILE%
 };
 

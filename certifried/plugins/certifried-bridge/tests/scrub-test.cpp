@@ -139,6 +139,22 @@ static void passwordsAndTokens()
 	CHECK(out == "{\"access_token\": \"[removed]\", \"refresh_token\":\"[removed]\", \"expires_in\": 3600}");
 	out = scrub("client_secret='" + t1 + "' token=" + t2, {}, {});
 	CHECK(out == "client_secret='[removed]' token=[removed]");
+	// Final review m3: camelCase and other spellings of the same names, and names that end in token, secret, password
+	// or apikey (Studio's and the platforms' JSON).
+	out = scrub("{\"accessToken\":\"" + t1 + "\",\"refreshToken\": \"" + t2 + "\",\"expiresIn\":3600}", {}, {});
+	CHECK(out == "{\"accessToken\":\"[removed]\",\"refreshToken\": \"[removed]\",\"expiresIn\":3600}");
+	out = scrub("clientSecret=" + t1 + "&client-secret=" + t2, {}, {});
+	CHECK(out == "clientSecret=[removed]&client-secret=[removed]");
+	out = scrub("{\"twitchAccessToken\":\"" + t1 + "\",\"obsPassword\":\"" + t2 + "\"}", {}, {});
+	CHECK(!contains(out, t1) && !contains(out, t2));
+	out = scrub("YoutubeApiKey: " + t1 + "\nStreamKey=" + t2 + "\n", {}, {});
+	CHECK(!contains(out, t1) && !contains(out, t2));
+	out = scrub("Set_Cookie: a=" + t1 + "; b=" + t2 + "\nnext", {}, {});
+	CHECK(out == "Set_Cookie: [removed]\nnext");
+	// Names that only look alike stay: tokenType, tokens, hotkey, keyframes, secretary_count.
+	const std::string plain = "{\"tokenType\":\"bearer\",\"tokens\":3,\"hotkey\":\"F5\",\"keyframes\":2,"
+				  "\"secretary_count\":1,\"expires_in\":60}";
+	CHECK(scrub(plain, {}, {}) == plain);
 	// JSON inside a JSON string (escaped quotes).
 	out = scrub("\"body\":\"{\\\"token\\\":\\\"" + t1 + "\\\"}\"", {}, {});
 	CHECK(!contains(out, t1));

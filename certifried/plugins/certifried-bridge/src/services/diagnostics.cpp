@@ -320,8 +320,8 @@ const char *kReadme =
 	"\r\n"
 	"Inside: the newest 3 OBS logs (logs/obs), the newest 3 Studio engine logs (logs/studio-engine), the newest 3 crash\r\n"
 	"reports (crashes), the performance guard's facts, findings and stats (performance-guard.*), the loaded modules and\r\n"
-	"the OBS version each was built for (modules.txt), and the Windows version, CPU, RAM, graphics cards and drivers\r\n"
-	"(system.txt).\r\n"
+	"the OBS version each was built for (modules.txt), the Windows version, CPU, RAM, graphics cards and drivers\r\n"
+	"(system.txt), and Veyra's state (veyra.txt) with the end of its headless log (logs/veyra).\r\n"
 	"\r\n"
 	"Removed from every file: the obs-websocket password, Studio's session token and saved secrets, stream keys,\r\n"
 	"passwords and tokens (also inside web addresses and settings), your privacy-guard words, and your Windows user\r\n"
@@ -584,6 +584,23 @@ DiagnosticsResult createDiagnostics(const DiagnosticsInput &in, const std::atomi
 	addFiles("logs/obs/", obsLogs);
 	addFiles("logs/studio-engine/", newestFiles(logs, isEngineLog, kDiagnosticsLogsEach));
 	addFiles("crashes/", newestFiles(in.configRoot / "crashes", isCrashLog, kDiagnosticsLogsEach));
+
+	// Final review m5: Veyra's side, so nobody has to send headless.log by hand.
+	{
+		bool read = false;
+		const std::string veyraLog =
+			in.veyraLog.empty() ? std::string() : readTail(in.veyraLog, kMaxDiagnosticsVeyraLogBytes, &read);
+		std::string text = "Veyra (headless), as the app's bridge sees it: " +
+				   (in.veyraState.empty() ? std::string("not available") : in.veyraState) + "\r\n";
+		text += "headless.log: " +
+			(in.veyraLog.empty() ? std::string("no Veyra install found")
+					     : narrow(in.veyraLog.wstring()) + (read ? "" : " (not found or not readable)")) +
+			"\r\n";
+		add("veyra.txt", text);
+		if (read) {
+			add("logs/veyra/headless.log", veyraLog);
+		}
+	}
 
 	ok = ok && zip.finish();
 	ok = FlushFileBuffers(file) && ok;
