@@ -73,9 +73,12 @@ std::wstring headlessCommandLine(const HeadlessArgs &a);
 
 // Why the paths must not be used (empty when they are fine): --data-dir and --runtime-root must be valid local folders,
 // the profile must not be inside the runtime root (the exe refuses that), and neither may be inside the app's own
-// install folder (the installer deletes <app>\veyra-headless on every update).
+// install folder (the installer deletes <app>\veyra-headless on every update). The runtime root (the folder the exe
+// loads vendor DLLs from) must not be inside any of `refused` either: the bridge passes %TEMP%, Downloads and the
+// scene-collection folder, places where a file can land without being installed (Task 5.4 security ruling).
+// Compared lexically and resolved (junctions, 8.3 names), without case.
 std::string pathProblem(const std::filesystem::path &dataDir, const std::filesystem::path &runtimeRoot,
-			const std::filesystem::path &appDir);
+			const std::filesystem::path &appDir, const std::vector<std::filesystem::path> &refused = {});
 
 // The app's environment block (NUL-separated, double-NUL-terminated) for the child: every VEYRA_TEST_* variable
 // (any case) is left out, so no test switch ever reaches veyra-headless.exe.

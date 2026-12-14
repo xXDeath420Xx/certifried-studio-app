@@ -42,7 +42,8 @@ constexpr const char *kDevice = "device";
 constexpr const char *kPreset = "preset";
 constexpr const char *kKeepRunning = "keep_running";
 constexpr const char *kStopDelay = "stop_delay";
-constexpr const char *kFolder = "veyra_folder";
+// No install-folder setting (security ruling): scene collections are shared and imported. An earlier beta's
+// "veyra_folder" key is ignored (parseSourceSettings).
 
 const char *displayName(Display d)
 {
@@ -163,13 +164,14 @@ struct VeyraSource {
 
 	void update(obs_data_t *settings)
 	{
-		SourceSettings s;
-		s.device = obs_data_get_string(settings, kDevice);
-		s.preset = obs_data_get_string(settings, kPreset);
-		s.folder = obs_data_get_string(settings, kFolder);
-		s.keepRunning = obs_data_get_bool(settings, kKeepRunning);
-		s.stopDelaySeconds = static_cast<int>(obs_data_get_int(settings, kStopDelay));
-		control->setSettings(s);
+		// The values with their defaults (obs_data_get_json leaves defaults out).
+		OBSDataAutoRelease full = obs_data_create();
+		obs_data_set_string(full, kDevice, obs_data_get_string(settings, kDevice));
+		obs_data_set_string(full, kPreset, obs_data_get_string(settings, kPreset));
+		obs_data_set_bool(full, kKeepRunning, obs_data_get_bool(settings, kKeepRunning));
+		obs_data_set_int(full, kStopDelay, obs_data_get_int(settings, kStopDelay));
+		const char *json = obs_data_get_json(full);
+		control->setSettings(parseSourceSettings(json ? json : ""));
 	}
 
 	// Worker thread (veyra-control.hpp): the status frame's text child.
@@ -357,7 +359,6 @@ void getDefaults(obs_data_t *settings)
 	obs_data_set_default_string(settings, kPreset, "");
 	obs_data_set_default_bool(settings, kKeepRunning, false);
 	obs_data_set_default_int(settings, kStopDelay, 10);
-	obs_data_set_default_string(settings, kFolder, "");
 }
 
 void show(void *data)
@@ -444,9 +445,8 @@ obs_properties_t *getProperties(void *data)
 	obs_properties_t *props = obs_properties_create();
 	try {
 		OBSDataAutoRelease settings = s ? obs_source_get_settings(s->self) : nullptr;
-		const std::string folder = settings ? obs_data_get_string(settings, kFolder) : "";
 		ControlView v = s ? s->control->view() : ControlView{};
-		const BridgeAnswer info = s ? s->control->infoNow(folder) : BridgeAnswer{};
+		const BridgeAnswer info = s ? s->control->infoNow() : BridgeAnswer{};
 		if (info.state != ChildState::NoBridge) {
 			v.install = info.install;
 		}
@@ -498,9 +498,11 @@ obs_properties_t *getProperties(void *data)
 		obs_properties_add_bool(props, kKeepRunning, "Keep Veyra running when hidden");
 		obs_property_t *delay = obs_properties_add_int(props, kStopDelay, "Stop Veyra after it is hidden for", 0, 600, 1);
 		obs_property_int_set_suffix(delay, " s");
-		obs_property_t *path = obs_properties_add_path(props, kFolder, "Veyra folder (only if it is not found by itself)",
-							       OBS_PATH_DIRECTORY, nullptr, nullptr);
-		obs_property_set_long_description(path, "The folder Veyra is installed in (the one holding Veyra.exe).");
+		obs_property_t *where = obs_properties_add_text(
+			props, "folder_hint",
+			"Veyra is found by itself. If it is not, choose its folder in Tools > CertiFried Studio > Veyra folder.",
+			OBS_TEXT_INFO);
+		obs_property_text_set_info_word_wrap(where, true);
 		obs_properties_add_button2(props, "refresh", "Refresh", refreshClicked, nullptr);
 		if (!g.available) {
 			obs_property_set_enabled(device, false);

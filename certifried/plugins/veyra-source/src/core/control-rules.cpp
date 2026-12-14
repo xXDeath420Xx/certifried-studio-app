@@ -70,6 +70,20 @@ std::string dumpSafe(const json &j)
 
 } // namespace
 
+SourceSettings parseSourceSettings(std::string_view settingsJson)
+{
+	SourceSettings s;
+	const json o = parseObject(settingsJson);
+	if (!o.is_object()) {
+		return s;
+	}
+	s.device = text(o, "device", 512);
+	s.preset = text(o, "preset", 256);
+	s.keepRunning = flag(o, "keep_running");
+	s.stopDelaySeconds = static_cast<int>(number(o, "stop_delay", 0, 600, 10));
+	return s;
+}
+
 bool validSession(std::string_view s)
 {
 	return s.size() == 16 && std::all_of(s.begin(), s.end(), [](char c) {

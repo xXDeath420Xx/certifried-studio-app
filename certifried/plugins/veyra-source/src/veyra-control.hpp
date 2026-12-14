@@ -34,14 +34,6 @@
 
 namespace cf::veyra {
 
-struct SourceSettings {
-	std::string device;  // a /devices id, or "" for the device Veyra used last
-	std::string preset;  // a /presets name, or "" for Veyra's current effects
-	std::string folder;  // the "Veyra folder" setting (UTF-8), "" to find it
-	bool keepRunning = false;
-	int stopDelaySeconds = 10;
-};
-
 // What the properties show (a copy; no secrets).
 struct ControlView {
 	ChildState child = ChildState::Unknown;
@@ -78,7 +70,7 @@ public:
 
 	ControlView view() const;
 	// The bridge's install answer now (UI thread, for the properties): at most a few ms (cached lookups).
-	BridgeAnswer infoNow(const std::string &folder) const;
+	BridgeAnswer infoNow() const;
 	static GuardView guardNow();
 
 private:

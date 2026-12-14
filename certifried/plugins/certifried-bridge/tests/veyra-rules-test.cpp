@@ -202,6 +202,20 @@ void paths()
 	CHECK(!pathProblem(data, app / L"veyra-headless", app).empty());
 	CHECK(!pathProblem(L"\\\\server\\share\\p", root, app).empty());
 	CHECK(!pathProblem(data, L"", app).empty());
+	// Task 5.4 security ruling: no runtime root inside %TEMP%, Downloads or the scene-collection folder.
+	const std::vector<fs::path> refused = {L"C:\\Users\\a\\AppData\\Local\\Temp", L"C:\\Users\\a\\Downloads\\",
+					       L"C:\\Users\\a\\AppData\\Roaming\\certifried-studio-app\\basic\\scenes"};
+	CHECK(pathProblem(data, root, app, refused).empty());
+	CHECK(pathProblem(L"C:\\Users\\a\\AppData\\Local\\Temp\\x\\runtime_local\\user-data-2.0.0",
+			  L"C:\\Users\\a\\AppData\\Local\\Temp\\x\\versions\\2.2.2", app, refused)
+		      .find("temporary") != std::string::npos);
+	CHECK(!pathProblem(L"C:\\Users\\a\\Downloads\\V\\runtime_local\\user-data-2.0.0",
+			   L"C:\\users\\A\\downloads\\V\\versions\\2.2.2", app, refused)
+		       .empty());
+	CHECK(!pathProblem(data, L"C:\\Users\\a\\AppData\\Roaming\\certifried-studio-app\\basic\\scenes\\v\\versions\\1.0.0",
+			   app, refused)
+		       .empty());
+	CHECK(pathProblem(data, L"C:\\Users\\a\\Downloads2\\versions\\2.2.2", app, refused).empty()); // a sibling
 	// A sibling folder whose name starts like the app's is not inside it.
 	CHECK(pathProblem(L"C:\\Users\\a\\AppData\\Local\\Programs\\CertiFried Studio App2\\p", root, app).empty());
 }

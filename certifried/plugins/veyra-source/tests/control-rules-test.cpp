@@ -14,6 +14,21 @@ namespace {
 
 const std::string kToken = "abcdefABCDEF0123456789-_.~+/=xyz";
 
+void settings()
+{
+	SourceSettings s = parseSourceSettings(R"({"device":"usb#1","preset":"Shooter","keep_running":true,"stop_delay":30})");
+	CHECK(s.device == "usb#1" && s.preset == "Shooter" && s.keepRunning && s.stopDelaySeconds == 30);
+	s = parseSourceSettings("{}");
+	CHECK(s.device.empty() && s.preset.empty() && !s.keepRunning && s.stopDelaySeconds == 10);
+	CHECK(parseSourceSettings(R"({"stop_delay":100000})").stopDelaySeconds == 10);
+	CHECK(parseSourceSettings("not json").stopDelaySeconds == 10);
+	// Security ruling: a scene collection's folder (an earlier beta's "veyra_folder", or any other key) changes nothing.
+	const SourceSettings plain = parseSourceSettings(R"({"device":"d"})");
+	const SourceSettings withFolder = parseSourceSettings(R"({"device":"d","veyra_folder":"C:/Users/x/Downloads/evil"})");
+	CHECK(withFolder.device == plain.device && withFolder.preset == plain.preset &&
+	      withFolder.keepRunning == plain.keepRunning && withFolder.stopDelaySeconds == plain.stopDelaySeconds);
+}
+
 void bridge()
 {
 	BridgeAnswer a = parseBridgeAnswer(R"({"state":"ready","port":50123,"session":"0123456789abcdef","token":")" +
@@ -221,6 +236,7 @@ void gating()
 
 int main()
 {
+	settings();
 	bridge();
 	status();
 	devicesAndPresets();

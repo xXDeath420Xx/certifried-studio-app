@@ -164,7 +164,7 @@ uint32_t VeyraHost::childPid() const
 	return child_ ? child_->pid : 0;
 }
 
-std::string VeyraHost::ensure(const std::string &folder)
+std::string VeyraHost::ensure()
 {
 	try {
 		{
@@ -177,13 +177,6 @@ std::string VeyraHost::ensure(const std::string &folder)
 			const milliseconds t = now();
 			const bool wasWanted = demand_.isWanted(t);
 			demand_.wanted(t);
-			if (folder != folder_) {
-				folder_ = folder;
-				lookupAt_ = milliseconds(-1000000); // look again now
-				if (!child_) {
-					nextStart_ = milliseconds(0);
-				}
-			}
 			if (!child_ && state_ == "off") {
 				state_ = "starting";
 			}
@@ -191,40 +184,39 @@ std::string VeyraHost::ensure(const std::string &folder)
 				wake_.notify_all();
 			}
 		}
-		return view(true, folder);
+		return view(true);
 	} catch (...) {
 		return R"({"state":"failed","text":"Veyra could not be started."})";
 	}
 }
 
-std::string VeyraHost::info(const std::string &folder)
+std::string VeyraHost::info()
 {
 	try {
 		bool look = false;
 		{
 			std::lock_guard<std::mutex> lock(mutex_);
-			look = folder != lookupFolder_ || now() - lookupAt_ > kLookupReuse;
+			look = now() - lookupAt_ > kLookupReuse;
 		}
 		if (look) {
-			auto found = findInstall(folder);
+			auto found = findInstall();
 			std::lock_guard<std::mutex> lock(mutex_);
-			lookupFolder_ = folder;
 			lookupAt_ = now();
 			lookup_ = std::move(found);
 		}
-		return view(false, folder);
+		return view(false);
 	} catch (...) {
 		return R"({"state":"failed","text":"Veyra's install could not be checked."})";
 	}
 }
 
-std::string VeyraHost::view(bool withSecrets, const std::string &folder)
+std::string VeyraHost::view(bool withSecrets)
 {
 	std::error_code ec;
 	const bool exe = fs::is_regular_file(config_.exe, ec);
 	std::lock_guard<std::mutex> lock(mutex_);
 	HostView v;
-	v.install = (folder == lookupFolder_) ? lookup_ : childInstall_;
+	v.install = child_ ? childInstall_ : lookup_;
 	if (!exe) {
 		v.state = "no_exe";
 	} else if (child_ && child_->port) {
@@ -241,24 +233,118 @@ std::string VeyraHost::view(bool withSecrets, const std::string &folder)
 	return hostJson(v);
 }
 
-std::optional<VeyraInstall> VeyraHost::findInstall(const std::string &folder)
+namespace {
+
+// The install a chosen folder names: the install folder itself, its versions\<version> folder, or a program in it.
+std::optional<VeyraInstall> installFromChoice(const fs::path &chosen)
 {
-	std::vector<fs::path> roots;
-	if (!folder.empty()) {
-		const fs::path chosen(wide(folder));
-		roots.push_back(chosen);
-		// The version folder or a program inside the install also names it.
-		if (const fs::path r = rootFromProgram(chosen / L"veyra_qml_ui.exe"); !r.empty()) {
-			roots.push_back(r);
+	if (auto in = installAt(chosen)) {
+		return in;
+	}
+	for (const fs::path &p : {chosen / L"veyra_qml_ui.exe", chosen}) {
+		if (const fs::path r = rootFromProgram(p); !r.empty()) {
+			if (auto in = installAt(r)) {
+				return in;
+			}
 		}
 	}
+	return std::nullopt;
+}
+
+std::string readPathFile(const fs::path &file)
+{
+	if (file.empty()) {
+		return {};
+	}
+	std::ifstream in(file, std::ios::binary);
+	std::string text(1025, '\0');
+	in.read(text.data(), 1024);
+	text.resize(static_cast<std::size_t>(in.gcount()));
+	return text.size() >= 1024 ? std::string() : text;
+}
+
+bool writePathFile(const fs::path &file, const fs::path &value)
+{
+	std::error_code ec;
+	fs::create_directories(file.parent_path(), ec);
+	const fs::path tmp = file.wstring() + L".tmp";
+	{
+		std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+		out << utf8(value.wstring());
+		if (!out) {
+			return false;
+		}
+	}
+	fs::rename(tmp, file, ec);
+	if (ec) {
+		fs::remove(tmp, ec);
+		return false;
+	}
+	return true;
+}
+
+} // namespace
+
+fs::path VeyraHost::overrideFolder() const
+{
+	const std::string text = readPathFile(config_.overrideFile);
+	return text.empty() ? fs::path() : fs::path(wide(text));
+}
+
+bool VeyraHost::setOverrideFolder(const fs::path &chosen, std::string &why)
+{
+	const auto in = installFromChoice(chosen);
+	if (!in) {
+		why = "This folder is not a Veyra install. Choose the folder that holds Veyra.exe.";
+		return false;
+	}
+	const std::string problem = pathProblem(in->dataDir, in->versionDir, config_.appDir, config_.refusedDirs);
+	if (!problem.empty()) {
+		why = "Veyra cannot be used from this folder: " + problem + ".";
+		return false;
+	}
+	if (config_.overrideFile.empty() || !writePathFile(config_.overrideFile, in->root)) {
+		why = "The choice could not be saved.";
+		return false;
+	}
+	log("veyra: install folder chosen in the app");
+	installChanged();
+	return true;
+}
+
+void VeyraHost::clearOverride()
+{
+	std::error_code ec;
+	if (!config_.overrideFile.empty()) {
+		fs::remove(config_.overrideFile, ec);
+	}
+	installChanged();
+}
+
+// The person picked another install (or none): look again now; a child running from another install restarts.
+void VeyraHost::installChanged()
+{
+	auto found = findInstall();
+	std::lock_guard<std::mutex> lock(mutex_);
+	lookupAt_ = now();
+	lookup_ = found;
+	nextStart_ = milliseconds(0);
+	if (child_ && childInstall_ && (!found || found->versionDir != childInstall_->versionDir)) {
+		restartChild_ = true;
+	}
+	wake_.notify_all();
+}
+
+std::optional<VeyraInstall> VeyraHost::findInstall()
+{
+	// The app's own folder picker's choice (bridge config, never scene data).
 	std::optional<VeyraInstall> found;
-	for (const auto &r : roots) {
-		if ((found = installAt(r))) {
+	if (const fs::path chosen = overrideFolder(); !chosen.empty()) {
+		if ((found = installFromChoice(chosen))) {
 			return found;
 		}
 	}
-	if (!config_.onlyNamedFolders) {
+	if (!config_.skipMachineLookups) {
 		std::vector<fs::path> autos;
 		// Veyra's own "Start Veyra when you sign in to Windows" (veyra-fork src/ui/LoginStartup.h).
 		const std::wstring run = regString(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
@@ -292,17 +378,7 @@ std::optional<VeyraInstall> VeyraHost::findInstall(const std::string &folder)
 			if ((found = installAt(r))) {
 				// Remembered, so a portable Veyra seen running once is still found after it closed.
 				if (!config_.memoryFile.empty() && rememberedRoot() != found->root) {
-					std::error_code ec;
-					const fs::path tmp = config_.memoryFile.wstring() + L".tmp";
-					fs::create_directories(config_.memoryFile.parent_path(), ec);
-					{
-						std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-						out << utf8(found->root.wstring());
-					}
-					fs::rename(tmp, config_.memoryFile, ec);
-					if (ec) {
-						fs::remove(tmp, ec);
-					}
+					writePathFile(config_.memoryFile, found->root);
 				}
 				return found;
 			}
@@ -314,14 +390,8 @@ std::optional<VeyraInstall> VeyraHost::findInstall(const std::string &folder)
 
 fs::path VeyraHost::rememberedRoot() const
 {
-	if (config_.memoryFile.empty()) {
-		return {};
-	}
-	std::ifstream in(config_.memoryFile, std::ios::binary);
-	std::string text(1025, '\0');
-	in.read(text.data(), 1024);
-	text.resize(static_cast<std::size_t>(in.gcount()));
-	return text.empty() || text.size() >= 1024 ? fs::path() : fs::path(wide(text));
+	const std::string text = readPathFile(config_.memoryFile);
+	return text.empty() ? fs::path() : fs::path(wide(text));
 }
 
 bool VeyraHost::launch(const VeyraInstall &install)
@@ -573,6 +643,16 @@ void VeyraHost::run()
 					}
 					continue;
 				}
+				if (restartChild_) {
+					restartChild_ = false;
+					lock.unlock();
+					log("veyra-headless: another Veyra install was chosen; restarting it");
+					endChild(true);
+					lock.lock();
+					state_ = "starting";
+					nextStart_ = milliseconds(0);
+					continue;
+				}
 				if (idle) {
 					lock.unlock();
 					log("veyra-headless: not used for a while; asking it to quit");
@@ -584,12 +664,12 @@ void VeyraHost::run()
 			}
 
 			if (!child_ && wanted && t >= nextStart_) {
-				const std::string folder = folder_;
-				const bool reuse = folder == lookupFolder_ && t - lookupAt_ <= kLookupReuse;
+				restartChild_ = false;
+				const bool reuse = t - lookupAt_ <= kLookupReuse;
 				std::optional<VeyraInstall> install = lookup_;
 				lock.unlock();
 				if (!reuse) {
-					install = findInstall(folder);
+					install = findInstall();
 				}
 				std::error_code ec;
 				const bool exe = fs::is_regular_file(config_.exe, ec);
@@ -598,7 +678,6 @@ void VeyraHost::run()
 					break;
 				}
 				if (!reuse) {
-					lookupFolder_ = folder;
 					lookupAt_ = now();
 					lookup_ = install;
 				}
@@ -610,7 +689,8 @@ void VeyraHost::run()
 					state_ = "no_install";
 					continue;
 				}
-				const std::string problem = pathProblem(install->dataDir, install->versionDir, config_.appDir);
+				const std::string problem =
+					pathProblem(install->dataDir, install->versionDir, config_.appDir, config_.refusedDirs);
 				if (!problem.empty()) {
 					state_ = "failed";
 					text_ = "Veyra cannot be used from this folder: " + problem + ".";

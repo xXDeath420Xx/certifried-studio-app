@@ -16,6 +16,20 @@
 
 namespace cf::veyra {
 
+// ---- The source's own settings ---------------------------------------------------------------------------------------
+
+struct SourceSettings {
+	std::string device;  // a /devices id, or "" for the device Veyra used last
+	std::string preset;  // a /presets name, or "" for Veyra's current effects
+	bool keepRunning = false;
+	int stopDelaySeconds = 10; // 0..600
+};
+// The source's settings JSON (obs_data_get_json). Security ruling: nothing here names where Veyra is installed. Scene
+// collections are shared and imported, so a folder in them would choose where Veyra's runtime DLLs load from; a
+// "veyra_folder" key left by an earlier beta is ignored. The install comes only from the bridge (its own lookup, or
+// the folder chosen with the app's own picker).
+SourceSettings parseSourceSettings(std::string_view settingsJson);
+
 // ---- The bridge (certifried-bridge src/veyra/veyra-host.hpp) --------------------------------------------------------
 
 struct InstallInfo {

@@ -8,7 +8,7 @@
 // obs-websocket's config.json, the server on with a password, 127.0.0.1 only unless the person allows other devices
 // (Task 2.11, services/ws-config.hpp; rules W01, W02); and the first-run wizard (Task 4.1, firstrun/wizard.hpp; rule
 // F01); and headless Veyra, supervised for the "Veyra (enhanced capture)" sources (Task 5.4, veyra/veyra-host.hpp;
-// proc handlers certifried_veyra_ensure and certifried_veyra_info).
+// proc handlers certifried_veyra_ensure and certifried_veyra_info; Tools > CertiFried Studio > "Veyra folder...").
 
 #include "audio/mic-tap.hpp"
 #include "audio/sound-player.hpp"
@@ -49,6 +49,7 @@
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
+#include <QFileDialog>
 #include <QMainWindow>
 #include <QMenu>
 #include <QMessageBox>
@@ -1029,25 +1030,15 @@ bool resolvePaths(fs::path &pluginDir, fs::path &configRoot)
 	return !ec;
 }
 
-// Task 5.4: the Veyra sources' procs (plugins/veyra-source). Any thread; they never wait on the child.
-//   void certifried_veyra_ensure(in string folder, out string json): a source wants Veyra now (starts it if needed);
-//     json is veyra-rules.hpp hostJson, with port, session and token once it is ready. Never log it.
-//   void certifried_veyra_info(in string folder, out string json): the same without wanting Veyra, port or token.
-// folder: the source's "Veyra folder" setting (UTF-8, may be empty).
-std::string procFolder(calldata_t *cd)
-{
-	const char *folder = calldata_string(cd, "folder");
-	if (!folder) {
-		return {};
-	}
-	const std::size_t n = strnlen(folder, 2049);
-	return n > 2048 ? std::string() : std::string(folder, n);
-}
-
+// Task 5.4: the Veyra sources' procs (plugins/veyra-source). Any thread; they never wait on the child. No input:
+// security ruling, a source (scene data, shared and imported) never names the folder Veyra's DLLs load from.
+//   void certifried_veyra_ensure(out string json): a source wants Veyra now (starts it if needed); json is
+//     veyra-rules.hpp hostJson, with port, session and token once it is ready. Never log it.
+//   void certifried_veyra_info(out string json): the same without wanting Veyra, port or token.
 void procVeyraEnsure(void *, calldata_t *cd)
 {
 	try {
-		const std::string json = g_veyra ? g_veyra->ensure(procFolder(cd)) : std::string(R"({"state":"off"})");
+		const std::string json = g_veyra ? g_veyra->ensure() : std::string(R"({"state":"off"})");
 		calldata_set_string(cd, "json", json.c_str());
 	} catch (...) {
 		calldata_set_string(cd, "json", R"({"state":"failed","text":"Veyra could not be started."})");
@@ -1057,10 +1048,89 @@ void procVeyraEnsure(void *, calldata_t *cd)
 void procVeyraInfo(void *, calldata_t *cd)
 {
 	try {
-		const std::string json = g_veyra ? g_veyra->info(procFolder(cd)) : std::string(R"({"state":"off"})");
+		const std::string json = g_veyra ? g_veyra->info() : std::string(R"({"state":"off"})");
 		calldata_set_string(cd, "json", json.c_str());
 	} catch (...) {
 		calldata_set_string(cd, "json", R"({"state":"failed"})");
+	}
+}
+
+// Folders where a Veyra "install" may never be loaded from (a runtime root there is refused): the temp folders,
+// Downloads, and this app's scene-collection folder.
+std::vector<fs::path> veyraRefusedDirs()
+{
+	std::vector<fs::path> dirs;
+	wchar_t buf[MAX_PATH * 2]{};
+	if (DWORD n = GetTempPathW(static_cast<DWORD>(std::size(buf)), buf); n && n < std::size(buf)) {
+		dirs.emplace_back(std::wstring(buf, n));
+		wchar_t longBuf[MAX_PATH * 2]{};
+		if (DWORD m = GetLongPathNameW(buf, longBuf, static_cast<DWORD>(std::size(longBuf))); m && m < std::size(longBuf)) {
+			dirs.emplace_back(std::wstring(longBuf, m));
+		}
+	}
+	for (const wchar_t *var : {L"TEMP", L"TMP"}) {
+		if (DWORD n = GetEnvironmentVariableW(var, buf, static_cast<DWORD>(std::size(buf))); n && n < std::size(buf)) {
+			dirs.emplace_back(std::wstring(buf, n));
+		}
+	}
+	if (DWORD n = GetWindowsDirectoryW(buf, static_cast<UINT>(std::size(buf))); n && n < std::size(buf)) {
+		dirs.push_back(fs::path(std::wstring(buf, n)) / L"Temp");
+	}
+	const auto known = [](const KNOWNFOLDERID &id) {
+		PWSTR p = nullptr;
+		fs::path out;
+		if (SUCCEEDED(SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, nullptr, &p)) && p) {
+			out = fs::path(p);
+		}
+		CoTaskMemFree(p);
+		return out;
+	};
+	if (const fs::path downloads = known(FOLDERID_Downloads); !downloads.empty()) {
+		dirs.push_back(downloads);
+	}
+	if (const fs::path local = known(FOLDERID_LocalAppData); !local.empty()) {
+		dirs.push_back(local / L"Temp");
+	}
+	if (!g_configRoot.empty()) {
+		dirs.push_back(g_configRoot / L"basic" / L"scenes");
+	}
+	return dirs;
+}
+
+// Tools > CertiFried Studio > "Veyra folder...": the only way to name the Veyra install by hand (the app's own
+// folder picker; kept in the bridge's config). Qt thread.
+void chooseVeyraFolder()
+{
+	if (!g_veyra) {
+		return;
+	}
+	auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+	const fs::path current = g_veyra->overrideFolder();
+	QMessageBox ask(QMessageBox::Question, QStringLiteral("Veyra folder"),
+			current.empty()
+				? QStringLiteral("CertiFried Studio finds your Veyra install by itself. Choose its folder only "
+						 "if it is not found (for example a portable copy).")
+				: QStringLiteral("Veyra is used from the folder you chose:\n%1")
+					  .arg(QString::fromStdWString(current.wstring())),
+			QMessageBox::Cancel, main);
+	QPushButton *pick = ask.addButton(QStringLiteral("Choose folder…"), QMessageBox::AcceptRole);
+	QPushButton *forget = current.empty() ? nullptr
+					      : ask.addButton(QStringLiteral("Find it by itself"), QMessageBox::ResetRole);
+	ask.exec();
+	if (forget && ask.clickedButton() == forget) {
+		g_veyra->clearOverride();
+		return;
+	}
+	if (ask.clickedButton() != pick) {
+		return;
+	}
+	const QString dir = QFileDialog::getExistingDirectory(main, QStringLiteral("Choose the folder Veyra is installed in"));
+	if (dir.isEmpty()) {
+		return;
+	}
+	std::string why;
+	if (!g_veyra->setOverrideFolder(fs::path(QDir::toNativeSeparators(dir).toStdWString()), why)) {
+		QMessageBox::warning(main, QStringLiteral("Veyra folder"), QString::fromStdString(why));
 	}
 }
 
@@ -1071,7 +1141,9 @@ void startVeyraHost()
 	cfg.exe = cfg.appDir / L"veyra-headless" / L"veyra-headless.exe";
 	if (!g_pluginDir.empty()) {
 		cfg.memoryFile = g_pluginDir / L"veyra-install.txt";
+		cfg.overrideFile = g_pluginDir / L"veyra-folder.txt";
 	}
+	cfg.refusedDirs = veyraRefusedDirs();
 	cfg.parentPid = GetCurrentProcessId();
 	cf::veyra::HostCallbacks cb;
 	cb.log = [](const std::string &line) {
@@ -1082,10 +1154,21 @@ void startVeyraHost()
 		onUi([t]() { showNotice(QStringLiteral("CertiFried Studio"), t); });
 	};
 	g_veyra = new cf::veyra::VeyraHost(std::move(cfg), std::move(cb));
-	proc_handler_add(obs_get_proc_handler(), "void certifried_veyra_ensure(in string folder, out string json)",
-			 procVeyraEnsure, nullptr);
-	proc_handler_add(obs_get_proc_handler(), "void certifried_veyra_info(in string folder, out string json)",
-			 procVeyraInfo, nullptr);
+	proc_handler_add(obs_get_proc_handler(), "void certifried_veyra_ensure(out string json)", procVeyraEnsure,
+			 nullptr);
+	proc_handler_add(obs_get_proc_handler(), "void certifried_veyra_info(out string json)", procVeyraInfo, nullptr);
+	if (!g_pluginDir.empty()) {
+		if (QMenu *menu = toolsMenu()) {
+			QAction *veyra = menu->addAction(QStringLiteral("Veyra folder…"));
+			QObject::connect(veyra, &QAction::triggered, veyra, []() {
+				try {
+					chooseVeyraFolder();
+				} catch (...) {
+					blog(LOG_WARNING, "[certifried-bridge] the Veyra folder could not be chosen");
+				}
+			});
+		}
+	}
 }
 
 void stopVeyraHost()

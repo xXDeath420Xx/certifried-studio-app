@@ -17,8 +17,8 @@ constexpr int64_t kListsEveryMs = 5000;
 constexpr int64_t kGuardEveryMs = 5000;
 constexpr int64_t kRestartEveryMs = 15000;
 
-// A proc of another plugin (the bridge's, the guard's): its JSON, or "" when it is not there.
-std::string callJsonProc(const char *name, const std::string *folder)
+// A proc of another plugin (the bridge's, the guard's): its JSON, or "" when it is not there. None takes input.
+std::string callJsonProc(const char *name)
 {
 	proc_handler_t *ph = obs_get_proc_handler();
 	if (!ph) {
@@ -26,9 +26,6 @@ std::string callJsonProc(const char *name, const std::string *folder)
 	}
 	calldata_t cd;
 	calldata_init(&cd);
-	if (folder) {
-		calldata_set_string(&cd, "folder", folder->c_str());
-	}
 	std::string out;
 	if (proc_handler_call(ph, name, &cd)) {
 		const char *json = calldata_string(&cd, "json");
@@ -100,7 +97,7 @@ void VeyraControl::stop()
 void VeyraControl::setSettings(const SourceSettings &s)
 {
 	std::lock_guard<std::mutex> lock(mutex_);
-	const bool changed = s.device != settings_.device || s.preset != settings_.preset || s.folder != settings_.folder;
+	const bool changed = s.device != settings_.device || s.preset != settings_.preset;
 	settings_ = s;
 	settings_.stopDelaySeconds = std::max(0, std::min(600, s.stopDelaySeconds));
 	if (changed) {
@@ -176,14 +173,14 @@ ControlView VeyraControl::view() const
 	return view_;
 }
 
-BridgeAnswer VeyraControl::infoNow(const std::string &folder) const
+BridgeAnswer VeyraControl::infoNow() const
 {
-	return parseBridgeAnswer(callJsonProc("certifried_veyra_info", &folder));
+	return parseBridgeAnswer(callJsonProc("certifried_veyra_info"));
 }
 
 GuardView VeyraControl::guardNow()
 {
-	return parseGuard(callJsonProc("performance_guard_latest", nullptr));
+	return parseGuard(callJsonProc("performance_guard_latest"));
 }
 
 // Worker: true once stop() was asked; checked before every request, so stop() waits for one request at most.
@@ -285,13 +282,13 @@ void VeyraControl::round()
 	BridgeAnswer bridge;
 	bool asked = false;
 	if (wanted) {
-		std::string json = callJsonProc("certifried_veyra_ensure", &settings.folder);
+		std::string json = callJsonProc("certifried_veyra_ensure");
 		bridge = parseBridgeAnswer(json);
 		SecureZeroMemory(json.data(), json.size());
 		asked = true;
 	} else if (t - lastInfo_ >= kInfoEveryMs) {
 		lastInfo_ = t;
-		bridge = parseBridgeAnswer(callJsonProc("certifried_veyra_info", &settings.folder));
+		bridge = parseBridgeAnswer(callJsonProc("certifried_veyra_info"));
 		asked = true;
 	}
 	if (asked) {

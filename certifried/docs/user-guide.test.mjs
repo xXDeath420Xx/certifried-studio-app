@@ -63,4 +63,7 @@ test('user guide: the Veyra source says how to add and use it (Task 5.4)', () =>
   assert.match(section, /Not available on this PC/);
   assert.match(section, /Veyra's window is open/);
   assert.match(section, /different graphics card/);
+  // Security ruling: the install folder is an app setting (the Tools menu), never a source setting.
+  assert.match(section, /\*\*Tools > CertiFried Studio > Veyra folder…\*\*/);
+  assert.match(section, /scene collection you import can never change where Veyra runs from/);
 });

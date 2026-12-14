@@ -333,7 +333,8 @@ std::wstring headlessCommandLine(const HeadlessArgs &a)
 	       quoteArg(a.runtimeRoot.wstring()) + L" --parent-pid " + std::to_wstring(a.parentPid);
 }
 
-std::string pathProblem(const fs::path &dataDir, const fs::path &runtimeRoot, const fs::path &appDir)
+std::string pathProblem(const fs::path &dataDir, const fs::path &runtimeRoot, const fs::path &appDir,
+			const std::vector<fs::path> &refused)
 {
 	const std::wstring data = dataDir.wstring();
 	const std::wstring root = withoutTrailingSeparators(runtimeRoot).wstring();
@@ -360,6 +361,12 @@ std::string pathProblem(const fs::path &dataDir, const fs::path &runtimeRoot, co
 	const std::wstring app = appDir.wstring();
 	if (!app.empty() && (inside(data, app) || inside(root, app))) {
 		return "a Veyra folder is inside CertiFried Studio's install folder";
+	}
+	for (const fs::path &r : refused) {
+		const std::wstring dir = withoutTrailingSeparators(r).wstring();
+		if (!dir.empty() && inside(root, dir)) {
+			return "it is in a temporary, downloads or scene-collection folder";
+		}
 	}
 	return {};
 }
