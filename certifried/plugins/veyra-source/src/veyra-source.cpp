@@ -295,11 +295,7 @@ struct VeyraSource {
 
 		StatusInputs in;
 		in.needsD3D11 = notD3D11;
-		in.adapterMismatch = step.verdict == HeaderVerdict::AdapterMismatch;
-		in.unknownHeader = step.verdict == HeaderVerdict::Unknown;
-		in.headerLive = step.live;
-		in.producerGone = step.verdict == HeaderVerdict::ProducerGone;
-		in.headerText = step.statusText;
+		setHeaderInputs(in, step.verdict, step.live, step.statusText);
 		in.child = control->child();
 		in.childText = control->childText();
 		in.vendor = vendor;

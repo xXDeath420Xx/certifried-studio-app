@@ -1,6 +1,7 @@
 #include "header-check.hpp"
 
 #include <algorithm>
+#include <utility>
 #include <vector>
 
 namespace cf::veyra {
@@ -97,10 +98,13 @@ HeaderVerdict checkHeader(const HeaderSnapshot &h, const Luid &obsAdapter, bool 
 	if (h.producerAlive == 0 || !producerRunning) {
 		return HeaderVerdict::ProducerGone;
 	}
-	const bool objects = h.width != 0 || h.height != 0 || h.dxgiFormat != 0;
-	if (!objects) {
-		// Nothing can be published without objects.
-		return h.latestSlot == kNoSlot ? HeaderVerdict::NoObjects : HeaderVerdict::Unknown;
+	// The size alone says whether objects exist. The fork writes its header with width = height = 0 and the format
+	// already R8G8B8A8_UNORM ("always", SharedTextureOutput::start()) and keeps it so until the first frame's objects:
+	// while the Veyra window holds the device, while the capture starts, and on a failure before any frame.
+	if (h.width == 0 && h.height == 0) {
+		// Nothing can be published without objects; a format the fork never writes is not its header.
+		const bool knownFormat = h.dxgiFormat == 0 || h.dxgiFormat == kFormatR8G8B8A8Unorm;
+		return h.latestSlot == kNoSlot && knownFormat ? HeaderVerdict::NoObjects : HeaderVerdict::Unknown;
 	}
 	if (h.width == 0 || h.height == 0 || h.width > kMaxSide || h.height > kMaxSide ||
 	    h.dxgiFormat != kFormatR8G8B8A8Unorm) {
@@ -227,6 +231,20 @@ std::string wordRuntimeNote(std::string_view text, GpuVendorId vendor)
 		out += plain;
 	}
 	return out;
+}
+
+bool verdictLive(HeaderVerdict v)
+{
+	return v == HeaderVerdict::NoObjects || v == HeaderVerdict::Ready;
+}
+
+void setHeaderInputs(StatusInputs &in, HeaderVerdict verdict, bool live, std::string headerText)
+{
+	in.adapterMismatch = verdict == HeaderVerdict::AdapterMismatch;
+	in.unknownHeader = verdict == HeaderVerdict::Unknown;
+	in.headerLive = live;
+	in.producerGone = verdict == HeaderVerdict::ProducerGone;
+	in.headerText = std::move(headerText);
 }
 
 std::string statusFrameText(const StatusInputs &in)

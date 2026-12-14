@@ -4,8 +4,8 @@
 // modelled on the fork's Task 5.1 test helper (tests/unit/SharedTextureOutputTests.cpp, Producer). The fork's sink
 // itself needs Veyra's compiled shaders and base library, which this repo does not build, so its publish steps are
 // repeated here with a clear instead of the sink's compute pass:
-//   - the header Local\CertiFriedVeyra-<session>: version, size, R8G8B8A8_UNORM, adapter LUID, no slot, pid, status,
-//     and magic last;
+//   - the header Local\CertiFriedVeyra-<session> as the fork's start() writes it: version, size 0, R8G8B8A8_UNORM, a
+//     zero LUID, no slot, pid, status, and magic last; then, with the first objects, their size and adapter LUID;
 //   - three D3D12_HEAP_FLAG_SHARED R8G8B8A8_UNORM textures with ALLOW_RENDER_TARGET, Local\CertiFriedVeyraTex<i>-<s>,
 //     and a D3D12_FENCE_FLAG_SHARED fence Local\CertiFriedVeyraFence-<s>;
 //   - each frame: a slot that is neither latestSlot nor readerSlot is cleared to the colour on the GPU; after the GPU
@@ -16,9 +16,13 @@
 //       [--adapter warp|<index>] [--adapter-luid <low hex>:<high hex>] [--luid-override <low hex>:<high hex>]
 //       [--frames <n>] [--exit-after-ms <ms>]
 //       [--resize-after <n> --new-width <w> --new-height <h> --color2 RRGGBBAA] [--status <0..3>] [--status-text <t>]
+//       [--objects-after-ms <ms>]
 //
-// stdout: "ready <luid low hex> <luid high hex>" once the header exists, then nothing. --frames stops publishing after
-// n frames (the process stays, like a paused Veyra). --exit-after-ms is a clean stop (no slot, producerAlive 0).
+// stdout: "ready <luid low hex> <luid high hex>" once the header and the first objects exist, then nothing. With
+// --objects-after-ms the line comes once the header exists, and the objects follow that many ms later (the header stays
+// in the fork's initial state until then, as while the Veyra window holds the device or the capture is starting).
+// --frames stops publishing after n frames (the process stays, like a paused Veyra). --exit-after-ms is a clean stop
+// (no slot, producerAlive 0).
 // Killing the process is the "producer died" case. Exit code 0, or 2 for bad arguments, 3 for a D3D12 failure.
 
 #include "header-check.hpp"
@@ -50,7 +54,7 @@ struct Options {
 	bool luidOverride = false; // --luid-override: write this LUID into the header instead of the real one
 	Luid luid;
 	uint64_t frames = 0, resizeAfter = 0;
-	uint32_t exitAfterMs = 0;
+	uint32_t exitAfterMs = 0, objectsAfterMs = 0;
 	uint32_t status = kStatusOk;
 	std::string statusText;
 };
@@ -117,6 +121,8 @@ bool parse(int argc, wchar_t **argv, Options &o)
 			o.resizeAfter = std::wcstoull(v, nullptr, 10);
 		} else if (a == L"--exit-after-ms") {
 			o.exitAfterMs = static_cast<uint32_t>(std::wcstoul(v, nullptr, 10));
+		} else if (a == L"--objects-after-ms") {
+			o.objectsAfterMs = static_cast<uint32_t>(std::wcstoul(v, nullptr, 10));
 		} else if (a == L"--status") {
 			o.status = static_cast<uint32_t>(std::wcstoul(v, nullptr, 10));
 		} else if (a == L"--status-text") {
@@ -246,6 +252,12 @@ struct Producer {
 			return false;
 		}
 		store32(h->version, kVersion);
+		// The fork's SharedTextureOutput::start(): no size yet, the format already set, a zero LUID.
+		store32(h->width, 0);
+		store32(h->height, 0);
+		store32(h->dxgiFormat, kFormatR8G8B8A8Unorm);
+		store32(h->luidLow, 0);
+		InterlockedExchange(reinterpret_cast<volatile LONG *>(&h->luidHigh), 0);
 		store32(h->latestSlot, kNoSlot);
 		store32(h->readerSlot, kNoSlot);
 		store32(h->producerAlive, GetCurrentProcessId());
@@ -392,7 +404,7 @@ int wmain(int argc, wchar_t **argv)
 		std::fprintf(stderr, "bad arguments\n");
 		return 2;
 	}
-	if (!p.createDevice() || !p.createHeader() || !p.createObjects(p.o.width, p.o.height)) {
+	if (!p.createDevice() || !p.createHeader() || (!p.o.objectsAfterMs && !p.createObjects(p.o.width, p.o.height))) {
 		std::fprintf(stderr, "D3D12 setup failed\n");
 		return 3;
 	}
@@ -402,6 +414,20 @@ int wmain(int argc, wchar_t **argv)
 	std::fflush(stdout);
 
 	const ULONGLONG started = GetTickCount64();
+	if (p.o.objectsAfterMs) {
+		// The header alone, in its initial state, until then (a clean stop may come first).
+		while (GetTickCount64() - started < p.o.objectsAfterMs) {
+			if (p.o.exitAfterMs && GetTickCount64() - started >= p.o.exitAfterMs) {
+				p.cleanStop();
+				return 0;
+			}
+			Sleep(10);
+		}
+		if (!p.createObjects(p.o.width, p.o.height)) {
+			std::fprintf(stderr, "D3D12 setup failed\n");
+			return 3;
+		}
+	}
 	const DWORD frameMs = 1000 / p.o.fps;
 	uint64_t published = 0;
 	for (;;) {

@@ -1,8 +1,10 @@
 // header-check (Task 5.4): the "Veyra (enhanced capture)" source's rules on the shared header: magic, version,
 // format, size and slot checks, the adapter LUID, a stale or dead producer, the 500 ms / 2 s timing, the open retry,
-// the status frame's text and the runtime note's wording for the GPU in use.
+// the status frame's text and the runtime note's wording for the GPU in use. Task 5.5b: the fork's own header before
+// its first frame (format set, size 0) and the text the source shows for it.
 
 #include "header-check.hpp"
+#include "control-rules.hpp"
 
 #include "check.hpp"
 
@@ -61,7 +63,14 @@ void formatSizeSlots()
 	h.width = kMaxSide + 1;
 	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::Unknown);
 	h = good();
-	h.height = 0; // objects described with no size
+	h.height = 0; // one side of the size is zero, the other is not
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::Unknown);
+	h.latestSlot = kNoSlot;
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::Unknown);
+	h = good();
+	h.width = 0;
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::Unknown);
+	h.latestSlot = kNoSlot;
 	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::Unknown);
 	h = good();
 	h.latestSlot = 3;
@@ -78,6 +87,152 @@ void formatSizeSlots()
 	// A slot published while the size says "no objects" is not a header we understand.
 	h.latestSlot = 0;
 	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::Unknown);
+}
+
+// The header exactly as the shipped fork's SharedTextureOutput::start() writes it (certifried-headless-f3efdc7,
+// src/engine/SharedTextureOutput.cpp:257-265): width = height = 0, dxgiFormat = R8G8B8A8_UNORM ("always", its header's
+// contract), a zero LUID, no slot, the producer's pid, and its status. It stays so until the first frame's objects.
+HeaderSnapshot forkInitial(uint32_t status, const std::string &text)
+{
+	HeaderSnapshot h;
+	h.magic = kMagic;
+	h.version = kVersion;
+	h.width = h.height = 0;
+	h.dxgiFormat = kFormatR8G8B8A8Unorm;
+	h.adapter = {};
+	h.frameCounter = 0;
+	h.latestSlot = kNoSlot;
+	h.producerAlive = 4242;
+	h.status = status;
+	h.statusText = text;
+	return h;
+}
+
+void forkInitialHeader()
+{
+	// Not ready yet, whether the format is already set (the fork) or still 0.
+	HeaderSnapshot h = forkInitial(kStatusDeviceBusy, "busy");
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::NoObjects);
+	h.dxgiFormat = 0;
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::NoObjects);
+	// A takeover of a dead producer's header keeps its frameCounter: still not ready.
+	h = forkInitial(kStatusNoSignal, "");
+	h.frameCounter = 812;
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::NoObjects);
+	// Its producer gone: gone, as before.
+	CHECK(checkHeader(h, kObs, false) == HeaderVerdict::ProducerGone);
+
+	// A zero size with a slot published is not a header we understand, with either format.
+	h = forkInitial(kStatusOk, "");
+	h.latestSlot = 0;
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::Unknown);
+	h.dxgiFormat = 0;
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::Unknown);
+	// One side zero, the other not: unknown, with or without a slot.
+	for (const uint32_t slot : {kNoSlot, 0u}) {
+		h = forkInitial(kStatusOk, "");
+		h.latestSlot = slot;
+		h.width = 2560;
+		CHECK(checkHeader(h, kObs, true) == HeaderVerdict::Unknown);
+		h.width = 0;
+		h.height = 1440;
+		CHECK(checkHeader(h, kObs, true) == HeaderVerdict::Unknown);
+	}
+	// A zero size with a format the fork never writes: unknown.
+	h = forkInitial(kStatusOk, "");
+	h.dxgiFormat = 10;
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::Unknown);
+	// The objects made (size, format, LUID) but nothing published yet: ready, nothing to copy.
+	h = forkInitial(kStatusOk, "");
+	h.width = 2560;
+	h.height = 1440;
+	h.adapter = kObs;
+	CHECK(checkHeader(h, kObs, true) == HeaderVerdict::Ready);
+}
+
+// What the source shows before its first frame: the header's own words (the headless writes /status and the header
+// from the same state, apps/veyra-headless/main.cpp publish()), never "does not match". The text of one render goes
+// header -> checkHeader -> setHeaderInputs -> statusFrameText, as veyra-source.cpp render() does it.
+std::string shownText(const HeaderSnapshot &h, ChildState child)
+{
+	const HeaderVerdict v = checkHeader(h, kObs, true);
+	StatusInputs in;
+	setHeaderInputs(in, v, verdictLive(v), h.statusText);
+	in.child = child;
+	in.vendor = GpuVendorId::Nvidia;
+	return statusFrameText(in);
+}
+
+void textBeforeFirstFrame()
+{
+	// The fork's words (apps/veyra-headless/main.cpp kBusyText and publish()).
+	const std::string busy = "Veyra's window is open. Close it to use Veyra inside CertiFried Studio.";
+	const std::string starting = "Veyra is starting the capture.";
+	const std::string stopped = "Veyra is stopped.";
+	const std::string failed = "Veyra could not start: the source did not start";
+
+	// /status says device_busy (the owner's Veyra window holds the capture device)...
+	const auto busyStatus = parseStatus(
+		R"({"state":"device_busy","device":"","preset":"","fps":0,"width":0,"height":0,"statusText":")" + busy +
+		R"(","errorCode":""})");
+	CHECK(busyStatus && busyStatus->state == VeyraState::DeviceBusy && busyStatus->width == 0);
+	// ...and the header at the same moment: the fork's initial objects with the busy status.
+	for (const ChildState child : {ChildState::Ready, ChildState::Starting}) {
+		CHECK(shownText(forkInitial(kStatusDeviceBusy, busy), child) == busy);
+	}
+
+	// /status says starting: the header's starting words.
+	const auto startingStatus = parseStatus(
+		R"({"state":"starting","device":"","preset":"","fps":0,"width":0,"height":0,"statusText":")" + starting +
+		R"(","errorCode":""})");
+	CHECK(startingStatus && startingStatus->state == VeyraState::Starting);
+	CHECK(shownText(forkInitial(kStatusNoSignal, starting), ChildState::Ready) == starting);
+
+	// Idle and failed before any frame: their words too.
+	CHECK(shownText(forkInitial(kStatusNoSignal, stopped), ChildState::Ready) == stopped);
+	CHECK(shownText(forkInitial(kStatusError, failed), ChildState::Ready) == failed);
+	CHECK(shownText(forkInitial(kStatusError, "Install Veyra to use this."), ChildState::Ready) ==
+	      "Install Veyra to use this.");
+
+	// Never "does not match" for any header state the fork writes before its first frame.
+	for (const uint32_t status : {kStatusOk, kStatusNoSignal, kStatusDeviceBusy, kStatusError}) {
+		for (const uint32_t format : {kFormatR8G8B8A8Unorm, 0u}) {
+			HeaderSnapshot h = forkInitial(status, busy);
+			h.dxgiFormat = format;
+			CHECK(shownText(h, ChildState::Ready) != kTextUnknownHeader);
+		}
+	}
+
+	// A header we really do not understand still says so.
+	HeaderSnapshot bad = forkInitial(kStatusDeviceBusy, busy);
+	bad.latestSlot = 0;
+	CHECK(shownText(bad, ChildState::Ready) == kTextUnknownHeader);
+	bad = forkInitial(kStatusDeviceBusy, busy);
+	bad.width = 2560;
+	CHECK(shownText(bad, ChildState::Ready) == kTextUnknownHeader);
+}
+
+void headerInputs()
+{
+	// Which verdicts are a live header (its producer runs and its text is current): frame-reader uses the same rule.
+	CHECK(verdictLive(HeaderVerdict::NoObjects));
+	CHECK(verdictLive(HeaderVerdict::Ready));
+	CHECK(!verdictLive(HeaderVerdict::NotReady));
+	CHECK(!verdictLive(HeaderVerdict::Unknown));
+	CHECK(!verdictLive(HeaderVerdict::ProducerGone));
+	CHECK(!verdictLive(HeaderVerdict::AdapterMismatch));
+
+	StatusInputs in;
+	setHeaderInputs(in, HeaderVerdict::AdapterMismatch, false, "x");
+	CHECK(in.adapterMismatch && !in.unknownHeader && !in.headerLive && !in.producerGone && in.headerText == "x");
+	setHeaderInputs(in, HeaderVerdict::Unknown, false, "");
+	CHECK(!in.adapterMismatch && in.unknownHeader && !in.headerLive && !in.producerGone);
+	setHeaderInputs(in, HeaderVerdict::ProducerGone, false, "");
+	CHECK(!in.unknownHeader && in.producerGone && !in.headerLive);
+	setHeaderInputs(in, HeaderVerdict::NoObjects, true, "busy");
+	CHECK(!in.unknownHeader && !in.producerGone && in.headerLive && in.headerText == "busy");
+	setHeaderInputs(in, HeaderVerdict::NotReady, false, "");
+	CHECK(!in.adapterMismatch && !in.unknownHeader && !in.headerLive && !in.producerGone && in.headerText.empty());
 }
 
 void adapterLuid()
@@ -272,6 +427,7 @@ int main()
 {
 	magicAndVersion();
 	formatSizeSlots();
+	forkInitialHeader();
 	adapterLuid();
 	staleProducer();
 	timing();
@@ -279,5 +435,7 @@ int main()
 	statusText();
 	runtimeNote();
 	frameText();
+	headerInputs();
+	textBeforeFirstFrame();
 	return CHECK_RESULT();
 }

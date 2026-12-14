@@ -393,6 +393,7 @@ ReaderStep FrameReader::step(ID3D11Device *device, ID3D11DeviceContext *context,
 		const HeaderSnapshot h = s.snapshot();
 		const bool running = h.producerAlive != 0 && s.producerRunning(h.producerAlive);
 		s.verdict = checkHeader(h, obsAdapter, running);
+		live = verdictLive(s.verdict);
 		switch (s.verdict) {
 		case HeaderVerdict::ProducerGone:
 		case HeaderVerdict::Unknown:
@@ -406,10 +407,8 @@ ReaderStep FrameReader::step(ID3D11Device *device, ID3D11DeviceContext *context,
 			break;
 		case HeaderVerdict::NoObjects:
 			s.closeObjects();
-			live = true;
 			break;
 		case HeaderVerdict::Ready:
-			live = true;
 			break;
 		}
 		if (live) {

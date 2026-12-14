@@ -2,8 +2,9 @@
 // (cf-veyra-test-producer, the fork's producer protocol on D3D12) in another process: open, wait and copy into the
 // source's own texture (the colour read back), the frames advancing, a producer that pauses, a clean stop, a producer
 // killed mid-frame (Review Focus 5: handles released, nothing crashes, last frame then the status frame), new objects at
-// a new size, a new session, a header naming another graphics card, and no producer at all. On WARP always, and on the
-// first hardware adapter as well when there is one (CI runners have none).
+// a new size, a new session, a header naming another graphics card, no producer at all, and (Task 5.5b) the fork's
+// initial header with a status before the first objects. On WARP always, and on the first hardware adapter as well
+// when there is one (CI runners have none).
 
 #include "frame-reader.hpp"
 
@@ -361,6 +362,39 @@ void otherAdapterAndNothing(IDXGIAdapter1 *adapter, int index)
 	CHECK(s.verdict == HeaderVerdict::NotReady && none.reader.openObjects() == 0);
 }
 
+// Task 5.5b: the header in the fork's initial state (format set, size 0, no slot) with a status, as while the owner's
+// Veyra window holds the device: a live header with its own words, never "does not match"; then the first objects and
+// frames arrive and the picture shows.
+void statusBeforeObjects(IDXGIAdapter1 *adapter, int index)
+{
+	const std::string busy = "Veyra's window is open. Close it to use Veyra inside CertiFried Studio.";
+	Consumer c;
+	CHECK(c.create(adapter));
+	const std::string session = newSession();
+	ProducerProcess p;
+	CHECK(p.start("--session " + session + " --objects-after-ms 3000 --status 2 --status-text \"" + busy +
+		      "\" --color 30C060FF --adapter " + adapterArg(index)));
+	c.reader.setSession(session);
+	ReaderStep s = c.stepUntil([](const ReaderStep &r) { return r.verdict != HeaderVerdict::NotReady; }, 2000);
+	CHECK(s.verdict == HeaderVerdict::NoObjects);
+	CHECK(s.live && s.display == Display::Status && !s.copied);
+	CHECK(s.status == kStatusDeviceBusy && s.statusText == busy);
+	CHECK(s.width == 0 && s.height == 0);
+	CHECK(c.reader.openObjects() == 1); // the header only
+	// What the source draws for it (veyra-source.cpp render()).
+	StatusInputs in;
+	setHeaderInputs(in, s.verdict, s.live, s.statusText);
+	in.child = ChildState::Ready;
+	CHECK(statusFrameText(in) == busy);
+	// It stays so, calmly, until the objects come.
+	s = c.stepUntil([](const ReaderStep &r) { return r.verdict != HeaderVerdict::NoObjects; }, 1000);
+	CHECK(s.verdict == HeaderVerdict::NoObjects && s.statusText == busy);
+	// Then the first frames.
+	s = c.stepUntil([](const ReaderStep &r) { return r.copied; }, 10000);
+	CHECK(s.copied && s.verdict == HeaderVerdict::Ready && s.width == 64 && s.height == 36);
+	CHECK(c.centre() == 0x30C060FF);
+}
+
 void run(IDXGIAdapter1 *adapter, int index)
 {
 	DXGI_ADAPTER_DESC1 d{};
@@ -370,6 +404,7 @@ void run(IDXGIAdapter1 *adapter, int index)
 	pauseAndCleanStop(adapter, index);
 	resizeAndSession(adapter, index);
 	otherAdapterAndNothing(adapter, index);
+	statusBeforeObjects(adapter, index);
 }
 
 } // namespace

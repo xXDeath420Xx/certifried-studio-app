@@ -88,7 +88,8 @@ enum class HeaderVerdict {
 	Unknown,         // a header this source does not understand (magic, version, format, size or slot out of range)
 	ProducerGone,    // producerAlive is 0 (clean stop) or names a process that is not running
 	AdapterMismatch, // the textures live on another graphics card than OBS renders on
-	NoObjects,       // fine, but no textures yet (nothing published since the producer started)
+	NoObjects,       // fine, but no textures yet: size 0 x 0, format 0 or R8G8B8A8_UNORM, no slot (the fork's header
+	                 // from its start until the first frame's objects; its status text says why)
 	Ready,           // textures exist: open them and read frames
 };
 
@@ -175,6 +176,13 @@ struct StatusInputs {
 	std::string childText; // the bridge's text for Failed (plain words, no secrets)
 	GpuVendorId vendor = GpuVendorId::Unknown;
 };
+
+// Whether a verdict is a live header: its producer runs and its status text is current (NoObjects, Ready). The frame
+// reader follows such a header's status; the status frame shows its text.
+bool verdictLive(HeaderVerdict v);
+// The header's part of the status frame's inputs from one reader step (frame-reader.hpp ReaderStep: its verdict, live
+// and statusText); veyra-source.cpp render() fills the rest.
+void setHeaderInputs(StatusInputs &in, HeaderVerdict verdict, bool live, std::string headerText);
 
 // The text on the dark status frame; never empty.
 std::string statusFrameText(const StatusInputs &in);
