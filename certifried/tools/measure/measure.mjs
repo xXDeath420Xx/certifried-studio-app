@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import os from 'node:os';
@@ -12,7 +12,22 @@ import { withReconnect } from './lib/reconnect.mjs';
 
 const MEASUREMENTS_DIR = fileURLToPath(new URL('../../measurements/', import.meta.url));
 
-// Writes the result JSON and appends a README row. Only whitelisted fields are written.
+// The README's measurement table is the first block of lines starting with "|" whose first line starts with
+// "| date |". Final review m11 (5.5b M2): a new row goes right after that table's last row, not at the end of the file
+// (which by now is a checklist). Without such a table the row is appended at the end, as before. Line ends follow the
+// file's own (CRLF or LF).
+export function insertTableRow(text, row) {
+  const nl = text.includes('\r\n') ? '\r\n' : '\n';
+  const lines = text.split(/\r?\n/);
+  const head = lines.findIndex((l) => l.startsWith('| date |'));
+  if (head < 0) return text + (text === '' || text.endsWith('\n') ? '' : nl) + row + nl;
+  let last = head;
+  while (last + 1 < lines.length && lines[last + 1].startsWith('|')) last++;
+  lines.splice(last + 1, 0, row);
+  return lines.join(nl);
+}
+
+// Writes the result JSON and adds a README row to the measurement table. Only whitelisted fields are written.
 export function writeOutputs({ label, startedAt, summary, audio, env, partial = false }, { dir = MEASUREMENTS_DIR, readmePath = join(dir, 'README.md'), date = new Date().toISOString().slice(0, 10) } = {}) {
   if (!/^[A-Za-z0-9._-]+$/.test(label)) throw new Error('label may only contain letters, digits, dot, underscore and hyphen');
   mkdirSync(dir, { recursive: true });
@@ -20,9 +35,9 @@ export function writeOutputs({ label, startedAt, summary, audio, env, partial = 
   const file = join(dir, fileName);
   writeFileSync(file, JSON.stringify({ label, startedAt, ...(partial ? { partial: true } : {}), summary, audio, env }, null, 2) + '\n');
   const v = (x) => x ?? 'n/a';
-  const row = `| ${date} | ${label}${partial ? ' (partial)' : ''} | ${v(summary.durationS)} | ${v(summary.renderSkippedPct)} | ${v(summary.outputSkippedPct)} | ${v(summary.recordSkippedPct)} | ${v(summary.avgFrameRenderMs)} | ${v(summary.totalAvgPrivMB)} | ${fileName} |\n`;
-  const prefix = existsSync(readmePath) && !readFileSync(readmePath, 'utf8').endsWith('\n') ? '\n' : '';
-  appendFileSync(readmePath, prefix + row);
+  const row = `| ${date} | ${label}${partial ? ' (partial)' : ''} | ${v(summary.durationS)} | ${v(summary.renderSkippedPct)} | ${v(summary.outputSkippedPct)} | ${v(summary.recordSkippedPct)} | ${v(summary.avgFrameRenderMs)} | ${v(summary.totalAvgPrivMB)} | ${fileName} |`;
+  const before = existsSync(readmePath) ? readFileSync(readmePath, 'utf8') : '';
+  writeFileSync(readmePath, insertTableRow(before, row));
   return { file };
 }
 

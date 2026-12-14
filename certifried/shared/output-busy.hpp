@@ -13,13 +13,14 @@
 //   - anyOutputStarting: some libobs output signalled "starting" and has not yet signalled "start", "activate" or
 //     "stop". libobs signals "starting" synchronously from obs_output_start only when the start call succeeded
 //     (libobs/obs-output.c obs_output_start; with a delay, obs-output-delay.c obs_output_delay_start after the data
-//     capture began, when the output is already active), then "start"/"activate" once it runs or "stop" when it gives
-//     up. A start that fails at once never enters "starting", so no timer is needed, and an output that waits for ever
+//     capture began, when the output is already active), then "start"/"activate" once it runs (for an output that
+//     starts synchronously, before obs_output_start returns) or "stop" when it gives up. A start that fails at once never enters "starting", so no timer is needed, and an output that waits for ever
 //     (an SRT listener with listen_timeout=-1) stays busy until it really starts or stops.
 //
 // The watcher connects to each output's signal handler. libobs has no "output created" signal, so the owner calls
-// refresh() at every frontend *_STARTING event (the frontend creates its outputs before it sends that event and starts
-// them right after it, on the same thread), once a second, and right before deciding. An output a plugin creates and
+// refresh() at every frontend event isOutputStartingEvent() names (STREAMING/RECORDING/REPLAY_BUFFER *_STARTING and
+// *_STARTED, and VIRTUALCAM_STARTED: the frontend creates its outputs before it sends *_STARTING and starts them right
+// after it, on the same thread), once a second (the performance guard), and right before deciding. An output a plugin creates and
 // starts within one UI-thread turn, with no refresh in between, is only seen once it is active (documented residual).
 
 #include <cstddef>

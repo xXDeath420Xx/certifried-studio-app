@@ -2,6 +2,23 @@
 
 Performance measurement log for CertiFried Studio runs.
 
+## Before you promote
+
+Only the owner promotes a beta to stable (Q7). These checks have never run on real hardware or with a real Windows
+prompt; each needs you at the PC, not live. Do them on the final beta, then decide.
+
+- [ ] **Sound device unplugged mid-sound** (Review Focus 3; Task 2.13 SKIPPED it): in Studio, play a long sound to a USB or Bluetooth output, pull that device out while it plays. The sound must move to (or stop on) the Windows default device, and the app must keep running.
+- [ ] **Restart elevated** (Performance dock > Graphics priority > Restart elevated, R40): answer Windows' prompt once with **Yes** (the app comes back elevated, your scenes intact) and once with **No** (the app keeps running as it was, and says so).
+- [ ] **Per-machine update** (only if you installed for all users): an update at exit asks Windows for permission. **Yes**: the update installs and the app comes back, not elevated. **No**: nothing is installed, and at its next start the app says the update was not installed (and does not ask again until you choose Check now).
+- [ ] **Elevated plugin copy** (Tools > CertiFried Studio > Run the first-run wizard again..., with a plugin that only an administrator may add): "Copy plugins (Windows will ask for permission)". **Yes** copies it, **No** shows the manual steps. The app stays responsive while Windows asks.
+- [ ] **Uninstall with "Remove my settings"** (Settings > Apps, or the Start menu's Uninstall): once unticked (settings stay) and once ticked (`%APPDATA%\certifried-studio-app` goes; `%APPDATA%\obs-studio` and `%APPDATA%\CertiFried Studio` stay). Reinstall afterwards; restore your settings from a backup if you removed them.
+- [ ] **Electron Studio retire dialog** (Tools > CertiFried updates..., shown once the running version is published as stable): **Keep** leaves the older app installed; **Remove** runs its uninstaller (its settings folder stays). You are asked once.
+- [ ] **Elevated GPU priority and an anti-cheat game** (spec 10.1, stage 1 step 4): with the app elevated (Restart elevated), the log has no `D3D11 GPU priority setup failed`; Game Capture shows an anti-cheat game (the official, signed hook files are used).
+- [ ] **The stage-5 real-game run** (the checklist at the end of this file): 20 minutes of a real game through the Veyra source, 0 % skipped frames.
+- [ ] **Stage-5 RAM gate: your decision.** The gate as the plan wrote it ("RAM below the baseline", 5734.8 MB, measured with no Veyra running) **fails**: stage5-idle is 6799.9 MB, because Veyra (about 2.1 GB) now runs inside the app. Under the controller's re-baseline (ruling F2: the baseline plus the old Veyra window it replaces, 5734.8 + 2464.1 = 8198.9 MB) it **passes** by 1399.0 MB (17.1 %). The controller made that ruling, not you: promote only if you accept the re-based gate, and judge the real-game run the same way.
+
+## Runs
+
 | date | label | durationS | renderSkippedPct | outputSkippedPct | recordSkippedPct | avgFrameRenderMs | totalAvgPrivMB | file |
 |------|-------|-----------|------------------|------------------|------------------|------------------|----------------|------|
 | 2026-12-10 | baseline-stock-obs | 1196.4 | 0 | 0 | 0 | 1.569 | 5734.8 | 2026-12-10-baseline-stock-obs.json |
@@ -88,7 +105,6 @@ Problems found:
 Notes:
 - `measure.mjs` has no `--duration`/`--require-ram-below` on `run`. It was run as `run --label stage2-idle --minutes 20 --password-from-obs-config %APPDATA%\certifried-studio-app`, then `compare <baseline> <result> --require-ram-below`.
 - Evidence (screenshots, manifests, voice WAVs, polls, scripts) is kept locally under `.superpowers/sdd/2026-12-11-certifried-studio-app-stages2-5/task-2.13-evidence/`.
-| 2026-12-13 | stage3-idle | 1193.1 | 0 | 0 | n/a | 1.162 | 4646.5 | 2026-12-13-stage3-idle.json |
 
 ## Task 3.5 stage 3 acceptance, 2026-12-13
 
@@ -104,7 +120,7 @@ Run on the owner's PC while the owner was not live: no OBS, app or other streami
 | Windows checks match the PC | PASS | HAGS on (HwSchMode 2) = attention; Game Mode on (default); Game DVR background recording off (HistoricalCaptureEnabled 0); power plan Ultimate Performance; C: 372.9 GB free; driver 621.47. |
 | encoder test-create | as expected | `tested=5/5`. Creating an encoder in libobs opens no hardware session, so this proves only that the five encoder types register (Task 3.2 minor). |
 | fix button end to end (`browser_fps_cap`) | PASS | Apply: 4 scratch browser sources `fps_custom true, fps 30, shutdown true`; Undo: back to `fps_custom false, shutdown false`. Log `applied by the person` / `undone by the person`. |
-| not-live fix end to end (`switch_encoder`) | PASS | During a scratch recording with x264 placebo on a noise page: notice `encode_overload`, the dock red, and switch_encoder / lower_output_res / lower_fps "Available after you stop" with Apply disabled (a click changed nothing). Right after the stop: Apply x264 → NVIDIA NVENC H.264, profile journal written; Undo restored x264 and cleared the journal. |
+| not-live fix end to end (`switch_encoder`) | PASS | During a scratch recording with x264 placebo on a noise page: notice `encode_overload`, the dock red, and switch_encoder / lower_output_res "Available after you stop" with Apply disabled (a click changed nothing). Right after the stop: Apply x264 → NVIDIA NVENC H.264, profile journal written; Undo restored x264 and cleared the journal. |
 | collection-load revert | PASS | Cap applied, app exited: the collection kept the journal; next start: `undid the fixes saved with this scene collection: 0 item(s) shown, 4 browser source(s) restored`. A collection switch also saved the originals. |
 | "Optional when the PC is struggling" | PASS (mark only) | The entry is in the source menu, checks, logs `a source was marked as optional` and saves `cf_optional: true`. `hide_optional_sources` itself was not offered: it needs render lag, GPU saturation or VRAM pressure, none of which occurred. |
 | Restart elevated / GPU priority explanation | not shown (as designed) | `graphics priority: failed; running elevated: no`, but no render lag was seen, so the section does not appear (R38 rule needs both). Accept/decline stays owner-only (R40). |
@@ -162,13 +178,13 @@ Beta `v33.0.3-cf.127` (commit `328def38a`, Veyra pin `certifried-headless-f3efdc
 | 1440p from the 1080p60 Cam Link, SR + FG 2X, about 120 fps | PASS | Source size 2560x1440 (`GetSceneItemTransform`); Properties: "Veyra is running: 2560x1440 at 120.0 fps"; `headless.log` `graph initialized src=1920x1080 work=2560x1440 sr=1 fg=1 nvof=1`, `presentSubmitFps=120.00`. The Cam Link showed its "NO SIGNAL" picture (nothing plugged into it). |
 | warm-up after a start (plain 1920x1080 before the enhanced picture) | as expected | 4.2 s and 4.1 s on the owner's profile; 3.5 s on the scratch copy. |
 | GPU time: veyra-headless vs the old Veyra window | recorded | Median of the per-second p95 values from each log (`[capture-timing]`), same settings. Scratch, same input, no app running: window total `gpuReady` 6.35 ms (SR 3.57, flow 2.11, FG 1.34) vs headless 4.88 ms (SR 3.68, flow 0.11, FG 1.51). Owner's profile with the app running: window 6.13 ms (SR 3.57, flow 2.29, FG 1.35) vs headless during the 20-minute run 5.30 ms (SR 4.13, flow 0.11, FG 1.71). The window's own Dec 10 session (58 min): 7.27 ms (SR 4.27, flow 2.57, FG 1.58). |
-| measurement `stage5-idle` (Studio dock and 3 CertiFried docks open, Electron Studio closed, Veyra source running) | **FAIL as the tool judges it; see note** | 1193.8 s, 0 % render and output skipped frames, 0.817 ms average render (baseline 1.569). Total average private memory **6799.9 MB vs baseline 5734.8 MB** (`compare --require-ram-below`: FAIL). The `veyra` group is new: veyra-headless 2135.9 MB average (max 2151.7, flat; 0.65 % CPU). The baseline had no Veyra window running. The owner's 2.2.2 window, measured the same day with the same settings, holds about 2463 MB private, so baseline + window ≈ 8198 MB against 6799.9 MB here (about −1398 MB, −17 %). Without the Veyra group the app is 4664.0 MB (+17.5 MB on stage 3). |
+| measurement `stage5-idle` (Studio dock and 3 CertiFried docks open, Electron Studio closed, Veyra source running) | **FAIL as the tool judges it; see note** | 1193.8 s, 0 % render and output skipped frames, 0.817 ms average render (baseline 1.569). Total average private memory **6799.9 MB vs baseline 5734.8 MB** (`compare --require-ram-below`: FAIL). The `veyra` group is new: veyra-headless 2135.9 MB average (max 2151.7, flat; 0.65 % CPU). The baseline had no Veyra window running. The owner's 2.2.2 window, measured the same day with the same settings, holds 2464.1 MB private on average (the reading the ruling below uses), so baseline + window = 8198.9 MB against 6799.9 MB here (−1399.0 MB, −17.1 %). Without the Veyra group the app is 4664.0 MB (+17.5 MB on stage 3). |
 | restore (a check failed, brief Step 4) | done | App closed; the backup copied back (`Default.json` and `.bak` sha256 `d17baf2d…`, identical to the start). The app was started once more with the Veyra window: "Video Capture Device" shows the Veyra Virtual Camera picture (1920x1080). Both closed again, as found. |
 | owner's profile, collection, stock OBS and Electron Studio untouched | PASS | `basic\scenes` and `basic\profiles\Default`: every sha256 identical at the end. `%APPDATA%\obs-studio` (8810 entries) and `%APPDATA%\CertiFried Studio` (114 entries): path, size and mtime identical. HKCU Run unchanged. |
 
 Problems found:
 - **The source hides `device_busy`, "starting" and early errors behind "This Veyra build does not match CertiFried Studio."** (above). The header contract says `dxgiFormat` is always R8G8B8A8_UNORM, so the fix belongs in the app: "objects" means a non-zero size, and a zero size with format 0 or R8G8B8A8 is NoObjects. The unit test `header-check-test.cpp` (the "objects described with no size" case) encodes the wrong expectation, and the test producer writes the format only with its first objects, which is why tests passed.
-- **The RAM gate cannot pass with Veyra counted against a baseline that had none.** The headless uses about 327 MB less than the Veyra window it replaces, but the baseline was recorded without the window. The gate needs a ruling (baseline + the window's measured memory, or the `veyra` group left out on both sides).
+- **The RAM gate cannot pass with Veyra counted against a baseline that had none.** The headless uses 328.2 MB less than the Veyra window it replaces (2464.1 − 2135.9 MB), but the baseline was recorded without the window. The gate needs a ruling (baseline + the window's measured memory, or the `veyra` group left out on both sides).
 - **The old Veyra window's sound does not go to CABLE Input today.** The only per-app pin for Veyra is for `…\versions\2.2.0\veyra_qml_ui.exe` on `\Device\HarddiskVolume6` (an old path; that volume is now B:). Every window log since Dec 2 says `[audio-endpoint] opened name=Voicemeeter Input`, so with the old setup the game sound reaches OBS through Desktop Audio rather than the Game strip. Voicemeeter's hardware input 5 is CABLE Output, routed to A1, so the CABLE Input pin given to veyra-headless.exe is also heard in the headphones. The owner may want the same pin for the current `veyra_qml_ui.exe` (not changed here).
 - **Starting the owner's Veyra window rotated its log**: the Dec 2–10 log became `veyra-qml.old.log` and the older Nov 23–Dec 2 log was dropped by Veyra's own rotation.
 - One misclick switched the program scene to "CertiFried widgets" for a few seconds (not live); it was switched straight back to IN-GAME. Studio's Activity dock recorded both switches.
@@ -207,14 +223,14 @@ Check the picture and the sound (2 minutes)
 The 20-minute measurement (play normally the whole time)
 7. In a terminal in the app's repository folder:
    `node certifried/tools/measure/measure.mjs run --label stage5-game --minutes 20 --password-from-obs-config "%APPDATA%\certifried-studio-app"`
-   Play for the full 20 minutes. Don't change scenes or settings, and don't go live. It writes `certifried/measurements/<date>-stage5-game.json` and a row in the table at the top of this file.
+   Play for the full 20 minutes. Don't change scenes or settings, and don't go live. It writes `certifried/measurements/<date>-stage5-game.json` and adds a row to the table at the top of this file (right after its last row).
 8. Then:
    `node certifried/tools/measure/measure.mjs compare certifried/measurements/2026-12-10-baseline-stock-obs.json certifried/measurements/<date>-stage5-game.json --require-ram-below`
    Skipped frames must be 0 % for render and output (no new missed frames). For memory: the baseline 5734.8 MB was taken without the Veyra window, and Veyra (about 2.1 GB) now counts inside the app's total, so the plain `--require-ram-below` check fails even when the app uses less than the old setup. Judge memory the way the ruling above says: the run's total must be below the baseline plus the Veyra window (5734.8 + 2464.1 = 8198.9 MB), the setup the app replaces.
 9. Note how the game felt: smooth, sound in sync with the picture, nothing different from the old Veyra window.
 
 If anything is wrong
-10. Put the old setup back: in IN-GAME open the Veyra source's Properties, untick "Keep Veyra running when hidden", hide the source and show "Video Capture Device"; wait until Veyra stops (10 s), then start the Veyra window as before. (Or, with the app closed, copy the backup `backups\2026-12-14_045402-before-veyra-source\basic\scenes\Default.json` back, if the installer has not pruned it.) Tell the developer what you saw and send `runtime_local\user-data-2.0.0\headless.log` from the Veyra folder plus the app's newest log (Help > Log Files).
+10. Put the old setup back: in IN-GAME open the Veyra source's Properties, untick "Keep Veyra running when hidden", hide the source and show "Video Capture Device"; wait until Veyra stops (10 s), then start the Veyra window as before. (Or, with the app closed, copy `%APPDATA%\certifried-studio-app\backups\2026-12-14_045402-before-veyra-source\basic\scenes\Default.json` and `Default.json.bak` over the ones in `%APPDATA%\certifried-studio-app\basic\scenes\`. That backup is named after a one-time change, so the app and Setup never delete it.) Tell the developer what you saw and send the file Help > Create diagnostics file makes (it includes Veyra's `headless.log` and the app's newest logs).
 
 Afterwards
 11. Exit the app (File > Exit). Start Electron Studio again if you use it.

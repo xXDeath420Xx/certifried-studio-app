@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { writeOutputs, collect } from './measure.mjs';
+import { writeOutputs, collect, insertTableRow } from './measure.mjs';
 import { readObsPassword } from './lib/obs-client.mjs';
 import { summarize } from './lib/summary.mjs';
 
@@ -43,6 +43,32 @@ test('null recordSkippedPct is written as n/a in README and null in JSON; partia
   const j = JSON.parse(readFileSync(file, 'utf8'));
   assert.equal(j.summary.recordSkippedPct, null);
   assert.equal(j.partial, true);
+});
+
+test('insertTableRow: the row goes after the measurement table, not at the end of the file (final review m11)', () => {
+  const lf = '# M\n\n| date | label |\n|---|---|\n| 2026-12-10 | a |\n\n## Checklist\n1. step\n';
+  assert.equal(insertTableRow(lf, '| 2026-12-15 | b |'),
+    '# M\n\n| date | label |\n|---|---|\n| 2026-12-10 | a |\n| 2026-12-15 | b |\n\n## Checklist\n1. step\n');
+  const crlf = lf.replaceAll('\n', '\r\n');
+  assert.equal(insertTableRow(crlf, '| x |'), crlf.replace('| a |\r\n', '| a |\r\n| x |\r\n'));
+  // A table at the very end, and no table at all.
+  assert.equal(insertTableRow('| date | label |\n|---|---|', '| r |'), '| date | label |\n|---|---|\n| r |');
+  assert.equal(insertTableRow('text', '| r |'), 'text\n| r |\n');
+  assert.equal(insertTableRow('', '| r |'), '| r |\n');
+  // Only the first "| date |" table counts; a later table is left alone.
+  const two = '| date | l |\n|-|-|\n\n| other |\n|-|\n';
+  assert.equal(insertTableRow(two, '| r |'), '| date | l |\n|-|-|\n| r |\n\n| other |\n|-|\n');
+});
+
+test('writeOutputs puts the row into the README table', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'meas-'));
+  const readme = join(dir, 'README.md');
+  writeFileSync(readme, '| date | label |\n|---|---|\n| 2026-12-10 | old |\n\n## After\nlast line\n');
+  const summary = { durationS: 1, renderSkippedPct: 0, outputSkippedPct: 0, recordSkippedPct: 0, avgFrameRenderMs: 1, totalAvgPrivMB: 5 };
+  writeOutputs({ label: 'new', startedAt: 'now', summary, audio: {}, env: {} }, { dir, readmePath: readme, date: '2026-12-15' });
+  const lines = readFileSync(readme, 'utf8').split('\n');
+  assert.match(lines[3], /^\| 2026-12-15 \| new \|/);
+  assert.equal(lines.at(-2), 'last line');
 });
 
 function fakeClient(failAfter = Infinity) {
