@@ -116,6 +116,28 @@ HeaderVerdict checkHeader(const HeaderSnapshot &h, const Luid &obsAdapter, bool 
 	return HeaderVerdict::Ready;
 }
 
+CheckedHeader readCheckedHeader(const std::function<HeaderSnapshot()> &read, const Luid &obsAdapter,
+				const std::function<bool(uint32_t)> &running)
+{
+	auto once = [&]() {
+		CheckedHeader c;
+		c.snapshot = read();
+		const bool alive = c.snapshot.producerAlive != 0 && running && running(c.snapshot.producerAlive);
+		c.verdict = checkHeader(c.snapshot, obsAdapter, alive);
+		return c;
+	};
+	CheckedHeader first = once();
+	if (first.verdict != HeaderVerdict::Unknown && first.verdict != HeaderVerdict::AdapterMismatch) {
+		return first;
+	}
+	CheckedHeader second = once();
+	if (second.verdict == first.verdict) {
+		return second;
+	}
+	second.verdict = HeaderVerdict::NotReady; // a torn read: this step shows and changes nothing
+	return second;
+}
+
 // ---- FrameTimer -----------------------------------------------------------------------------------------------------
 
 void FrameTimer::frameCopied(int64_t nowMs)
@@ -273,6 +295,8 @@ std::string statusFrameText(const StatusInputs &in)
 	case ChildState::Ready:
 		// Running, and its header not open yet; or it just went away, before the bridge saw it end.
 		return in.producerGone ? kTextStopped : kTextStarting;
+	case ChildState::ReadyElsewhere:
+		return in.producerGone ? kTextStopped : kTextRunningElsewhere;
 	default:
 		return kTextStopped;
 	}

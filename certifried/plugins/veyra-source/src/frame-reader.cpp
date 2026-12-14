@@ -390,9 +390,11 @@ ReaderStep FrameReader::step(ID3D11Device *device, ID3D11DeviceContext *context,
 
 	bool live = false;
 	if (s.header) {
-		const HeaderSnapshot h = s.snapshot();
-		const bool running = h.producerAlive != 0 && s.producerRunning(h.producerAlive);
-		s.verdict = checkHeader(h, obsAdapter, running);
+		// Final review m1: an Unknown or AdapterMismatch verdict is acted on only when a second read agrees.
+		const CheckedHeader checked = readCheckedHeader([&s]() { return s.snapshot(); }, obsAdapter,
+								[&s](uint32_t pid) { return s.producerRunning(pid); });
+		const HeaderSnapshot &h = checked.snapshot;
+		s.verdict = checked.verdict;
 		live = verdictLive(s.verdict);
 		switch (s.verdict) {
 		case HeaderVerdict::ProducerGone:

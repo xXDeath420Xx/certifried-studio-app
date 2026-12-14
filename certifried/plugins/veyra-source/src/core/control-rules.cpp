@@ -131,6 +131,11 @@ BridgeAnswer parseBridgeAnswer(std::string_view jsonText)
 		a.install.amd = flag(*inst, "amd");
 		a.install.intel = flag(*inst, "intel");
 	}
+	// Final review m7: "ready" with no connection at all is the info proc's answer (it never carries one): Veyra runs,
+	// for another source. A connection that is there but not usable is still Failed.
+	if (a.state == ChildState::Ready && !o.contains("port") && !o.contains("session") && !o.contains("token")) {
+		a.state = ChildState::ReadyElsewhere;
+	}
 	if (a.state == ChildState::Ready) {
 		const auto port = number(o, "port", 1, 65535, 0);
 		const auto session = o.find("session");

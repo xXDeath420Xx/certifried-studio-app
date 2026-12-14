@@ -47,7 +47,8 @@ struct BridgeAnswer {
 	std::string token;   // 16..256 of [A-Za-z0-9-_.~+/=]
 };
 
-// Any JSON the bridge's procs return. A Ready answer without a valid port, session and token is Failed.
+// Any JSON the bridge's procs return. A Ready answer without a valid port, session and token is Failed; one with none of
+// the three (certifried_veyra_info's answer while Veyra runs) is ReadyElsewhere (final review m7).
 BridgeAnswer parseBridgeAnswer(std::string_view json);
 
 bool validSession(std::string_view s);

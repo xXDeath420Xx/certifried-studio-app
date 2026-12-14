@@ -102,7 +102,8 @@ struct VeyraSource {
 	bool adapterKnown = false;
 	bool notD3D11 = false;
 	Luid adapter;
-	GpuVendorId vendor = GpuVendorId::Unknown;
+	// Set on the graphics thread, read by the properties (UI thread) for the runtime note's wording (final review m6).
+	std::atomic<GpuVendorId> vendor{GpuVendorId::Unknown};
 	bool lossRegistered = false;
 
 	std::atomic<uint32_t> width{0}, height{0};
@@ -394,7 +395,7 @@ void videoRender(void *data, gs_effect_t *)
 	}
 }
 
-std::string statusLine(const ControlView &v, const Gate &g)
+std::string statusLine(const ControlView &v, const Gate &g, GpuVendorId vendor)
 {
 	if (!g.available) {
 		return std::string(kTextNotAvailable) + ": " + g.reason + ".";
@@ -414,6 +415,10 @@ std::string statusLine(const ControlView &v, const Gate &g)
 		case ChildState::NoBridge:
 			line = "CertiFried Studio's bridge is not loaded.";
 			break;
+		case ChildState::ReadyElsewhere:
+			// Final review m7: Veyra runs for another source; this one connects when it is shown.
+			line = std::string(kTextRunningElsewhere) + " It shows here when this source is shown.";
+			break;
 		default:
 			line = "Veyra starts when this source is shown.";
 			break;
@@ -425,7 +430,8 @@ std::string statusLine(const ControlView &v, const Gate &g)
 			std::snprintf(buf, sizeof(buf), "Veyra is running: %ux%u at %.1f fps", s.width, s.height, s.fps);
 			line = buf;
 		} else if (!s.statusText.empty()) {
-			line = s.statusText;
+			// Final review m6: Veyra's own text names every vendor's runtimes; say only what this graphics card needs.
+			line = wordRuntimeNote(s.statusText, vendor);
 		} else {
 			line = kTextStopped;
 		}
@@ -459,7 +465,7 @@ obs_properties_t *getProperties(void *data)
 		}
 		const Gate g = gate(v.install, VeyraControl::guardNow());
 
-		obs_property_t *status = obs_properties_add_text(props, "status", statusLine(v, g).c_str(), OBS_TEXT_INFO);
+		obs_property_t *status = obs_properties_add_text(props, "status", statusLine(v, g, s ? s->vendor.load() : GpuVendorId::Unknown).c_str(), OBS_TEXT_INFO);
 		obs_property_text_set_info_type(status, g.available ? OBS_TEXT_INFO_NORMAL : OBS_TEXT_INFO_WARNING);
 		obs_property_text_set_info_word_wrap(status, true);
 		if (g.installLink) {

@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 
@@ -97,6 +98,19 @@ enum class HeaderVerdict {
 // `obsAdapter`: the adapter OBS renders on. A zero LUID in the header (objects not made yet) never mismatches.
 HeaderVerdict checkHeader(const HeaderSnapshot &h, const Luid &obsAdapter, bool producerRunning);
 
+// Final review m1 (5.5b M1): Unknown and AdapterMismatch close every handle and put "This Veyra build does not
+// match..." on screen until the next open 2 s later. The producer writes the header's fields one by one, so a read in
+// the middle of a write (the width of the new size, the height of the old) can look like either. Such a verdict counts
+// only when a second read gives the same one; otherwise this step is NotReady (nothing changes, the next step reads
+// again). `read` takes one snapshot; `running(producerAlive)` is checkHeader's producerRunning, asked only for a
+// producerAlive that is not 0. Every other verdict needs one read.
+struct CheckedHeader {
+	HeaderSnapshot snapshot;
+	HeaderVerdict verdict = HeaderVerdict::NotReady;
+};
+CheckedHeader readCheckedHeader(const std::function<HeaderSnapshot()> &read, const Luid &obsAdapter,
+				const std::function<bool(uint32_t)> &running);
+
 // ---- Fresh, last or status frame ------------------------------------------------------------------------------------
 //
 // The brief's timing: with no fresh frame for 500 ms, or the producer gone, the last frame stays on screen; 2 s after
@@ -145,6 +159,7 @@ inline constexpr const char *kTextStopped = "Veyra stopped";
 inline constexpr const char *kTextDifferentGpu = "Veyra is using a different graphics card than CertiFried Studio";
 inline constexpr const char *kTextInstall = "Install Veyra to use this";
 inline constexpr const char *kTextStarting = "Veyra is starting…";
+inline constexpr const char *kTextRunningElsewhere = "Veyra is running (used by another source).";
 inline constexpr const char *kTextNotAvailable = "Not available on this PC";
 inline constexpr const char *kTextAtLimit = "Your PC is already at its limit; Veyra may cause dropped frames";
 inline constexpr const char *kTextUnknownHeader =
@@ -163,7 +178,9 @@ GpuVendorId vendorFromPciId(uint32_t vendorId);
 std::string wordRuntimeNote(std::string_view text, GpuVendorId vendor);
 
 // What the bridge says about Veyra (certifried_veyra_ensure / certifried_veyra_info; control-rules.hpp).
-enum class ChildState { Unknown, NoBridge, NoExe, NoInstall, Off, Starting, Ready, Failed };
+// ReadyElsewhere (final review m7): the bridge says Veyra runs, but this answer carries no connection (the info proc
+// never hands out the port and token; only ensure, from a shown source, does): Veyra runs for another source.
+enum class ChildState { Unknown, NoBridge, NoExe, NoInstall, Off, Starting, Ready, Failed, ReadyElsewhere };
 
 struct StatusInputs {
 	bool needsD3D11 = false;      // OBS does not render with Direct3D 11

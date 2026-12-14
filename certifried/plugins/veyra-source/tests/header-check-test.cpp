@@ -10,6 +10,7 @@
 
 #include <cstring>
 #include <string>
+#include <vector>
 
 using namespace cf::veyra;
 
@@ -254,6 +255,79 @@ void adapterLuid()
 	CHECK(checkHeader(h, kObs, false) == HeaderVerdict::ProducerGone);
 }
 
+// Final review m1: a torn read (width of the new size, height still 0; or a LUID half written) alone never makes the
+// source say "does not match"; the same verdict twice in a row does.
+void tornRead()
+{
+	HeaderSnapshot torn = good();
+	torn.height = 0; // one side zero: Unknown on its own
+	CHECK(checkHeader(torn, kObs, true) == HeaderVerdict::Unknown);
+	HeaderSnapshot otherCard = good();
+	otherCard.adapter = {0x1234, 0}; // half of the LUID written
+	CHECK(checkHeader(otherCard, kObs, true) == HeaderVerdict::AdapterMismatch);
+
+	// Reads alternate between the given snapshots; `reads` counts them.
+	auto alternating = [](std::vector<HeaderSnapshot> seq, int &reads) {
+		return [seq, &reads]() { return seq[static_cast<size_t>(reads++) % seq.size()]; };
+	};
+	auto running = [](uint32_t) { return true; };
+	int reads = 0;
+
+	// Torn, then whole: NotReady for this step (no "does not match"), after exactly two reads.
+	CheckedHeader c = readCheckedHeader(alternating({torn, good()}, reads), kObs, running);
+	CHECK(c.verdict == HeaderVerdict::NotReady && reads == 2);
+	CHECK(!verdictLive(c.verdict));
+	StatusInputs in;
+	setHeaderInputs(in, c.verdict, verdictLive(c.verdict), c.snapshot.statusText);
+	CHECK(!in.unknownHeader && !in.adapterMismatch);
+	// Width and height alternating between two different torn shapes, each Unknown: Unknown (they agree).
+	HeaderSnapshot tornOther = good();
+	tornOther.width = 0;
+	reads = 0;
+	c = readCheckedHeader(alternating({torn, tornOther}, reads), kObs, running);
+	CHECK(c.verdict == HeaderVerdict::Unknown && reads == 2);
+	// Whole then torn never happens within one call (a good first read needs no second), so: one read, Ready.
+	reads = 0;
+	c = readCheckedHeader(alternating({good(), torn}, reads), kObs, running);
+	CHECK(c.verdict == HeaderVerdict::Ready && reads == 1 && c.snapshot.height == 1440);
+	// A header that really is unknown or on another card: the second read agrees, and the verdict stands.
+	reads = 0;
+	c = readCheckedHeader(alternating({torn}, reads), kObs, running);
+	CHECK(c.verdict == HeaderVerdict::Unknown && reads == 2);
+	reads = 0;
+	c = readCheckedHeader(alternating({otherCard}, reads), kObs, running);
+	CHECK(c.verdict == HeaderVerdict::AdapterMismatch && reads == 2);
+	// A half-written LUID followed by the whole one: NotReady, not AdapterMismatch.
+	reads = 0;
+	c = readCheckedHeader(alternating({otherCard, good()}, reads), kObs, running);
+	CHECK(c.verdict == HeaderVerdict::NotReady && reads == 2);
+	// Mismatch then Unknown: they disagree, so NotReady too.
+	reads = 0;
+	c = readCheckedHeader(alternating({otherCard, torn}, reads), kObs, running);
+	CHECK(c.verdict == HeaderVerdict::NotReady);
+	// Every other verdict is one read: NoObjects, ProducerGone (running asked with the header's pid), NotReady.
+	HeaderSnapshot noObjects = good();
+	noObjects.width = noObjects.height = 0;
+	noObjects.latestSlot = kNoSlot;
+	reads = 0;
+	CHECK(readCheckedHeader(alternating({noObjects, torn}, reads), kObs, running).verdict == HeaderVerdict::NoObjects &&
+	      reads == 1);
+	uint32_t askedPid = 0;
+	reads = 0;
+	c = readCheckedHeader(alternating({good()}, reads), kObs, [&askedPid](uint32_t pid) {
+		askedPid = pid;
+		return false;
+	});
+	CHECK(c.verdict == HeaderVerdict::ProducerGone && reads == 1 && askedPid == 4242);
+	HeaderSnapshot empty;
+	reads = 0;
+	CHECK(readCheckedHeader(alternating({empty}, reads), kObs, running).verdict == HeaderVerdict::NotReady &&
+	      reads == 1);
+	// No running callback: a producer is never taken as running.
+	reads = 0;
+	CHECK(readCheckedHeader(alternating({good()}, reads), kObs, nullptr).verdict == HeaderVerdict::ProducerGone);
+}
+
 void staleProducer()
 {
 	HeaderSnapshot h = good();
@@ -429,6 +503,7 @@ int main()
 	formatSizeSlots();
 	forkInitialHeader();
 	adapterLuid();
+	tornRead();
 	staleProducer();
 	timing();
 	retry();

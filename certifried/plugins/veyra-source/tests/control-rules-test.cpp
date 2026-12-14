@@ -52,6 +52,21 @@ void bridge()
 		CHECK(b.state == ChildState::Failed);
 		CHECK(b.port == 0 && b.session.empty() && b.token.empty());
 	}
+	// Final review m7: the info proc's "ready" (no port, session or token at all) is Veyra running for another source,
+	// not a failure; its text says so.
+	const BridgeAnswer info =
+		parseBridgeAnswer(R"({"state":"ready","install":{"found":true,"nvidia":true,"amd":false,"intel":false}})");
+	CHECK(info.state == ChildState::ReadyElsewhere);
+	CHECK(info.port == 0 && info.session.empty() && info.token.empty() && info.install.nvidia);
+	StatusInputs elsewhere;
+	elsewhere.child = info.state;
+	CHECK(statusFrameText(elsewhere) == kTextRunningElsewhere);
+	CHECK(statusFrameText(elsewhere) != kTextStopped);
+	elsewhere.producerGone = true;
+	CHECK(statusFrameText(elsewhere) == kTextStopped);
+	// Only a token, or only a session, is still a broken connection: Failed.
+	CHECK(parseBridgeAnswer(R"({"state":"ready","token":"abcdefghijklmnop"})").state == ChildState::Failed);
+	CHECK(parseBridgeAnswer(R"({"state":"ready","session":"0123456789abcdef"})").state == ChildState::Failed);
 	CHECK(parseBridgeAnswer(R"({"state":"no_install","install":{"found":false}})").state == ChildState::NoInstall);
 	CHECK(parseBridgeAnswer(R"({"state":"no_exe"})").state == ChildState::NoExe);
 	CHECK(parseBridgeAnswer(R"({"state":"starting"})").state == ChildState::Starting);
