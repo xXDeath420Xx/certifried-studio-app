@@ -390,7 +390,7 @@ bool isAllUsersInstall(const std::wstring &appDir, const std::vector<std::wstrin
 
 std::vector<std::string> installerArguments(bool allUsers, const std::string &logPath)
 {
-	std::vector<std::string> args = {"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RELAUNCH=1"};
+	std::vector<std::string> args = {"/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RELAUNCH=1"};
 	if (allUsers) {
 		args.push_back("/ALLUSERS");
 	}

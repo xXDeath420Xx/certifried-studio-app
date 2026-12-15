@@ -278,6 +278,15 @@ jobs:
           pwsh -NoProfile -File certifried/tests/app-wait-test.ps1 -Iscc $iscc
           if ($LASTEXITCODE -ne 0) { throw "installer wait test failed: $LASTEXITCODE" }
 
+      # 2026-12-14: the update guard on its own (a test Setup with a tiny package, in a temporary folder): the "update
+      # installing" mutex the app looks for (rule U01), and studio-engine / veyra-headless put back when Setup stops.
+      - name: Installer update-guard test
+        run: |
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          pwsh -NoProfile -File certifried/tests/update-guard-test.ps1 -Iscc $iscc
+          if ($LASTEXITCODE -ne 0) { throw "installer update-guard test failed: $LASTEXITCODE" }
+
       # Task 4.3: the uninstaller's "Remove my settings" on a made-up %APPDATA% (a test Setup and uninstaller that write
       # nothing outside their temporary folder): the guard, off keeps the folder, on removes exactly that folder.
       - name: Remove-my-settings test

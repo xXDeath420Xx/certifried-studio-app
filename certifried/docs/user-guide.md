@@ -114,7 +114,7 @@ If something goes wrong and someone asks for details, use **Help > Create diagno
 Open **Tools > CertiFried updates…**.
 
 - **Update channel:** **Stable** (the default) or **Beta (early builds)**.
-- The app checks for updates every 6 hours, or when you click **Check now**. A new version downloads in the background and is checked against its published checksum. It installs when you close the app, and the app opens again by itself.
+- The app checks for updates every 6 hours, or when you click **Check now**. A new version downloads in the background and is checked against its published checksum. It installs when you close the app, and the app opens again by itself. While it installs, a small **Updating CertiFried Studio** window shows the progress. If you open the app during that time, it closes again straight away so the update is not interrupted; wait for it to open by itself. If an update stops part-way, the app is left as it was before the update, Veyra included.
 - Before every update, Setup backs up your settings folder (the newest 5 update and first-run backups are kept). A backup made before a one-time change, such as `...-before-studio-import` or `...-before-veyra-source`, is never deleted by the app or Setup; delete it yourself when you no longer need it. If the backup fails, the update stops and nothing changes; the app tells you at the next start.
 - An update never closes your other programs. If another program (Discord, a browser) is using the app's virtual camera while the update runs, Setup keeps the camera file that is in use and replaces it at a later update.
 

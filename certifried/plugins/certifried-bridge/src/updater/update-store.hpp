@@ -146,8 +146,10 @@ inline constexpr CfVersion kMinAllUsersVersion{33, 0, 3, 96};
 bool isAllUsersInstall(const std::wstring &appDir, const std::vector<std::wstring> &programFilesDirs,
 		       const std::wstring &hklmInstallLocation);
 
-// The silent installer's arguments. Per-user: exactly as before (/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RELAUNCH=1
-// /LOG=<path>). Per-machine: /ALLUSERS too; Setup then asks Windows for administrator rights itself (its own UAC
+// The silent installer's arguments. Per-user: /SILENT /SUPPRESSMSGBOXES /NORESTART /RELAUNCH=1 /LOG=<path>. /SILENT
+// (/VERYSILENT before cf.143) shows Setup's progress window and nothing else, so the user can see an update is being
+// installed (Setup titles it "Updating CertiFried Studio" and says the app starts again by itself). Per-machine:
+// /ALLUSERS too; Setup then asks Windows for administrator rights itself (its own UAC
 // prompt), and starts the app again as the original user (ExecAsOriginalUser), never elevated.
 std::vector<std::string> installerArguments(bool allUsers, const std::string &logPath);
 

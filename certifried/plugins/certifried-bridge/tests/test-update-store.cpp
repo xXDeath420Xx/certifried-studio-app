@@ -240,9 +240,10 @@ int main()
 		CHECK(!cf::isAllUsersInstall(L"C:\\Program Files2\\CertiFried Studio App", pf, L""));
 		CHECK(!cf::isAllUsersInstall(L"", pf, L""));
 
-		// Per-user: exactly today's arguments; per-machine: /ALLUSERS added (Setup asks Windows for administrator).
+		// Per-user: /SILENT (Setup shows only its progress window, so an update can be seen; never a question);
+		// per-machine: /ALLUSERS added (Setup asks Windows for administrator).
 		const auto user = cf::installerArguments(false, "C:\\x\\last-install.log");
-		const std::vector<std::string> wantUser = {"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+		const std::vector<std::string> wantUser = {"/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
 							   "/RELAUNCH=1", "/LOG=C:\\x\\last-install.log"};
 		CHECK(user == wantUser);
 		const auto all = cf::installerArguments(true, "C:\\x\\last-install.log");

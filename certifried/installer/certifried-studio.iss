@@ -8,6 +8,9 @@
 ; What it does, beyond copying the app:
 ;   - before anything else, waits (at most 60 s, never ending anything) for every process running from the install
 ;     folder to exit: the updater starts Setup while the app is still closing (app-wait.iss, Task 2.15);
+;   - from then until it starts the app again, holds the "update installing" mutex, so an app opened during the update
+;     quits at once (build rule U01); renames studio-engine and veyra-headless aside instead of deleting them, and puts
+;     them back if the install stops part-way (update-guard.iss, 2026-12-14);
 ;   - before installing, backs up %APPDATA%\certifried-studio-app to its backups\ folder (newest 5 kept),
 ;     without browser caches; if the backup fails, Setup stops and changes nothing (spec 10.7, R29);
 ;   - optionally copies stock OBS settings (basic\, global.ini, user.ini, plugin_config\ without browser
@@ -140,12 +143,12 @@ Name: "{group}\Uninstall CertiFried Studio"; Filename: "{uninstallexe}"; Paramet
 [Run]
 Filename: "{app}\bin\64bit\certifried-studio.exe"; WorkingDir: "{app}\bin\64bit"; Description: "{cm:LaunchProgram,CertiFried Studio (new)}"; Flags: nowait postinstall skipifsilent
 
-[InstallDelete]
 ; studio-engine is replaced as a whole on every install, so files of an older engine (node_modules in particular)
 ; never stay behind where Node's module lookup could still find them. veyra-headless likewise: Windows loads a DLL from
-; the exe's folder first, so a DLL of an older Veyra build must not stay there (Task 5.3).
-Type: filesandordirs; Name: "{app}\studio-engine"
-Type: filesandordirs; Name: "{app}\veyra-headless"
+; the exe's folder first, so a DLL of an older Veyra build must not stay there (Task 5.3). They are no longer deleted by
+; [InstallDelete], which Inno never undoes when Setup stops part-way (an update that stopped left the app without
+; Veyra, 2026-12-14): update-guard.iss renames them aside at the install step and deletes them only once the install
+; has finished, or puts them back.
 
 [UninstallDelete]
 ; Files the app may create next to itself at runtime (for example Python __pycache__ folders).
@@ -156,9 +159,13 @@ Type: filesandordirs; Name: "{app}\data"
 Type: filesandordirs; Name: "{app}\obs-plugins"
 Type: filesandordirs; Name: "{app}\studio-engine"
 Type: filesandordirs; Name: "{app}\veyra-headless"
+; Left only by a Setup that was ended mid-way (update-guard.iss).
+Type: filesandordirs; Name: "{app}\studio-engine.cf-previous"
+Type: filesandordirs; Name: "{app}\veyra-headless.cf-previous"
 Type: dirifempty; Name: "{app}"
 
 #include "app-wait.iss"
+#include "update-guard.iss"
 #include "remove-settings.iss"
 
 [Code]
@@ -191,6 +198,8 @@ var
   VirtualCamRegisteredAtStart: Boolean;
   { Uninstall only. }
   RemoveSettingsOnUninstall: Boolean;
+  { RelaunchApp ran (so DeinitializeSetup does not start the app a second time). }
+  AppRelaunched: Boolean;
 
 { ---------------------------------------------------------------- paths }
 
@@ -554,19 +563,22 @@ begin
       end;
 end;
 
-{ R29: the certifried-bridge updater runs Setup with /VERYSILENT /RELAUNCH=1 after the app has closed, and
-  expects the app back when Setup is done. Interactive runs keep the "Launch" checkbox of [Run] instead. }
+{ R29: the certifried-bridge updater runs Setup with /SILENT (/VERYSILENT before cf.143) /RELAUNCH=1 after the app has
+  closed, and expects the app back when Setup is done. Interactive runs keep the "Launch" checkbox of [Run] instead. }
 function RelaunchRequested: Boolean;
 begin
   Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
 end;
 
-{ Starts the installed app without waiting. ExecAsOriginalUser: never elevated, even if Setup was. }
+{ Starts the installed app without waiting. ExecAsOriginalUser: never elevated, even if Setup was. First releases the
+  "update installing" mutex (update-guard.iss), which would make the app quit at once. }
 procedure RelaunchApp;
 var
   Exe: String;
   ResultCode: Integer;
 begin
+  UpdateGuardReleaseMutex;
+  AppRelaunched := True;
   Exe := ExpandConstant('{app}\bin\64bit\certifried-studio.exe');
   if not FileExists(Exe) then begin
     Log('Not restarting the app: ' + Exe + ' not found');
@@ -631,10 +643,15 @@ begin
   else if not IsDirEmptyOrMissing(AppDir) and not FileExists(AppDir + '\bin\64bit\certifried-studio.exe') then
     Result := 'The folder ' + AppDir + ' already contains other files. ' +
       'Go back and choose an empty folder, or the folder of an existing CertiFried Studio App install.'
-  else
+  else begin
+    { From here until the app is started again (or Setup ends), an app opened by the user quits at once. }
+    UpdateGuardHoldMutex;
     Result := WaitForAppToExit(AppDir);
-  if Result <> '' then
+  end;
+  if Result <> '' then begin
     Log('PrepareToInstall: ' + Result);
+    UpdateGuardReleaseMutex;
+  end;
 end;
 
 function IsDigitAt(const S: String; const I: Integer): Boolean;
@@ -1140,10 +1157,28 @@ begin
         RelaunchApp;
       Abort;
     end;
+    { update-guard.iss: studio-engine and veyra-headless are renamed aside, not deleted, so they can be put back if
+      the install stops part-way. If one cannot be renamed, nothing has changed yet: stop like a failed backup does
+      (without its marker: the updater then says only that the update did not finish). }
+    if not UpdateGuardSetAsideFolders(ExpandConstant('{app}')) then begin
+      SuppressibleMsgBox('Setup could not replace a folder of CertiFried Studio, so it stopped without changing ' +
+        'anything. Close CertiFried Studio, then run Setup again. The details are in the Setup log.',
+        mbError, MB_OK, IDOK);
+      if RelaunchRequested then
+        RelaunchApp;
+      Abort;
+    end;
+    { The updater's run shows only this progress window (/SILENT): say what it is and that the app comes back. }
+    if RelaunchRequested then begin
+      WizardForm.Caption := 'Updating CertiFried Studio';
+      WizardForm.PageNameLabel.Caption := 'Updating CertiFried Studio to {#AppVersion}';
+      WizardForm.PageDescriptionLabel.Caption := 'CertiFried Studio starts again by itself when this is done.';
+    end;
     if WizardIsTaskSelected('copyobs') then
       CopyObsSettings;
   end
   else if CurStep = ssPostInstall then begin
+    UpdateGuardFinishInstall;
     KeepInstallerCopy;
     if WizardIsTaskSelected('virtualcam') then
       RegisterVirtualCam;
@@ -1153,6 +1188,41 @@ begin
     if RelaunchRequested then
       RelaunchApp;
   end;
+end;
+
+{ True when certifried-studio.exe of AppDir runs (for example opened by the user from an older version, which does not
+  look for the update mutex). False when the process list cannot be read. }
+function MainExeIsRunning(const AppDir: String): Boolean;
+var
+  Prefixes: TArrayOfString;
+  List: TAppWaitProcesses;
+  MainExe: String;
+  I: Integer;
+begin
+  Result := False;
+  MainExe := AppDir + '\bin\64bit\certifried-studio.exe';
+  AppWaitPrefixes(AppDir, Prefixes);
+  if not AppWaitList(Prefixes, AppWaitGetCurrentProcessId, ExpandConstant('{srcexe}'), List) then
+    Exit;
+  for I := 0 to GetArrayLength(List) - 1 do
+    if AppWaitSameFile(List[I].Path, MainExe) then
+      Result := True;
+end;
+
+{ Setup is ending, also after an install that stopped part-way (Inno has rolled back what it could by now): put the
+  set-aside folders back, release the update mutex, and with /RELAUNCH=1 start the app again if nothing else did. }
+procedure DeinitializeSetup;
+var
+  AppDir: String;
+begin
+  UpdateGuardSetupEnding;
+  if not RelaunchRequested or AppRelaunched or not UpdateGuardInstallStarted or UpdateGuardInstallFinished then
+    Exit;
+  AppDir := RemoveBackslash(ExpandConstant('{app}'));
+  if MainExeIsRunning(AppDir) then
+    Log('Not restarting the app after the stopped install: it is already running')
+  else
+    RelaunchApp;
 end;
 
 { ---------------------------------------------------------------- uninstall events }
