@@ -1,0 +1,59 @@
+{
+  "label": "stage5-game",
+  "startedAt": "2026-12-15T03:34:50.121Z",
+  "summary": {
+    "durationS": 1192.8,
+    "renderSkippedPct": 0,
+    "outputSkippedPct": 0,
+    "recordSkippedPct": 0,
+    "avgFrameRenderMs": 0.951,
+    "p95FrameRenderMs": 1.184,
+    "groups": {
+      "obs": {
+        "avgPrivMB": 3148.1,
+        "maxPrivMB": 3219.8,
+        "avgWsMB": 3879.1,
+        "avgCpuPct": 1.555
+      },
+      "studio": {
+        "avgPrivMB": 0,
+        "maxPrivMB": 0,
+        "avgWsMB": 0,
+        "avgCpuPct": 0
+      },
+      "studioEngine": {
+        "avgPrivMB": 128.8,
+        "maxPrivMB": 138.4,
+        "avgWsMB": 133.7,
+        "avgCpuPct": 0.139
+      },
+      "whisper": {
+        "avgPrivMB": 2060.9,
+        "maxPrivMB": 2068.7,
+        "avgWsMB": 481.9,
+        "avgCpuPct": 0.025
+      },
+      "studioHelpers": {
+        "avgPrivMB": 51.7,
+        "maxPrivMB": 53.3,
+        "avgWsMB": 76.9,
+        "avgCpuPct": 0.049
+      },
+      "veyra": {
+        "avgPrivMB": 2146.1,
+        "maxPrivMB": 2160.3,
+        "avgWsMB": 501.9,
+        "avgCpuPct": 0.65
+      }
+    },
+    "totalAvgPrivMB": 7535.6
+  },
+  "audio": {
+    "events": 1,
+    "maxTotalMs": 42
+  },
+  "env": {
+    "cores": 32,
+    "os": "win32 10.0.26300"
+  }
+}
