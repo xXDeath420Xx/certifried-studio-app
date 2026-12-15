@@ -55,10 +55,12 @@
 
 [Setup]
 AppId={{8F3C2A51-6B7D-4E2F-9A10-3C5D7E9B1F42}
-; R25: "(new)" during coexistence with Electron Studio, matching the Start menu group. Exe name and AppId unchanged.
-AppName=CertiFried Studio (new)
+; R25: "CertiFried Studio App", matching the Start menu group and the website, so it is never mistaken for Electron Studio
+; ("CertiFried Studio", kept and maintained next to it; owner 2026-12-15). Until cf.151 it was "CertiFried Studio (new)";
+; RemoveOldStartMenuGroup tidies that group after an update. Exe name and AppId unchanged.
+AppName=CertiFried Studio App
 AppVersion={#AppVersion}
-AppVerName=CertiFried Studio (new) {#AppVersion}
+AppVerName=CertiFried Studio App {#AppVersion}
 AppPublisher=CertiFried
 AppPublisherURL=https://github.com/xXDeath420Xx/certifried-studio-app
 AppSupportURL=https://github.com/xXDeath420Xx/certifried-studio-app
@@ -84,8 +86,10 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog commandline
 UsePreviousPrivileges=no
 DefaultDirName={autopf}\CertiFried Studio App
-DefaultGroupName=CertiFried Studio (new)
+DefaultGroupName=CertiFried Studio App
 DisableProgramGroupPage=yes
+; Never the group a previous version made: an update from "CertiFried Studio (new)" moves to the new group.
+UsePreviousGroup=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
@@ -98,7 +102,7 @@ CloseApplications=no
 RestartApplications=no
 ; Never reuse the previous run's tasks: a silent update must not copy OBS settings again.
 UsePreviousTasks=no
-UninstallDisplayName=CertiFried Studio (new) {#AppVersion}
+UninstallDisplayName=CertiFried Studio App {#AppVersion}
 UninstallDisplayIcon={app}\bin\64bit\certifried-studio.exe
 WizardStyle=modern
 Compression=lzma2/max
@@ -137,11 +141,11 @@ Source: "{#PackageDir}\core\win-dshow\data\obs-virtualcam-module64.dll"; DestDir
 Source: "{#PackageDir}\core\win-dshow\data\obs-virtualcam-module32.dll"; DestDir: "{app}\core\win-dshow\data"; Check: VirtualCamDllReplaceable('obs-virtualcam-module32.dll')
 
 [Icons]
-Name: "{group}\CertiFried Studio"; Filename: "{app}\bin\64bit\certifried-studio.exe"; WorkingDir: "{app}\bin\64bit"
-Name: "{group}\Uninstall CertiFried Studio"; Filename: "{uninstallexe}"; Parameters: "/LOG"
+Name: "{group}\CertiFried Studio App"; Filename: "{app}\bin\64bit\certifried-studio.exe"; WorkingDir: "{app}\bin\64bit"
+Name: "{group}\Uninstall CertiFried Studio App"; Filename: "{uninstallexe}"; Parameters: "/LOG"
 
 [Run]
-Filename: "{app}\bin\64bit\certifried-studio.exe"; WorkingDir: "{app}\bin\64bit"; Description: "{cm:LaunchProgram,CertiFried Studio (new)}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\bin\64bit\certifried-studio.exe"; WorkingDir: "{app}\bin\64bit"; Description: "{cm:LaunchProgram,CertiFried Studio App}"; Flags: nowait postinstall skipifsilent
 
 ; studio-engine is replaced as a whole on every install, so files of an older engine (node_modules in particular)
 ; never stay behind where Node's module lookup could still find them. veyra-headless likewise: Windows loads a DLL from
@@ -496,10 +500,10 @@ end;
   plainly). The arrow is #$2192 so this script stays plain ASCII. }
 function WelcomeText: String;
 begin
-  Result := 'This will install CertiFried Studio {#AppVersion} on your computer.' + #13#10#13#10 +
+  Result := 'This will install CertiFried Studio App {#AppVersion} on your computer.' + #13#10#13#10 +
     'Windows may show ''Windows protected your PC''. Click More info ' + #$2192 + ' Run anyway. ' +
     'CertiFried Studio is free and not code-signed.' + #13#10#13#10 +
-    'It installs next to OBS Studio and the older CertiFried Studio app, and changes neither of them.' + #13#10#13#10 +
+    'It installs next to OBS Studio and CertiFried Studio for your own OBS, and changes neither of them.' + #13#10#13#10 +
     'Click Next to continue, or Cancel to exit Setup.';
 end;
 
@@ -1142,6 +1146,25 @@ begin
     Bat + ' as administrator.', mbInformation, MB_OK, IDOK);
 end;
 
+{ Until cf.151 the Start menu group was "CertiFried Studio (new)" with "CertiFried Studio" and "Uninstall CertiFried
+  Studio" in it. After an update has finished (ssPostInstall, so a stopped update keeps the old shortcuts), remove those
+  two shortcuts and the group if nothing else is in it. Only this install mode's group (autoprograms); a file the user
+  put there keeps the group. }
+procedure RemoveOldStartMenuGroup;
+var
+  Dir: String;
+begin
+  Dir := ExpandConstant('{autoprograms}\CertiFried Studio (new)');
+  if (CompareText(Dir, ExpandConstant('{group}')) = 0) or not DirExists(Dir) then
+    Exit;
+  DeleteFile(Dir + '\CertiFried Studio.lnk');
+  DeleteFile(Dir + '\Uninstall CertiFried Studio.lnk');
+  if RemoveDir(Dir) then
+    Log('CertiFried: removed the old Start menu group ' + Dir)
+  else
+    Log('CertiFried: kept the old Start menu group (other files are in it): ' + Dir);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then begin
@@ -1179,6 +1202,7 @@ begin
   end
   else if CurStep = ssPostInstall then begin
     UpdateGuardFinishInstall;
+    RemoveOldStartMenuGroup;
     KeepInstallerCopy;
     if WizardIsTaskSelected('virtualcam') then
       RegisterVirtualCam;
@@ -1325,9 +1349,9 @@ begin
     Msg.AutoSize := False;
     Msg.WordWrap := True;
     Msg.Height := ScaleY(110);
-    Msg.Caption := 'CertiFried Studio is being removed. Your settings (scenes, profiles, Studio settings and ' +
+    Msg.Caption := 'CertiFried Studio App is being removed. Your settings (scenes, profiles, Studio settings and ' +
       'backups) stay unless you tick the box below. Ticking it deletes this folder:' + #13#10 + Dir + #13#10#13#10 +
-      'OBS Studio and the older CertiFried Studio app are not changed either way.';
+      'OBS Studio and CertiFried Studio for your own OBS are not changed either way.';
 
     Box := TNewCheckBox.Create(Form);
     Box.Parent := Form;

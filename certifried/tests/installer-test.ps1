@@ -267,7 +267,10 @@ $ConfigDir = Join-Path $env:APPDATA 'certifried-studio-app'
 $ObsDir = Join-Path $env:APPDATA 'obs-studio'
 $ElectronConfigDir = Join-Path $env:APPDATA 'CertiFried Studio'
 $ElectronAppDir = Join-Path $env:LOCALAPPDATA 'Programs\CertiFried Studio'
-$StartMenuGroup = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\CertiFried Studio (new)'
+$StartMenuGroup = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\CertiFried Studio App'
+# Until cf.151 the group was "CertiFried Studio (new)"; an update removes its two shortcuts and, when empty, the group.
+$OldStartMenuGroup = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\CertiFried Studio (new)'
+$OldStartMenuLinks = @('CertiFried Studio.lnk', 'Uninstall CertiFried Studio.lnk')
 $InstalledDir = Join-Path $ConfigDir 'updates\installed'
 $InstalledExe = Join-Path $InstalledDir "$Version.exe"
 $InstalledJson = Join-Path $InstalledDir 'installed.json'
@@ -338,6 +341,10 @@ Check ($obsBefore -ne '') 'fixture: obs-studio snapshot is not empty'
 
 # ---------------------------------------------------------------- 1. fresh install with copyobs
 
+# The old "(new)" group with a file the user put there: Setup removes only its own two shortcuts and keeps the group.
+New-Item -ItemType Directory -Force -Path $OldStartMenuGroup | Out-Null
+foreach ($n in $OldStartMenuLinks + @('my-notes.txt')) { [System.IO.File]::WriteAllText((Join-Path $OldStartMenuGroup $n), 'old') }
+
 $log1 = Join-Path $LogDir 'cf-install-1.log'
 $code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS="copyobs"', "/LOG=`"$log1`"")
 Check ($code -eq 0) 'install 1: exit code 0' "exit code $code"
@@ -350,12 +357,20 @@ foreach ($n in @('certifried-manifest.json', '.certifried-package-out', 'portabl
     Check (-not (Test-Path -LiteralPath (Join-Path $AppDir $n))) "install 1: $n not installed"
 }
 Check (Test-Path -LiteralPath $StartMenuGroup -PathType Container) 'install 1: Start menu group created' $StartMenuGroup
+Check (Test-Path -LiteralPath (Join-Path $StartMenuGroup 'CertiFried Studio App.lnk') -PathType Leaf) 'install 1: the Start menu shortcut is "CertiFried Studio App"'
+foreach ($n in $OldStartMenuLinks) {
+    Check (-not (Test-Path -LiteralPath (Join-Path $OldStartMenuGroup $n))) "install 1: the old group's $n was removed"
+}
+Check (Test-Path -LiteralPath (Join-Path $OldStartMenuGroup 'my-notes.txt') -PathType Leaf) 'install 1: the old group is kept while another file is in it'
+Remove-Item -LiteralPath $OldStartMenuGroup -Recurse -Force
+$displayName = (Get-ItemProperty -LiteralPath 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{8F3C2A51-6B7D-4E2F-9A10-3C5D7E9B1F42}_is1').DisplayName
+Check ($displayName -ceq "CertiFried Studio App $Version") 'install 1: Settings > Apps lists "CertiFried Studio App <version>"' $displayName
 # Task 4.3 fix round 1: an uninstall started from Settings > Apps or from the Start menu writes a log (/LOG), so "Remove
 # my settings" can always say in the log why something was not removed.
 $userEntry = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{8F3C2A51-6B7D-4E2F-9A10-3C5D7E9B1F42}_is1'
 $uninstallString = (Get-ItemProperty -LiteralPath $userEntry).UninstallString
 Check ($uninstallString -match '"[^"]+unins000\.exe" /LOG$') 'install 1: Settings > Apps starts the uninstaller with /LOG (UninstallLogging)' $uninstallString
-$uninstallLink = Join-Path $StartMenuGroup 'Uninstall CertiFried Studio.lnk'
+$uninstallLink = Join-Path $StartMenuGroup 'Uninstall CertiFried Studio App.lnk'
 $linkArgs = (New-Object -ComObject WScript.Shell).CreateShortcut($uninstallLink).Arguments
 Check ($linkArgs -ceq '/LOG') 'install 1: the Start menu uninstall shortcut passes /LOG' $linkArgs
 
@@ -512,11 +527,17 @@ $studioSkipped = @('voice\models\ggml-base.en.bin', 'voice\cuda-12.4.1\cublas64_
 $studioKept = @('settings.json', 'voice\cuda-notes.txt', 'voice\phrases\keep.json', 'Sounds\models\keep.wav', 'Sounds\logs\keep.wav')
 foreach ($r in $studioSkipped + $studioKept) { if (-not (Test-Path -LiteralPath (Join-Path $StudioDir $r))) { Write-Utf8 (Join-Path $StudioDir $r) 'r12' } }
 
+# An update from a version that made the "(new)" group: the group goes.
+New-Item -ItemType Directory -Force -Path $OldStartMenuGroup | Out-Null
+foreach ($n in $OldStartMenuLinks) { [System.IO.File]::WriteAllText((Join-Path $OldStartMenuGroup $n), 'old') }
+
 $log2 = Join-Path $LogDir 'cf-install-2.log'
 $code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log2`"")
 Check ($code -eq 0) 'install 2: exit code 0' "exit code $code"
 Start-Sleep -Seconds 5
 Check (@(Get-AppProcesses).Count -eq 0) 'install 2: app not started without /RELAUNCH=1'
+Check (-not (Test-Path -LiteralPath $OldStartMenuGroup)) 'install 2: the old "CertiFried Studio (new)" Start menu group was removed' $OldStartMenuGroup
+Check (Test-Path -LiteralPath (Join-Path $StartMenuGroup 'CertiFried Studio App.lnk') -PathType Leaf) 'install 2: the "CertiFried Studio App" group is there'
 Check (-not ((Get-Content -LiteralPath $log2 -Raw) -match 'Restarted .*certifried-studio\.exe')) 'install 2: Setup log has no restart without /RELAUNCH=1'
 
 # The installer's own backups (the Studio import's backup from step 1b is not one of them).
@@ -1023,7 +1044,7 @@ if (-not $isAdmin) {
     $UninstallKeyName = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{8F3C2A51-6B7D-4E2F-9A10-3C5D7E9B1F42}_is1'
     $PmKey = 'HKLM:\' + $UninstallKeyName
     $UserKey = 'HKCU:\' + $UninstallKeyName
-    $PmGroup = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\CertiFried Studio (new)'
+    $PmGroup = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\CertiFried Studio App'
     Check (-not (Test-Path -LiteralPath $PmDir)) 'precondition: no all-users install yet' $PmDir
     Check (-not (Test-Path -LiteralPath $PmKey)) 'precondition: no all-users uninstall entry yet'
     Check (-not (Test-Path -LiteralPath $UserKey)) 'precondition: the per-user uninstall entry is gone (step 6)'

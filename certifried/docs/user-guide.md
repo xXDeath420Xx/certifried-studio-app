@@ -14,7 +14,7 @@ Contents:
 8. [Diagnostics file](#diagnostics-file)
 9. [Updates and rolling back](#updates-and-rolling-back)
 10. [The Veyra source](#the-veyra-source)
-11. [The older CertiFried Studio app](#the-older-certifried-studio-app)
+11. [CertiFried Studio for your own OBS](#certifried-studio-for-your-own-obs)
 12. [Uninstall](#uninstall)
 13. [Where things are kept](#where-things-are-kept)
 
@@ -32,9 +32,9 @@ What Setup asks:
 
 If Setup says the Microsoft Visual C++ Redistributable is missing, install it from the link Setup shows. Setup carries on either way, but the app may not start without it.
 
-After Setup, start the app from the Start menu: **CertiFried Studio (new)** > **CertiFried Studio**.
+After Setup, start the app from the Start menu: **CertiFried Studio App** > **CertiFried Studio App**.
 
-CertiFried Studio and the older CertiFried Studio app never run at the same time. If the older app is running, the new one says so and does not start: quit the older app from its tray icon (right-click it, then **Quit**) and start the new one again. The new app uses the same pairing as the older one, so you do not need to pair again.
+This app and CertiFried Studio for your own OBS (the smaller app that runs next to OBS Studio) never run at the same time. If that app is running, this one says so and does not start: quit it from its tray icon (right-click it, then **Quit**) and start this one again. Both use the same pairing, so you do not need to pair again.
 
 ### Portable copy
 
@@ -45,7 +45,7 @@ Each release also has `CertiFried-Studio-<version>-Portable.zip`. It has the sam
 The first time CertiFried Studio starts, a short setup opens (**Welcome to CertiFried Studio**). You can run it again at any time from **Tools > CertiFried Studio > Run the first-run wizard again…**.
 
 1. **Bring over your OBS Studio setup.** Copies your OBS Studio scenes, profiles, plugin settings and scripts, and offers to copy the plugins you added to OBS Studio. Nothing is moved: OBS Studio is not changed. If Setup already copied your settings, this page says so.
-2. **Bring over CertiFried Studio.** Shows what was brought over from the older CertiFried Studio app (your Studio settings and pairing).
+2. **Bring over CertiFried Studio.** Shows what was brought over from CertiFried Studio for your own OBS (your Studio settings and pairing).
 3. **Best settings for this PC.** The performance check suggests settings for your graphics card and encoder. Choose **Apply these settings** to use them, or **Skip (keep the current settings)**. Skip is the default, so nothing changes unless you choose Apply.
 4. **Recordings.** If your profile records to plain MP4, the app offers **Record to hybrid MP4 (recommended)**. A plain MP4 file cannot be opened after a crash or a forced restart; a hybrid MP4 file can, and it plays everywhere MP4 does. **Keep plain MP4** leaves it as it is.
 
@@ -53,7 +53,7 @@ When you click **Finish**, the app first backs up its settings folder. Then it c
 
 ## The Studio dock
 
-The **CertiFried Studio** dock is Studio, inside the app: status, activity, sounds, hotkeys, triggers, voice, lights, heart rate, audio, apps, games, tools and settings, as in the older app. The first time, it opens as a floating window over the main window. Drag it where you like; after that it stays where you put it. If you closed it, open it again from the **Docks** menu.
+The **CertiFried Studio** dock is Studio, inside the app: status, activity, sounds, hotkeys, triggers, voice, lights, heart rate, audio, apps, games, tools and settings, as in CertiFried Studio for your own OBS. The first time, it opens as a floating window over the main window. Drag it where you like; after that it stays where you put it. If you closed it, open it again from the **Docks** menu.
 
 While Studio starts or restarts, the dock shows a short message such as "Studio is starting…". Your stream and recording keep going while Studio restarts; you do not need to do anything.
 
@@ -147,24 +147,24 @@ The source type is always in the list, but its properties say **Not available on
 
 **Sound.** The source shows the picture only. Veyra plays its capture device's sound itself, like its window does; route it in Windows' per-app sound settings (it appears as `veyra-headless.exe`).
 
-## The older CertiFried Studio app
+## CertiFried Studio for your own OBS
 
-The new app does everything the older CertiFried Studio app did, and at its first start it brings over your Studio settings and pairing from the older app. Keep the older app installed as a fallback for as long as you like; the two never run at the same time.
+CertiFried Studio also comes as a smaller app that runs next to OBS Studio instead of having it built in. Both apps are kept up to date, and both are on the [download page](https://certifriedmultitool.com/downloads/studio). This app does everything that one does, and at its first start it brings over that app's Studio settings and pairing. Keep both installed for as long as you like; they never run at the same time.
 
-Once you are on a stable (non-beta) version, **Tools > CertiFried updates…** asks once: **Remove the older CertiFried Studio?**
+If both are installed, once you are on a stable (non-beta) version **Tools > CertiFried updates…** asks once: **Remove the other CertiFried Studio app?**
 
-- **Remove** runs the older app's own uninstaller in the background. Quit the older app from its tray icon first; if it is running, the app tells you and removes nothing. The older app's settings folder stays.
+- **Remove** runs that app's own uninstaller in the background. Quit it from its tray icon first; if it is running, this app tells you and removes nothing. Its settings folder stays, and you can install it again from the download page at any time.
 - **Keep** leaves it installed.
 
-Either way, you are not asked again. You can still remove the older app later in **Windows Settings > Apps > Installed apps**.
+Either way, you are not asked again. You can still remove it later in **Windows Settings > Apps > Installed apps**, where it is listed as **CertiFried Studio** followed by its version.
 
 ## Uninstall
 
-Uninstall CertiFried Studio from **Windows Settings > Apps > Installed apps** (it is listed as **CertiFried Studio (new)**), or from the Start menu: **CertiFried Studio (new)** > **Uninstall CertiFried Studio**.
+Uninstall the app from **Windows Settings > Apps > Installed apps** (it is listed as **CertiFried Studio App**), or from the Start menu: **CertiFried Studio App** > **Uninstall CertiFried Studio App**.
 
 The uninstaller asks whether to **Remove my settings**. The box is not ticked, so your settings stay unless you tick it: install again later and everything is as you left it. If you tick it, the uninstaller deletes your CertiFried Studio settings folder (`%APPDATA%\certifried-studio-app`, with its backups) and nothing else.
 
-Either way, the uninstaller never changes OBS Studio or its settings, and never changes the older CertiFried Studio app or its settings.
+Either way, the uninstaller never changes OBS Studio or its settings, and never changes CertiFried Studio for your own OBS or its settings.
 
 ## Where things are kept
 

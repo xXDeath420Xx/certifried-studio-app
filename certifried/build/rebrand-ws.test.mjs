@@ -142,7 +142,7 @@ test('M01: claims Local\\CertiFriedStudio-App first (shared header), then refuse
   // On refusal: our mutex released before the box, the brief's exact box, false.
   const refuse = fn.slice(fn.indexOf('if (cf_app_mutex) {'));
   assert.ok(refuse.indexOf('CloseHandle(cf_app_mutex);') < refuse.indexOf('QMessageBox::warning('));
-  assert.match(fn, /QMessageBox::warning\(nullptr, QStringLiteral\("CertiFried Studio"\),\n\t\t\t     QStringLiteral\("CertiFried Studio \(the older app\) is running\. Quit it from its tray icon, then open this one\."\)\);\n\treturn false;/);
+  assert.match(fn, /QMessageBox::warning\(nullptr, QStringLiteral\("CertiFried Studio"\),\n\t\t\t     QStringLiteral\("CertiFried Studio for your own OBS is running\. Only one of the two apps runs at a time: quit it from its tray icon, then open this one\."\)\);\n\treturn false;/);
 });
 
 test('certifried/shared/app-exclusion.hpp: the names, the SDDL, access denied counts as running, sessions without a process handle', () => {

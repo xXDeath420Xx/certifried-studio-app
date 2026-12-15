@@ -22,7 +22,8 @@ namespace cf {
 
 namespace {
 
-constexpr const char *kRetireTitle = "Remove the older CertiFried Studio?";
+// The Electron app is kept and maintained next to this one (owner, 2026-12-15), so it is never called "older".
+constexpr const char *kRetireTitle = "Remove the other CertiFried Studio app?";
 
 // A Qt slot body: nothing may escape into Qt's event loop.
 template<typename F> void guarded(const char *what, F &&f)
@@ -79,9 +80,10 @@ UpdatesDialog::UpdatesDialog(Updater *updater, QWidget *parent, std::function<vo
 	retire_->setVisible(false);
 	auto *retireTitle = new QLabel(QStringLiteral("<b>%1</b>").arg(QString::fromUtf8(kRetireTitle)), retire_);
 	auto *retireText = new QLabel(
-		QStringLiteral("This app now does everything the older CertiFried Studio app did. Remove uninstalls the "
-			       "older app from this PC; its settings folder stays. Keep leaves it installed. Either way, "
-			       "you won't be asked again."),
+		QStringLiteral("CertiFried Studio for your own OBS is also installed. This app does everything it does, "
+			       "so you may not need both. Remove uninstalls CertiFried Studio for your own OBS from this PC; "
+			       "its settings folder stays, and you can install it again from certifriedmultitool.com at any "
+			       "time. Keep leaves it installed. Either way, you won't be asked again."),
 		retire_);
 	retireText->setWordWrap(true);
 	auto *removeOld = new QPushButton(QStringLiteral("Remove"), retire_);
@@ -175,24 +177,24 @@ void UpdatesDialog::onRetireRemove()
 			electronRemoved_();
 		}
 		QMessageBox::information(this, title,
-					 QStringLiteral("The older CertiFried Studio is being removed in the background. "
+					 QStringLiteral("CertiFried Studio for your own OBS is being removed in the background. "
 							"Its settings folder stays where it was."));
 		break;
 	case RetireStart::Running:
 		QMessageBox::information(this, title,
-					 QStringLiteral("The older CertiFried Studio is running, so it was not removed. "
+					 QStringLiteral("CertiFried Studio for your own OBS is running, so it was not removed. "
 							"Quit it from its tray icon (right-click it, then Quit), then click "
 							"Remove again."));
 		break;
 	case RetireStart::NotInstalled:
 		retire_->setVisible(false);
-		QMessageBox::information(this, title, QStringLiteral("The older CertiFried Studio is no longer installed."));
+		QMessageBox::information(this, title, QStringLiteral("CertiFried Studio for your own OBS is no longer installed."));
 		break;
 	case RetireStart::Failed:
 	default:
 		// Nothing is remembered, so the offer stays for another try.
 		QMessageBox::warning(this, title,
-				     QStringLiteral("Windows could not start the older CertiFried Studio's uninstaller. "
+				     QStringLiteral("Windows could not start the uninstaller of CertiFried Studio for your own OBS. "
 						    "You can remove it in Windows Settings > Apps > Installed apps."));
 		break;
 	}

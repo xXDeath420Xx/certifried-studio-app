@@ -50,12 +50,13 @@ test('user guide: says what the installer and uninstaller say', () => {
   // The uninstaller's checkbox, unchecked by default, and exactly which folder it deletes.
   assert.match(guide, /\*\*Remove my settings\*\*/);
   assert.match(guide, /`%APPDATA%\\certifried-studio-app`/);
-  // The one-time question about the older app.
-  assert.match(guide, /\*\*Remove the older CertiFried Studio\?\*\*/);
+  // The one-time question about the other app (kept and maintained, never called older: owner 2026-12-15).
+  assert.match(guide, /\*\*Remove the other CertiFried Studio app\?\*\*/);
+  assert.doesNotMatch(guide, /\bolder (CertiFried Studio|app)\b|\(new\)/);
 });
 
 test('user guide: the Veyra source says how to add and use it (Task 5.4)', () => {
-  const section = guide.slice(guide.indexOf('## The Veyra source'), guide.indexOf('## The older CertiFried Studio app'));
+  const section = guide.slice(guide.indexOf('## The Veyra source'), guide.indexOf('## CertiFried Studio for your own OBS'));
   assert.doesNotMatch(section, /later beta|will explain|arrives/);
   assert.match(section, /\*\*Veyra \(enhanced capture\)\*\*/);
   assert.match(section, /\*\*Keep Veyra running when hidden\*\*/);

@@ -102,6 +102,7 @@ int main()
 	CHECK(cf::isElectronStudioDisplayName("CertiFried Studio 0.2.33"));
 	CHECK(cf::isElectronStudioDisplayName("CertiFried Studio 1.0.0"));
 	CHECK(!cf::isElectronStudioDisplayName("CertiFried Studio (new) 33.0.3-cf.102"));
+	CHECK(!cf::isElectronStudioDisplayName("CertiFried Studio App 33.0.3-cf.152")); // this app's name since cf.152
 	CHECK(!cf::isElectronStudioDisplayName("CertiFried Studio"));
 	CHECK(!cf::isElectronStudioDisplayName("CertiFried Studio "));
 	CHECK(!cf::isElectronStudioDisplayName("OBS Studio 31.0.0"));
