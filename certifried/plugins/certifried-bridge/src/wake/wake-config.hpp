@@ -16,6 +16,8 @@
 //
 // No libobs, no registry: unit tested in tests/wake-config-test.cpp.
 
+#include "wake-names.hpp" // certifried/shared
+
 #include <nlohmann/json.hpp>
 
 #include <cstddef>
@@ -24,10 +26,10 @@
 
 namespace cf {
 
-// Names shared with the listener (Task 5) and the installer (Task 6).
-inline constexpr wchar_t kWakeRunValue[] = L"CertiFried Studio wake";    // HKCU ...\Run value; present = on
-inline constexpr wchar_t kWakeWindowClass[] = L"CertiFriedWake";         // its hidden window; WM_CLOSE = quit
-inline constexpr wchar_t kWakeMutex[] = L"Local\\CertiFriedStudio-Wake"; // held while it runs
+// Names shared with the listener (Task 5) and the installer (Task 6): one header, certifried/shared/wake-names.hpp.
+inline constexpr const wchar_t *kWakeRunValue = cf_wake_names::kRunValue;       // HKCU ...\Run value; present = on
+inline constexpr const wchar_t *kWakeWindowClass = cf_wake_names::kWindowClass; // its hidden window; WM_CLOSE = quit
+inline constexpr const wchar_t *kWakeMutex = cf_wake_names::kMutex;             // held while it runs
 inline constexpr char kWakeMenuText[] = "Open the Studio by voice when it's closed"; // Tools > CertiFried Studio
 inline constexpr char kWakeDefaultLeadWord[] = "computer";
 inline constexpr char kWakeDefaultEndpoint[] = "default";

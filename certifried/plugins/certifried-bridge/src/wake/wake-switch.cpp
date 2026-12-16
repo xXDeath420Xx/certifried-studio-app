@@ -132,7 +132,7 @@ fs::path wakeJsonPath()
 	PWSTR local = nullptr;
 	fs::path file;
 	if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, nullptr, &local)) && local) {
-		file = fs::path(local) / L"CertiFried Studio App" / L"wake.json";
+		file = fs::path(local) / cf_wake_names::kDataFolder / cf_wake_names::kWakeJson;
 	}
 	CoTaskMemFree(local);
 	return file;

@@ -78,6 +78,7 @@ target_sources(
     src/wake/wake-config.cpp
     src/wake/wake-config.hpp
     ../../shared/loopback-http.hpp
+    ../../shared/wake-names.hpp
 )
 target_include_directories(certifried-bridge-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 # certifried/shared: path-rules.hpp (Task 3.4), shared with the performance guard.

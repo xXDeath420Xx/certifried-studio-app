@@ -8,7 +8,19 @@ cmake_minimum_required(VERSION 3.28...3.30)
 # hit/launch state. It has no sherpa-onnx and no Win32, so its unit tests build and run on their own.
 
 add_library(certifried-wake-core STATIC)
-target_sources(certifried-wake-core PRIVATE src/wake-core.cpp src/wake-core.hpp)
+# Task 5 adds the program's pure parts here, so they are tested the same way: capture-rules (which mic to open after a
+# failure, and when) and listener-rules (command line, tray words, --file output, keywords vs. the model's tokens).
+target_sources(
+  certifried-wake-core
+  PRIVATE
+    src/wake-core.cpp
+    src/wake-core.hpp
+    src/capture-rules.cpp
+    src/capture-rules.hpp
+    src/listener-rules.cpp
+    src/listener-rules.hpp
+    ../shared/wake-names.hpp
+)
 target_include_directories(certifried-wake-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 # nlohmann_json (header-only; the bridge's core writes the same wake.json with it).
 find_package(nlohmann_json 3.11 REQUIRED)
@@ -20,6 +32,44 @@ set_target_properties(certifried-wake-core PROPERTIES FOLDER certifried)
 # variables only when CF_WAKE_DEPS_DIR holds what certifried/build/wake-deps.mjs wrote. certifried-wake.exe (Task 5)
 # is added only then (if(CF_WAKE_DEPS_FOUND)), so a build without the dependencies still works.
 include(cmake/sherpa-onnx.cmake)
+
+# Task 5: certifried-wake.exe (WIN32: no console; --file / --dry-run use the console they were started from). Only
+# with the dependencies (CF_WAKE_DEPS_FOUND). Next to it in the build folder: sherpa-onnx's DLLs and wake-model\ (the
+# int8 model files, tokens.txt and the committed bpe.vocab), the layout Task 6b installs into bin\64bit, so the built
+# exe runs as it is (certifried-wake.exe --file <wav>).
+if(CF_WAKE_DEPS_FOUND)
+  add_executable(certifried-wake WIN32)
+  target_sources(
+    certifried-wake
+    PRIVATE
+      src/main.cpp
+      src/capture.cpp
+      src/capture.hpp
+      src/spotter.cpp
+      src/spotter.hpp
+      src/tray.cpp
+      src/tray.hpp
+      src/wake-log.cpp
+      src/wake-log.hpp
+      src/wake.rc
+      ../shared/app-exclusion.hpp
+      ../shared/wake-names.hpp
+  )
+  target_link_libraries(certifried-wake PRIVATE certifried-wake-core cf_sherpa_onnx ole32 shell32 user32 advapi32)
+  target_compile_definitions(certifried-wake PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+  set_target_properties(certifried-wake PROPERTIES FOLDER certifried)
+  add_custom_command(
+    TARGET certifried-wake
+    POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${CF_WAKE_SHERPA_DLLS} "$<TARGET_FILE_DIR:certifried-wake>"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:certifried-wake>/wake-model"
+    COMMAND
+      "${CMAKE_COMMAND}" -E copy_if_different ${CF_WAKE_MODEL_FILES} "${CF_WAKE_BPE_VOCAB}"
+      "$<TARGET_FILE_DIR:certifried-wake>/wake-model"
+    COMMENT "certifried-wake: sherpa-onnx DLLs and wake-model next to the exe"
+    VERBATIM
+  )
+endif()
 
 if(CF_BUILD_TESTS)
   add_subdirectory(tests)

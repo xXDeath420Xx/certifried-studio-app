@@ -6,9 +6,16 @@ cmake_minimum_required(VERSION 3.28...3.30)
 add_custom_target(certifried-wake-tests)
 set_target_properties(certifried-wake-tests PROPERTIES FOLDER certifried/tests)
 
-foreach(test_name IN ITEMS core)
+# core: wake-core-test.cpp (Task 4). capture-rules, listener-rules: the program's pure parts (Task 5): which mic to open
+# after a failure and when; the command line, the tray's words, the --file line, keywords vs. tokens, the shared names.
+foreach(test_name IN ITEMS core capture-rules listener-rules)
   set(test_target "certifried-test-wake-${test_name}")
-  add_executable(${test_target} wake-${test_name}-test.cpp ../../plugins/certifried-bridge/tests/check.hpp)
+  if(test_name STREQUAL "core")
+    set(test_source wake-core-test.cpp)
+  else()
+    set(test_source ${test_name}-test.cpp)
+  endif()
+  add_executable(${test_target} ${test_source} ../../plugins/certifried-bridge/tests/check.hpp)
   target_include_directories(${test_target} PRIVATE ../../plugins/certifried-bridge/tests)
   target_link_libraries(${test_target} PRIVATE certifried-wake-core)
   target_compile_definitions(${test_target} PRIVATE CF_WAKE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
