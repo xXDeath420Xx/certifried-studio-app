@@ -12,10 +12,14 @@
 
 namespace cfwake {
 
-// The spotter's starting values; Task 8 tunes them with --threshold / --score and the --file check tool. A larger
-// threshold is stricter (favours misses over false opens, anti-goal 1).
-inline constexpr float kDefaultThreshold = 0.25f;
-inline constexpr float kDefaultKeywordsScore = 1.0f;
+// The spotter's values, tuned in Task 8 with certifried/tools/wake-check.mjs over the corpus that
+// certifried/wake/tests/corpus makes (.superpowers/sdd/2026-12-16-wake-to-open/task-8-report.md). A larger threshold is
+// stricter; a larger score makes the keywords easier to reach. Score 1.0 (and 0.75) fired on "computer open Steam" under
+// game audio at every threshold up to 0.4; score 0.5 fired on nothing at any threshold from 0.1 to 0.8 and caught as
+// many takes as anything else from 0.1 to 0.6 (fewer from 0.7). 0.4 sits inside that flat stretch, stricter than the
+// starting 0.25 and clear of the drop at 0.7 (favours misses over false opens, anti-goal 1).
+inline constexpr float kDefaultThreshold = 0.4f;
+inline constexpr float kDefaultKeywordsScore = 0.5f;
 
 // The tray's words (Global Constraints, exact).
 inline constexpr char kMenuOpenNow[] = "Open the Studio now";
