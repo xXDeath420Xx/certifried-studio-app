@@ -74,7 +74,7 @@ UpdatesDialog::UpdatesDialog(Updater *updater, QWidget *parent, std::function<vo
 
 	auto *close = new QDialogButtonBox(QDialogButtonBox::Close, this);
 
-	// Task 4.3: the one-time offer to remove the older Electron Studio (hidden unless retireOffer says Show).
+	// Task 4.3: the one-time offer to remove Electron Studio (hidden unless retireOffer says Show).
 	retire_ = new QFrame(this);
 	retire_->setFrameShape(QFrame::StyledPanel);
 	// Hidden until refreshRetire() says Show: if anything goes wrong on the way, the offer stays hidden (fails closed).
@@ -117,13 +117,13 @@ UpdatesDialog::UpdatesDialog(Updater *updater, QWidget *parent, std::function<vo
 		status_->setText(text);
 		refreshRollback();
 		// A check may just have seen this version published as stable.
-		guarded("the older-app offer", [this]() { refreshRetire(); });
+		guarded("the Electron app offer", [this]() { refreshRetire(); });
 	});
 	connect(removeOld, &QPushButton::clicked, this, [this]() { guarded("Remove", [this]() { onRetireRemove(); }); });
 	connect(keepOld, &QPushButton::clicked, this, [this]() { guarded("Keep", [this]() { onRetireKeep(); }); });
 
 	refreshRollback();
-	guarded("the older-app offer", [this]() { refreshRetire(); });
+	guarded("the Electron app offer", [this]() { refreshRetire(); });
 	setMinimumWidth(460);
 }
 
@@ -166,7 +166,7 @@ void UpdatesDialog::refreshRetire()
 	retire_->setVisible(retireOffer(stable, answer, installed) == RetireOffer::Show);
 }
 
-// Runs the older app's uninstaller only now, after the click, and never while that app runs (it is quit from its tray).
+// Runs the Electron app's uninstaller only now, after the click, and never while that app runs (it is quit from its tray).
 void UpdatesDialog::onRetireRemove()
 {
 	const QString title = QString::fromUtf8(kRetireTitle);

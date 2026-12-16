@@ -75,7 +75,7 @@ public:
 	static QString releasesPageUrl();
 
 	// Task 4.3 (retire-rules.hpp): the running version was listed as a stable release (not a prerelease) by a check,
-	// and the person's answer to "Remove the older CertiFried Studio?" (saved at once).
+	// and the person's answer to "Remove CertiFried Studio for your own OBS?" (saved at once).
 	bool runningIsStable() const;
 	RetireAnswer electronRetireAnswer() const { return settings_.electronRetire; }
 	void setElectronRetireAnswer(RetireAnswer answer);
