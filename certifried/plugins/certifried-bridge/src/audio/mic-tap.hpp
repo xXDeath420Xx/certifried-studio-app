@@ -44,6 +44,14 @@
 
 namespace cf {
 
+// The OBS source a mic.start request resolved to (wake-to-open: the bridge writes its Windows endpoint to wake.json,
+// wake/wake-config.hpp).
+struct MicSourceInfo {
+	std::string name;
+	std::string kind;                                   // obs_source_get_unversioned_id
+	nlohmann::json settings = nlohmann::json::object(); // the source's own settings (obs_data_get_json)
+};
+
 class MicTap {
 public:
 	struct Callbacks {
@@ -51,6 +59,9 @@ public:
 		std::function<void(const std::string &state, const std::string &reason)> state;
 		// One frame of exactly 512 samples and its level. Called on the tap's worker thread.
 		std::function<void(float level, const std::int16_t *samples)> pcm;
+		// The tap attached to this source (after mic.start, or when the source it waited for appeared). Called on the
+		// tap's worker thread, before mic.state on. Optional.
+		std::function<void(const MicSourceInfo &source)> attached;
 	};
 
 	// Starts the worker and connects the global source signals. The object is never deleted (see above).
@@ -67,6 +78,11 @@ public:
 
 	// mic.sources's answer. Any thread.
 	static nlohmann::json sources();
+
+	// The source mic.start {deviceId} would listen to now (its name first; "", "default" and "communications" then
+	// mean the Mic/Aux source, else the first wasapi_input_capture). False when there is none. Any thread, while OBS's
+	// sources exist (not after OBS_FRONTEND_EVENT_EXIT: ClearSceneData has released them).
+	static bool describe(const std::string &deviceId, MicSourceInfo &out);
 
 	struct Impl;
 

@@ -92,6 +92,42 @@ obs_source_t *tappableByName(const std::string &name)
 	return s;
 }
 
+// mic.start's choice for a deviceId: the source with that name (a source really named "default" is used by its
+// name), else, for the names that mean "no particular source", the Mic/Aux rule. A strong reference, or null.
+obs_source_t *resolveDeviceId(const std::string &deviceId, bool &byDefault)
+{
+	byDefault = false;
+	if (obs_source_t *s = tappableByName(deviceId)) {
+		return s;
+	}
+	if (!isDefaultMicName(deviceId)) {
+		return nullptr;
+	}
+	byDefault = true;
+	return tappableByName(pickDefaultMic(candidates()));
+}
+
+// Name, kind and own settings of a source (wake.json's endpoint, wake/wake-config.hpp). Any thread.
+MicSourceInfo infoOf(obs_source_t *s)
+{
+	MicSourceInfo info;
+	const char *name = obs_source_get_name(s);
+	const char *kind = obs_source_get_unversioned_id(s);
+	info.name = name ? name : "";
+	info.kind = kind ? kind : "";
+	if (obs_data_t *data = obs_source_get_settings(s)) {
+		const char *text = obs_data_get_json(data);
+		if (text) {
+			json parsed = json::parse(text, nullptr, false);
+			if (parsed.is_object()) {
+				info.settings = std::move(parsed);
+			}
+		}
+		obs_data_release(data);
+	}
+	return info;
+}
+
 } // namespace
 
 struct MicTap::Impl {
@@ -170,18 +206,7 @@ struct MicTap::Impl {
 	}
 
 	// The source the current request means, or null.
-	obs_source_t *resolve(bool &byDefault)
-	{
-		byDefault = false;
-		if (obs_source_t *s = tappableByName(want)) {
-			return s; // a source really named "default" is used by its name
-		}
-		if (!isDefaultMicName(want)) {
-			return nullptr;
-		}
-		byDefault = true;
-		return tappableByName(pickDefaultMic(candidates()));
-	}
+	obs_source_t *resolve(bool &byDefault) { return resolveDeviceId(want, byDefault); }
 
 	void attach(obs_source_t *s, bool byDefault)
 	{
@@ -222,12 +247,24 @@ struct MicTap::Impl {
 		attachedByDefault = false;
 	}
 
+	// The source the tap now listens to (wake-to-open: its Windows endpoint goes to wake.json).
+	void report(obs_source_t *s)
+	{
+		try {
+			if (callbacks.attached) {
+				callbacks.attached(infoOf(s));
+			}
+		} catch (...) {
+		}
+	}
+
 	// Attaches when the wanted source exists; otherwise says source_missing (once).
 	void tryAttach(bool force)
 	{
 		bool byDefault = false;
 		if (obs_source_t *s = resolve(byDefault)) {
 			attach(s, byDefault);
+			report(s);
 			obs_source_release(s);
 			say("on", "");
 		} else if (force || lastState != "off" || lastReason != kMissing) {
@@ -479,6 +516,18 @@ void MicTap::shutdown()
 json MicTap::sources()
 {
 	return micSourceList(candidates());
+}
+
+bool MicTap::describe(const std::string &deviceId, MicSourceInfo &out)
+{
+	bool byDefault = false;
+	obs_source_t *s = resolveDeviceId(deviceId, byDefault);
+	if (!s) {
+		return false;
+	}
+	out = infoOf(s);
+	obs_source_release(s);
+	return true;
 }
 
 void addMicMethods(HostMethods &methods, MicTap &tap)

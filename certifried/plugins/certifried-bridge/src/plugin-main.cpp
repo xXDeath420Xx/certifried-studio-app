@@ -38,6 +38,8 @@
 #include "updater/updates-dialog.hpp"
 #include "updater/version.hpp"
 #include "veyra/veyra-host.hpp"
+#include "wake/wake-config.hpp"
+#include "wake/wake-switch.hpp"
 
 #include "path-rules.hpp" // certifried/shared (Task 3.4)
 
@@ -138,6 +140,15 @@ cf::MicTap *g_mic = nullptr;
 // Task 2.10. Made once in startEngine; never deleted (its methods hold a reference to it; shutdown() at exit stops it).
 // Its callbacks run on its own threads.
 cf::SoundPlayer *g_sound = nullptr;
+
+// Wake-to-open: the voice mic as wake.json last gave it to the listener (Windows endpoint and name), so the file can be
+// written again at the close, when OBS's sources are already gone. Qt thread only.
+struct WakeMic {
+	bool known = false;
+	std::string endpointId = cf::kWakeDefaultEndpoint;
+	std::string deviceName;
+};
+WakeMic g_wakeMic;
 
 std::set<std::string> g_unhandledLogged;
 // False from OBS_FRONTEND_EVENT_EXIT on: work posted by the engine's threads is then dropped.
@@ -293,6 +304,67 @@ bool portableMode()
 	}
 	CoTaskMemFree(roaming);
 	return portable;
+}
+
+// ---------------------------------------------------------------- Wake-to-open: wake.json (wake/wake-config.hpp)
+
+// The engine's settings.json, read only (plan ruling P5: the bridge never writes it); {} without a config root.
+nlohmann::json engineSettings()
+{
+	return g_configRoot.empty() ? nlohmann::json::object()
+				    : cf::readEngineSettings(engineConfig().userData / L"settings.json");
+}
+
+WakeMic wakeMicOf(const cf::MicSourceInfo &source)
+{
+	WakeMic mic;
+	mic.known = true;
+	mic.endpointId = cf::wakeEndpointFromSource(source.kind, source.settings);
+	mic.deviceName = cf::wakeEndpointName(mic.endpointId);
+	if (mic.deviceName.empty()) {
+		mic.deviceName = source.name; // Windows does not know the endpoint now: the OBS source's name
+	}
+	return mic;
+}
+
+// wake.json with this mic and the lead word in `settings`. Qt thread.
+void writeWakeFile(const WakeMic &mic, const nlohmann::json &settings)
+{
+	const fs::path file = cf::wakeJsonPath();
+	if (file.empty()) {
+		blog(LOG_WARNING, "[certifried-bridge] voice open: no local app data folder; wake.json not written");
+		return;
+	}
+	if (!cf::writeWakeJsonAtomic(file,
+				     cf::makeWakeJson(cf::wakeLeadWord(settings), mic.endpointId, mic.deviceName))) {
+		blog(LOG_WARNING, "[certifried-bridge] voice open: wake.json could not be written");
+		return;
+	}
+	blog(LOG_INFO, "[certifried-bridge] voice open: wake.json written (mic: %s)",
+	     mic.endpointId == cf::kWakeDefaultEndpoint ? "the Windows default" : mic.deviceName.c_str());
+}
+
+// The tap attached to a source (mic.start, posted from its worker): that source's endpoint.
+void wakeMicAttached(const cf::MicSourceInfo &source)
+{
+	g_wakeMic = wakeMicOf(source);
+	writeWakeFile(g_wakeMic, engineSettings());
+}
+
+// The voice mic Studio saved (voice.inputDeviceId), resolved as mic.start would: at engine ready, before Studio's
+// voice starts, and when the switch is turned on. Qt thread, while OBS's sources exist.
+void wakeMicFromSettings()
+{
+	const nlohmann::json settings = engineSettings();
+	cf::MicSourceInfo source;
+	if (cf::MicTap::describe(cf::wakeVoiceInput(settings), source)) {
+		g_wakeMic = wakeMicOf(source);
+	} else {
+		g_wakeMic = WakeMic{};
+		g_wakeMic.known = true;
+		g_wakeMic.deviceName = cf::wakeEndpointName(cf::kWakeDefaultEndpoint);
+	}
+	writeWakeFile(g_wakeMic, settings);
 }
 
 // ---------------------------------------------------------------- Task 3.4: Help > Create diagnostics file
@@ -755,6 +827,13 @@ void startEngine()
 			if (!g_pendingLink.empty()) {
 				deliverLink(std::string(g_pendingLink));
 			}
+			// Wake-to-open: the listener's wake.json, with the voice mic and lead word Studio saved.
+			try {
+				wakeMicFromSettings();
+			} catch (...) {
+				blog(LOG_WARNING,
+				     "[certifried-bridge] voice open: wake.json failed (unexpected error)");
+			}
 		});
 	};
 	cb.request = [](const std::string &method, const nlohmann::json &params, cf::Reply reply) {
@@ -827,6 +906,11 @@ void startEngine()
 			std::lock_guard<std::mutex> lock(smoke->mutex);
 			smoke->micFrames++;
 		}
+	};
+	// Wake-to-open: the source mic.start resolved to (or the Mic/Aux channel-3 source for "communications") goes to
+	// wake.json, on the Qt thread (COM for the device name, one writer).
+	mic.attached = [](const cf::MicSourceInfo &source) {
+		onUi([source]() { wakeMicAttached(source); });
 	};
 	if (!g_mic) {
 		g_mic = cf::MicTap::create(std::move(mic));
@@ -958,6 +1042,15 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 		// Before the updater: an update started at exit replaces studio-engine's files.
 		stopEngine(cf::Supervisor::kQuitGrace);
 		g_prompts.reset();
+		// Wake-to-open: wake.json once more, with the lead word as Studio left it. OBS's sources are gone by now
+		// (ClearSceneData runs before EXIT), so the mic is the one last written.
+		if (g_wakeMic.known) {
+			try {
+				writeWakeFile(g_wakeMic, engineSettings());
+			} catch (...) {
+				blog(LOG_WARNING, "[certifried-bridge] voice open: wake.json failed at the close");
+			}
+		}
 		// Task 4.1: the first-run wizard's plan (OBS Studio's settings, the profile changes), now that OBS and the
 		// bridge have saved everything they write at a close (saveAll, the dock places above); OBS's own restart
 		// (rule F01) follows. The callbacks run newest first, so the bridge's comes after every other plugin's.
@@ -1022,6 +1115,64 @@ void addWebsocketMenu(const fs::path &wsFile, bool allowLan)
 				QStringLiteral("This takes effect after you restart CertiFried Studio."));
 		} catch (...) {
 			blog(LOG_WARNING, "[certifried-bridge] websocket: the switch failed (unexpected error)");
+		}
+	});
+}
+
+// Wake-to-open: Tools > CertiFried Studio > "Open the Studio by voice when it's closed" (wake/wake-switch.hpp). The
+// switch is the Run value (plan ruling P3), off by default; read again each time the menu opens, since the listener's
+// tray "Turn off" removes the same value.
+void addWakeMenu()
+{
+	auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+	QMenu *menu = toolsMenu();
+	if (!menu) {
+		return;
+	}
+	QAction *wake = menu->addAction(QString::fromUtf8(cf::kWakeMenuText));
+	wake->setCheckable(true);
+	wake->setChecked(cf::wakeSwitchOn());
+	QObject::connect(menu, &QMenu::aboutToShow, wake, [wake]() {
+		try {
+			const QSignalBlocker block(wake);
+			wake->setChecked(cf::wakeSwitchOn());
+		} catch (...) {
+		}
+	});
+	const fs::path appDir = fs::path(appExe()).parent_path().parent_path().parent_path();
+	QObject::connect(wake, &QAction::toggled, wake, [wake, main, appDir](bool on) {
+		try {
+			if (on) {
+				// The listener reads wake.json as it starts: written first, with the voice mic Studio saved.
+				try {
+					wakeMicFromSettings();
+				} catch (...) {
+					blog(LOG_WARNING,
+					     "[certifried-bridge] voice open: wake.json failed (unexpected error)");
+				}
+			}
+			bool ok = false;
+			try {
+				ok = cf::setWakeSwitch(on, appDir);
+			} catch (...) {
+				blog(LOG_WARNING,
+				     "[certifried-bridge] voice open: the switch failed (unexpected error)");
+			}
+			if (ok) {
+				return;
+			}
+			const QSignalBlocker block(wake);
+			wake->setChecked(cf::wakeSwitchOn());
+			QMessageBox::warning(
+				main, QStringLiteral("CertiFried Studio"),
+				on ? QStringLiteral(
+					     "Windows did not let the app add the voice listener to the programs that "
+					     "start when you sign in, so it stays off.")
+				   : QStringLiteral(
+					     "Windows did not let the app remove the voice listener from the programs "
+					     "that start when you sign in, so it stays on."));
+		} catch (...) {
+			blog(LOG_WARNING, "[certifried-bridge] voice open: the switch failed (unexpected error)");
 		}
 	});
 }
@@ -1312,6 +1463,8 @@ bool obs_module_load(void)
 		}
 		addWebsocketMenu(wsFile, ws.allowLan);
 	}
+	// Wake-to-open: "Open the Studio by voice when it's closed", next to the websocket switch.
+	addWakeMenu();
 
 	// Rule M01 made Local\CertiFriedStudio-App before anything loaded; Electron Studio 0.2.32 refuses to start only
 	// while it can open it (OpenMutexW SYNCHRONIZE). If it is missing, say so: Electron Studio would not see this app.

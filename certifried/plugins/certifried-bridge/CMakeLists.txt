@@ -13,7 +13,8 @@ find_package(FFmpeg 8.0 REQUIRED COMPONENTS avcodec avformat avutil swresample)
 # shapes, Electron accelerators and link rules (Task 2.8), the voice mic tap's resampler and rules (Task 2.9), and the
 # sound output's request shapes, device choice, session cookie, mix and PC feedback tones (Task 2.10), and
 # obs-websocket's config.json: server on, a password, the person's own port and password kept (Task 2.11), and the
-# first-run wizard's rules: which plugins to copy, plain MP4 detection, script paths, backups, parsers (Task 4.1).
+# first-run wizard's rules: which plugins to copy, plain MP4 detection, script paths, backups, parsers (Task 4.1), and
+# wake-to-open's wake.json: the mic endpoint, the lead word, its atomic write and the listener's Run command.
 add_library(certifried-bridge-core STATIC)
 target_sources(
   certifried-bridge-core
@@ -74,6 +75,8 @@ target_sources(
     src/veyra/veyra-host.hpp
     src/veyra/veyra-rules.cpp
     src/veyra/veyra-rules.hpp
+    src/wake/wake-config.cpp
+    src/wake/wake-config.hpp
     ../../shared/loopback-http.hpp
 )
 target_include_directories(certifried-bridge-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -155,6 +158,8 @@ target_sources(
     src/updater/updater.hpp
     src/updater/updates-dialog.cpp
     src/updater/updates-dialog.hpp
+    src/wake/wake-switch.cpp
+    src/wake/wake-switch.hpp
 )
 target_compile_definitions(
   certifried-bridge
