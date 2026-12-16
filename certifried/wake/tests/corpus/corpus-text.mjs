@@ -39,13 +39,14 @@ export const NEAR_MISSES = [
 ];
 export const CHAT_LINES = 3000;
 
-// Five takes of one line. `text` is the line as written; each take changes how it is said.
+// Five takes of one line. `text` is the line as written; each take changes how it is said. `style` names the take in
+// the manifest, so certifried/tools/wake-check.mjs can report the hit rate per way of saying it.
 export const TAKES = [
-  { take: 1, pitch: 'default', rate: 'medium', volume: 'default', form: (t) => esc(t) },
-  { take: 2, pitch: 'high', rate: 'fast', volume: 'default', form: (t) => esc(t.replace(/,/g, '')) },
-  { take: 3, pitch: 'low', rate: 'slow', volume: 'default', form: (t) => withPause(t) },
-  { take: 4, pitch: 'x-low', rate: 'medium', volume: 'soft', form: (t) => esc(t.toLowerCase()) },
-  { take: 5, pitch: 'x-high', rate: 'fast', volume: 'loud', form: (t) => `Okay, let's go. <break time="300ms"/>${esc(t)}` },
+  { take: 1, style: 'plain', pitch: 'default', rate: 'medium', volume: 'default', form: (t) => esc(t) },
+  { take: 2, style: 'fast-high-no-comma', pitch: 'high', rate: 'fast', volume: 'default', form: (t) => esc(t.replace(/,/g, '')) },
+  { take: 3, style: 'slow-low-full-stop', pitch: 'low', rate: 'slow', volume: 'default', form: (t) => withPause(t) },
+  { take: 4, style: 'x-low-soft-lower-case', pitch: 'x-low', rate: 'medium', volume: 'soft', form: (t) => esc(t.toLowerCase()) },
+  { take: 5, style: 'x-high-fast-loud-lead-in', pitch: 'x-high', rate: 'fast', volume: 'loud', form: (t) => `Okay, let's go. <break time="300ms"/>${esc(t)}` },
 ];
 
 function esc(s) {
@@ -193,13 +194,13 @@ export function makeJobs() {
   const jobs = [];
   for (const v of VOICES) {
     for (const t of TAKES) {
-      jobs.push({ set: 'phrase', file: `tts/phrase/${v.id}-t${t.take}.wav`, voice: v.name, voiceId: v.id, take: t.take, text: PHRASE, ssml: ssml(t.form(PHRASE), t) });
+      jobs.push({ set: 'phrase', file: `tts/phrase/${v.id}-t${t.take}.wav`, voice: v.name, voiceId: v.id, take: t.take, style: t.style, text: PHRASE, ssml: ssml(t.form(PHRASE), t) });
       NEAR_MISSES.forEach((n, i) => {
-        jobs.push({ set: 'near-miss', file: `tts/near/${v.id}-n${i + 1}-t${t.take}.wav`, voice: v.name, voiceId: v.id, take: t.take, text: n, ssml: ssml(t.form(n), t) });
+        jobs.push({ set: 'near-miss', file: `tts/near/${v.id}-n${i + 1}-t${t.take}.wav`, voice: v.name, voiceId: v.id, take: t.take, style: t.style, text: n, ssml: ssml(t.form(n), t) });
       });
     }
     VARIANTS.forEach((p, i) => {
-      jobs.push({ set: 'variant', file: `tts/variant/${v.id}-v${i + 1}.wav`, voice: v.name, voiceId: v.id, take: 1, text: p, ssml: ssml(TAKES[0].form(p), TAKES[0]) });
+      jobs.push({ set: 'variant', file: `tts/variant/${v.id}-v${i + 1}.wav`, voice: v.name, voiceId: v.id, take: 1, style: TAKES[0].style, text: p, ssml: ssml(TAKES[0].form(p), TAKES[0]) });
     });
   }
   const r = rng(80);

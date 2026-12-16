@@ -24,6 +24,8 @@ test('jobs: every voice says the phrase in 5 takes and every near-miss in the sa
   const jobs = makeJobs();
   assert.ok(VOICES.length >= 3);
   assert.equal(TAKES.length, 5);
+  assert.equal(new Set(TAKES.map((t) => t.style)).size, 5, 'each take has its own style name');
+  assert.ok(jobs.filter((j) => j.set !== 'chat').every((j) => typeof j.style === 'string' && j.style !== ''));
   for (const v of VOICES) {
     assert.equal(jobs.filter((j) => j.set === 'phrase' && j.voiceId === v.id).length, 5);
     assert.equal(jobs.filter((j) => j.set === 'near-miss' && j.voiceId === v.id).length, 5 * NEAR_MISSES.length);

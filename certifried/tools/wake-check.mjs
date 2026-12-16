@@ -14,8 +14,11 @@
 // The manifest (certifried/wake/tests/corpus/corpus-mix.mjs writes one):
 //   { "version": 1, "files": [ { "path": "<wav, relative to the manifest>", "category": "phrase" | "variant" |
 //     "near-miss" | "background", "condition": "clean" | "game" | ..., "expect": <open phrases in it>,
-//     "voice": "<id>" (phrase files), "seconds": <length> (optional; read from the WAV when missing), ... } ] }
-// "phrase" and "near-miss" and "background" are gated; "variant" (the other phrase tails) is only reported.
+//     "voice": "<id>" (phrase files), "style": "<how it is said>" (optional), "seconds": <length> (optional; read from
+//     the WAV when missing), ... } ] }
+// "phrase" and "near-miss" and "background" are gated; "variant" (the other phrase tails) is only reported. The phrase
+// hit rate is also reported per style (or per take when there is no style), against the same 90%; that breakdown is
+// for reading the result, the gate stays the per-condition one.
 import { spawn } from 'node:child_process';
 import { openSync, readSync, closeSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { cpus } from 'node:os';
@@ -46,6 +49,7 @@ export function parseManifest(text, baseDir) {
     if ((f.category === 'phrase' || f.category === 'variant') && f.expect < 1) throw new Error(`${where}: a ${f.category} file must expect at least 1 hit`);
     if (f.category === 'phrase' && (typeof f.voice !== 'string' || f.voice === '')) throw new Error(`${where}: a phrase file needs "voice"`);
     if (f.seconds !== undefined && !(typeof f.seconds === 'number' && f.seconds >= 0)) throw new Error(`${where}: "seconds" must be a number >= 0`);
+    if (f.style !== undefined && (typeof f.style !== 'string' || f.style === '')) throw new Error(`${where}: "style" must be a non-empty string`);
     const abs = resolve(baseDir, f.path);
     if (seen.has(abs)) throw new Error(`${where}: ${f.path} is listed twice`);
     seen.add(abs);
@@ -101,7 +105,7 @@ function readWavSeconds(file) {
 
 // files: parseManifest's; results: Map abs path -> { hits: [{seconds, keyword}] }.
 export function score(files, results, mark = PASS_MARK) {
-  const groups = new Map(), voices = new Map(), misses = [], fires = [], duplicates = [];
+  const groups = new Map(), voices = new Map(), styleMap = new Map(), misses = [], fires = [], duplicates = [];
   let backgroundSeconds = 0;
   for (const f of files) {
     const hits = results.get(f.abs)?.hits ?? [];
@@ -121,6 +125,13 @@ export function score(files, results, mark = PASS_MARK) {
     }
     if (f.category === 'background') backgroundSeconds += f.seconds ?? 0;
     if (f.category === 'phrase') {
+      const name = f.style ?? (f.take !== undefined ? `take ${f.take}` : '(no style)');
+      const st = styleMap.get(name) ?? { style: name, expected: 0, caught: 0, byCondition: {} };
+      const c = st.byCondition[f.condition] ?? { expected: 0, caught: 0 };
+      const caught = Math.min(hits.length, f.expect);
+      st.expected += f.expect; st.caught += caught; c.expected += f.expect; c.caught += caught;
+      st.byCondition[f.condition] = c;
+      styleMap.set(name, st);
       const v = voices.get(f.voice) ?? new Map();
       v.set(f.condition, (v.get(f.condition) ?? 0) + 1);
       voices.set(f.voice, v);
@@ -148,7 +159,18 @@ export function score(files, results, mark = PASS_MARK) {
     if (![...groups.values()].some((g) => g.category === cat)) reasons.push(`no ${cat} files`);
   }
   if (backgroundSeconds < mark.minBackgroundSeconds) reasons.push(`${(backgroundSeconds / 60).toFixed(1)} min of background audio, need ${mark.minBackgroundSeconds / 60}`);
-  return { pass: reasons.length === 0, reasons, groups: [...groups.values()], voices: [...voices.keys()], backgroundSeconds, misses, fires, duplicates };
+  const styles = [...styleMap.values()].map((st) => ({ ...st, rate: st.caught / st.expected, meets: st.caught / st.expected >= mark.minHitRate }));
+  return { pass: reasons.length === 0, reasons, groups: [...groups.values()], voices: [...voices.keys()], styles, styleSummary: styleSummary(styles), backgroundSeconds, misses, fires, duplicates };
+}
+
+// "all N styles >= 90%", or "all styles >= 90% except slow-low-full-stop (1/8)", or "" when there are no styles.
+export function styleSummary(styles, mark = PASS_MARK) {
+  if (!styles.length) return '';
+  const below = styles.filter((st) => st.caught / st.expected < mark.minHitRate);
+  const bar = `>= ${pct(mark.minHitRate).replace('.0%', '%')}`;
+  if (!below.length) return `all ${styles.length} styles ${bar}`;
+  if (below.length === styles.length) return `no style ${bar}`;
+  return `all styles ${bar} except ${below.map((st) => `${st.style} (${st.caught}/${st.expected})`).join(', ')}`;
 }
 
 function pct(x) {
@@ -163,6 +185,15 @@ export function report(s) {
     else out.push(`${name} ${String(g.files).padStart(4)} files  ${(g.seconds / 60).toFixed(1).padStart(6)} min  false fires ${g.falseFires}`);
   }
   out.push(`voices: ${s.voices.join(', ')}; background ${(s.backgroundSeconds / 60).toFixed(1)} min`);
+  if (s.styles.length) {
+    const conds = [...new Set(s.styles.flatMap((st) => Object.keys(st.byCondition)))];
+    out.push(`phrase by style (${conds.join(' / ')} / all):`);
+    for (const st of s.styles) {
+      const parts = conds.map((c) => (st.byCondition[c] ? `${st.byCondition[c].caught}/${st.byCondition[c].expected}` : '-'));
+      out.push(`  ${st.style.padEnd(26)} ${parts.map((x) => x.padStart(6)).join(' ')} ${`${st.caught}/${st.expected}`.padStart(6)} (${pct(st.rate)})${st.meets ? '' : '  below 90%'}`);
+    }
+    out.push(`styles: ${s.styleSummary}`);
+  }
   for (const m of s.misses) out.push(`  missed: ${m.path} (${m.hits}/${m.expect})`);
   for (const f of s.fires) out.push(`  FIRED:  ${f.path} ${f.hits.map((h) => `${h.seconds}s ${h.keyword}`).join(', ')}`);
   for (const d of s.duplicates) out.push(`  more hits than phrases (the cooldown absorbs them): ${d.path} ${d.hits.map((h) => `${h.seconds}s`).join(', ')}`);
@@ -239,7 +270,7 @@ async function main() {
   console.log(report(s));
   if (o.json) {
     const perFile = files.map((f) => ({ path: f.path, category: f.category, condition: f.condition, expect: f.expect, hits: results.get(f.abs)?.hits ?? [] }));
-    writeFileSync(o.json, JSON.stringify({ threshold: o.threshold ?? null, score: o.score ?? null, pass: s.pass, reasons: s.reasons, groups: s.groups, backgroundSeconds: s.backgroundSeconds, failures, perFile }, null, 1) + '\n');
+    writeFileSync(o.json, JSON.stringify({ threshold: o.threshold ?? null, score: o.score ?? null, pass: s.pass, reasons: s.reasons, groups: s.groups, styles: s.styles, styleSummary: s.styleSummary, backgroundSeconds: s.backgroundSeconds, failures, perFile }, null, 1) + '\n');
   }
   if (failures.length) {
     for (const f of failures) console.error(`wake-check: run failed: ${f}`);

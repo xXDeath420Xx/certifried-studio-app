@@ -243,7 +243,7 @@ function main() {
   let k = 0;
   for (const j of jobs.filter((x) => x.set !== 'chat')) {
     const take = readWav(join(root, j.file)), base = j.file.replace(/^tts\//, '').replace(/\.wav$/, '');
-    const category = j.set, meta = { voice: j.voiceId, take: j.take, text: j.text, expect: category === 'near-miss' ? 0 : 1 };
+    const category = j.set, meta = { voice: j.voiceId, take: j.take, style: j.style, text: j.text, expect: category === 'near-miss' ? 0 : 1 };
     writeWav(join(root, 'corpus', `${base}-clean.wav`), padded(take));
     files.push({ path: `corpus/${base}-clean.wav`, category, condition: 'clean', ...meta });
     if (category === 'variant') continue;

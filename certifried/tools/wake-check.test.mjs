@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
-import { parseManifest, parseHits, buildArgs, wavSeconds, score, report, parseArgs, PASS_MARK } from './wake-check.mjs';
+import { parseManifest, parseHits, buildArgs, wavSeconds, score, report, parseArgs, styleSummary, PASS_MARK } from './wake-check.mjs';
 
 const BASE = resolve('/corpus');
 const VOICES = ['david', 'zira', 'mark'];
@@ -150,6 +150,34 @@ test('score: a file the exe never reported on counts as no hits', () => {
   const s = score(files, new Map());
   assert.equal(s.pass, false);
   assert.equal(s.groups.find((g) => g.category === 'phrase' && g.condition === 'clean').caught, 0);
+});
+
+test('styles: the phrase rate per style (or per take), per condition and overall, with a one-line summary', () => {
+  const STYLES = ['plain', 'fast', 'slow-full-stop', 'soft', 'lead-in'];
+  const m = corpus();
+  for (const f of m.files) if (f.category === 'phrase') f.style = STYLES[f.take - 1];
+  const { files } = parseManifest(JSON.stringify(m), BASE);
+  // every slow-full-stop take missed: 6 of 30 (80% per condition, below the gate)
+  const s = score(files, results(files, { miss: files.filter((f) => f.style === 'slow-full-stop').map((f) => f.path) }));
+  assert.equal(s.pass, false);
+  assert.equal(s.styles.length, 5);
+  const slow = s.styles.find((st) => st.style === 'slow-full-stop');
+  assert.deepEqual([slow.caught, slow.expected, slow.meets], [0, 6, false]);
+  assert.deepEqual(slow.byCondition, { clean: { expected: 3, caught: 0 }, game: { expected: 3, caught: 0 } });
+  assert.ok(s.styles.filter((st) => st.style !== 'slow-full-stop').every((st) => st.meets && st.rate === 1));
+  assert.equal(s.styleSummary, 'all styles >= 90% except slow-full-stop (0/6)');
+  const text = report(s);
+  assert.match(text, /phrase by style \(clean \/ game \/ all\):/);
+  assert.match(text, /slow-full-stop +0\/3 +0\/3 +0\/6 \(0\.0%\) {2}below 90%/);
+  assert.match(text, /styles: all styles >= 90% except slow-full-stop \(0\/6\)/);
+
+  // Without a style, takes are named by number.
+  const bare = parseManifest(JSON.stringify(corpus()), BASE).files;
+  assert.deepEqual(score(bare, results(bare)).styles.map((st) => st.style), ['take 1', 'take 2', 'take 3', 'take 4', 'take 5']);
+  assert.equal(score(bare, results(bare)).styleSummary, 'all 5 styles >= 90%');
+  assert.equal(styleSummary([]), '');
+  assert.equal(styleSummary([{ style: 'a', caught: 0, expected: 2 }]), 'no style >= 90%');
+  assert.throws(() => parseManifest(JSON.stringify({ version: 1, files: [{ path: 'a.wav', category: 'phrase', condition: 'clean', voice: 'v', expect: 1, style: '' }] }), BASE), /style/);
 });
 
 test('parseArgs: needs --exe and --manifest; numbers checked', () => {
