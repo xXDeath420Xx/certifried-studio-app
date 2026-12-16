@@ -88,6 +88,14 @@ jobs:
           node certifried/build/engine.mjs --out out/engine
           if ($LASTEXITCODE -ne 0) { throw "studio engine failed: $LASTEXITCODE" }
 
+      # The wake listener's build dependencies (wake-to-open Task 6a): the pinned sherpa-onnx library and keyword-spotting
+      # model (certifried/wake/sherpa-pin.json), digest checked. Before configure, which is given the folder as
+      # CF_WAKE_DEPS_DIR (certifried/wake/cmake/sherpa-onnx.cmake).
+      - name: Wake listener dependencies
+        run: |
+          node certifried/build/wake-deps.mjs --out out/wake-deps
+          if ($LASTEXITCODE -ne 0) { throw "wake deps failed: $LASTEXITCODE" }
+
       # Must come before configure: rule R07 adds certifried/plugins to the build. Exits 2 on any
       # mismatch, which fails the job before anything is built or published.
       - name: Rebrand (apply)
@@ -137,6 +145,7 @@ jobs:
             -DENABLE_SERVICE_UPDATES=OFF `
             "-DCF_UPDATE_REPO=${{ github.repository }}" `
             "-DOBS_VERSION_OVERRIDE=${{ steps.version.outputs.version }}" `
+            "-DCF_WAKE_DEPS_DIR=${{ github.workspace }}/out/wake-deps" `
             "-DOAUTH_BASE_URL=https://certifriedmultitool.com/auth/studio-app/" `
             "-DTWITCH_CLIENTID=5qh4d2ik4nia07ervv8lfgu57db90r" `
             "-DTWITCH_HASH=0" `

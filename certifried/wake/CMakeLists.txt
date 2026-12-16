@@ -16,6 +16,11 @@ target_link_libraries(certifried-wake-core PRIVATE nlohmann_json::nlohmann_json)
 target_compile_features(certifried-wake-core PUBLIC cxx_std_17)
 set_target_properties(certifried-wake-core PROPERTIES FOLDER certifried)
 
+# Task 6a: the sherpa-onnx library and the model (cmake/sherpa-onnx.cmake). It defines cf_sherpa_onnx and the CF_WAKE_*
+# variables only when CF_WAKE_DEPS_DIR holds what certifried/build/wake-deps.mjs wrote. certifried-wake.exe (Task 5)
+# is added only then (if(CF_WAKE_DEPS_FOUND)), so a build without the dependencies still works.
+include(cmake/sherpa-onnx.cmake)
+
 if(CF_BUILD_TESTS)
   add_subdirectory(tests)
 endif()

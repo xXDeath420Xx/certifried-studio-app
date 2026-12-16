@@ -1,0 +1,32 @@
+{
+  "sherpaOnnx": {
+    "version": "v2.0.3",
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-win-x64-shared-MD-Release-no-tts.tar.bz2",
+    "sha256": "88adaac47d3b3fe5b341634fd17f8287340d1b99e23ba1b5a57ffc0a2a38d0bc",
+    "dir": "sherpa-onnx-v2.0.3-win-x64-shared-MD-Release-no-tts",
+    "files": {
+      "include/sherpa-onnx/c-api/c-api.h": "eb381cae3813f7eed54fef71f853eacaf214b84682e445519f3853500747bb6d",
+      "lib/sherpa-onnx-c-api.lib": "7b3e0575f50b6fe6da74bc71ec96d763314c77218fc8d9e9c064f5cb0010af7b",
+      "lib/sherpa-onnx-c-api.dll": "033eaec2d65eca6ee15e3d5e40fe7d1b0fb8952ea428ff95231a095f35f6eac4",
+      "lib/onnxruntime.dll": "422d776ab0e3218260f7f628fcb84606aaa5c21116f720c8619a6da5e0b2e0f9",
+      "lib/onnxruntime_providers_shared.dll": "0190137dee4933261c065c5d030c3568a68c7aa43cad942b4726a07011738bc2"
+    }
+  },
+  "model": {
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2",
+    "sha256": "f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a",
+    "dir": "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01",
+    "files": {
+      "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx": "1e721676515bcd42a186979733981213c66c80db680e1cc582dfedf3be76e678",
+      "decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx": "e40ff43297abe815e8898494c17e71bba2152d9d40fa3eb803f75d0f7533329a",
+      "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx": "eae9da0c7e1e6c6a3f4cc42d167899c388f6c6701b94cb96320e4f55df79624c",
+      "tokens.txt": "fd2ded4050a55d2b1578870ba8697d02371980217806b7558bd0a5cc60f3ba53",
+      "bpe.model": "c8a2a0129c4ab8e463164c142f82d25649661b122c8cd0b7aab5c9e80b90ad24"
+    }
+  },
+  "bpeVocab": {
+    "path": "certifried/wake/tests/fixtures/bpe.vocab",
+    "sha256": "40978f087b63b1b86547bceca9ca8750ffa74ae2f496cf1b69ba017f1f5fae0b",
+    "origin": "Exported from the model's bpe.model (see certifried/wake/tests/fixtures/ORIGIN.txt); the model archive ships no bpe.vocab (ruling R7). Packaging (Task 6b) copies this committed file next to the model files, after checking this digest."
+  }
+}

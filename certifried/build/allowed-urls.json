@@ -38,5 +38,13 @@
   {
     "url": "https://obsproject.com/",
     "reason": "Link inside the fatal default-transitions error text, opens only when clicked (frontend/widgets/OBSBasic_Transitions.cpp InitDefaultTransitions)."
+  },
+  {
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-win-x64-shared-MD-Release-no-tts.tar.bz2",
+    "reason": "Build time only: certifried/build/wake-deps.mjs downloads the pinned sherpa-onnx library here (certifried/wake/sherpa-pin.json), digest checked. Never in a shipped binary."
+  },
+  {
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2",
+    "reason": "Build time only: certifried/build/wake-deps.mjs downloads the pinned keyword-spotting model here (certifried/wake/sherpa-pin.json), digest checked. Never in a shipped binary."
   }
 ]
