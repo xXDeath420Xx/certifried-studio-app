@@ -48,7 +48,11 @@ void options_parse()
 	CHECK(o.modelDir.empty());
 	CHECK(!o.lead.has_value());
 	CHECK(o.threshold == kDefaultThreshold);
+	CHECK(o.leadThreshold == kDefaultLeadThreshold);
+	CHECK(o.tailThreshold == kDefaultTailThreshold);
+	CHECK(o.windowMs == kDefaultLeadWindowMs);
 	CHECK(o.score == kDefaultKeywordsScore);
+	CHECK(!o.verbose);
 
 	o = parseOptions({"--dry-run"});
 	CHECK(o.error.empty() && o.mode == RunMode::Listen && o.dryRun);
@@ -63,6 +67,15 @@ void options_parse()
 	CHECK(o.score > 1.499f && o.score < 1.501f);
 	CHECK(o.lead && *o.lead == "hey jarvis");
 
+	// The two-stage tuning options (ruling R15).
+	o = parseOptions({"--file", "a.wav", "--lead-threshold", "0.6", "--tail-threshold", "0.2", "--window", "2.5",
+			  "--verbose"});
+	CHECK(o.error.empty());
+	CHECK(o.leadThreshold > 0.599f && o.leadThreshold < 0.601f);
+	CHECK(o.tailThreshold > 0.199f && o.tailThreshold < 0.201f);
+	CHECK(o.windowMs == 2500);
+	CHECK(o.verbose);
+
 	// Wrong command lines say what is wrong.
 	for (const std::vector<std::string> &bad : std::vector<std::vector<std::string>>{
 		     {"--file"},
@@ -76,6 +89,14 @@ void options_parse()
 		     {"--threshold", "inf"},
 		     {"--score", "0"},
 		     {"--score", "11"},
+		     {"--lead-threshold", "1"},
+		     {"--tail-threshold", "0"},
+		     {"--file", "a.wav", "--tail-threshold", "0.2", "--tail-threshold", "0.3"},
+		     {"--window", "0"},
+		     {"--window", "11"},
+		     {"--window", "x"},
+		     {"--verbose"}, // --verbose is for --file
+		     {"--file", "a.wav", "--verbose", "--verbose"},
 		     {"--lead"},
 		     {"--bogus"},
 		     {"file.wav"},
@@ -160,6 +181,12 @@ void keywords_against_tokens()
 	CHECK(!k.text.empty());
 	CHECK(keywordsUseOnlyTokens(k.text, tokens));
 	CHECK(keywordsUseOnlyTokens(buildKeywords(*v, "computer", 0.3f).text, tokens));
+	// Every kind of line (Full, Lead, Tail) is made of the model's tokens.
+	const Keywords both = buildKeywords(
+		*v, "computer", KeywordThresholds{kDefaultThreshold, kDefaultLeadThreshold, kDefaultTailThreshold});
+	CHECK(keywordsUseOnlyTokens(both.text, tokens));
+	CHECK(keywordsUseOnlyTokens(both.staged, tokens));
+	CHECK(keywordsUseOnlyTokens(k.staged, tokens));
 
 	CHECK(keywordsUseOnlyTokens(WS "COMP U TER #0.25 @computer", "<blk> 0\n" WS "COMP 1\nU 2\nTER 3\n"));
 	CHECK(keywordsUseOnlyTokens(WS "COMP U TER :1.5 #0.25 @computer", "<blk> 0\n" WS "COMP 1\nU 2\nTER 3\n"));

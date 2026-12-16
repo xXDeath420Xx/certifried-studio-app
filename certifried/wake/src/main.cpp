@@ -5,10 +5,12 @@
 //
 //   certifried-wake.exe                 listen (one per Windows session: Local\CertiFriedStudio-Wake)
 //   certifried-wake.exe --dry-run       listen, but print and log a hit instead of starting the Studio
-//   certifried-wake.exe --file <wav>    spot over a recording, print "hit <seconds> <keyword>" lines, exit 0. Never
-//                                       opens the mic, never starts anything, takes no mutex and writes no log file.
+//   certifried-wake.exe --file <wav>    spot over a recording, print "hit <seconds> <keyword>" lines (what would open
+//                                       the Studio), exit 0. Never opens the mic, never starts anything, takes no mutex
+//                                       and writes no log file. --verbose also prints every spotter hit on stderr.
 //   --model <dir>  the model folder (default <exe dir>\wake-model)   --lead <word>  the lead word (default: wake.json's;
-//   --file: "computer")   --threshold <0..1>  --score <0..10>  the spotter's (Task 8 tunes them)
+//   --file: "computer")   --threshold / --lead-threshold / --tail-threshold <0..1>  --score <0..10>  --window <s>  the
+//   spotter's and the two-stage window's (wake-core.hpp LeadArm; Task 8 tunes them)
 //
 // Exit codes: 0 done (or another listener already runs); 1 the command line is wrong; 2 --file could not run (no
 // model, no WAV, a WAV that is not 16-bit PCM).
@@ -106,7 +108,13 @@ void useParentConsole()
 	}
 }
 
-// --file: the spotter over a recording. stdout gets only the hit lines; everything else goes to stderr.
+KeywordThresholds thresholdsOf(const Options &opt)
+{
+	return KeywordThresholds{opt.threshold, opt.leadThreshold, opt.tailThreshold};
+}
+
+// --file: the spotter over a recording. stdout gets only the lines of what would open the Studio (LeadArm's fires,
+// timed by the stream position); everything else goes to stderr.
 int runFile(const Options &opt, const fs::path &modelDir)
 {
 	logTo({}, true);
@@ -129,7 +137,7 @@ int runFile(const Options &opt, const fs::path &modelDir)
 		return 2;
 	}
 	const std::string lead = opt.lead ? *opt.lead : std::string(kDefaultLeadWord);
-	const Keywords keywords = buildKeywords(*vocab, lead, opt.threshold);
+	const Keywords keywords = buildKeywords(*vocab, lead, thresholdsOf(opt));
 	if (keywords.text.empty()) {
 		std::fprintf(stderr, "certifried-wake: no keywords can be made from this model's bpe.vocab\n");
 		return 2;
@@ -137,21 +145,31 @@ int runFile(const Options &opt, const fs::path &modelDir)
 	if (keywords.fellBack) {
 		std::fprintf(stderr, "certifried-wake: the lead word cannot be used; listening for \"computer\"\n");
 	}
-	const auto spotter = Spotter::create({modelDir, keywords.text, opt.threshold, opt.score}, &error);
+	const auto spotter = Spotter::create(
+		{modelDir, keywords.text, keywords.staged, opt.threshold, opt.score, opt.windowMs}, &error);
 	if (!spotter) {
 		std::fprintf(stderr, "certifried-wake: %s\n", error.c_str());
 		return 2;
 	}
-	std::fprintf(stderr, "certifried-wake: %.2f s at %d Hz, lead '%s', threshold %.3f, score %.3f\n",
+	std::fprintf(stderr,
+		     "certifried-wake: %.2f s at %d Hz, lead '%s', threshold %.3f (lead %.3f, tail %.3f), score %.3f, "
+		     "window %.2f s\n",
 		     static_cast<double>(samples.size()) / rate, rate, keywords.leadUsed.c_str(), opt.threshold,
-		     opt.score);
+		     opt.leadThreshold, opt.tailThreshold, opt.score, static_cast<double>(opt.windowMs) / 1000.0);
 
 	const std::size_t chunk = static_cast<std::size_t>(rate) / 10; // 0.1 s
 	std::size_t fed = 0;
 	std::vector<std::string> hits;
+	LeadArm arm(opt.windowMs);
 	auto print = [&](double seconds) {
 		for (const std::string &h : hits) {
-			std::printf("%s\n", hitLine(seconds, h).c_str());
+			const auto fire = arm.onKeyword(h, std::llround(seconds * 1000.0));
+			if (opt.verbose) {
+				std::fprintf(stderr, "heard %.2f %s%s\n", seconds, h.c_str(), fire ? " -> open" : "");
+			}
+			if (fire) {
+				std::printf("%s\n", hitLine(seconds, *fire).c_str());
+			}
 		}
 		hits.clear();
 	};
@@ -351,9 +369,10 @@ private:
 		const std::string lead = opt_.lead ? *opt_.lead : file.leadWord;
 		Keywords keywords;
 		if (vocab_) {
-			keywords = buildKeywords(*vocab_, lead, opt_.threshold);
+			keywords = buildKeywords(*vocab_, lead, thresholdsOf(opt_));
 		}
-		const bool changed = force || keywords.text != keywords_.text || file.endpointId != wake_.endpointId;
+		const bool changed = force || keywords.text != keywords_.text || keywords.staged != keywords_.staged ||
+				     file.endpointId != wake_.endpointId;
 		if (changed) {
 			if (vocab_ && keywords.text.empty()) {
 				logLine("cannot listen: not even \"computer\" can be spelled in the model's word pieces");
@@ -388,7 +407,9 @@ private:
 				delete p;
 			}
 		};
-		capture_.start(wake_.endpointId, SpotterConfig{modelDir_, keywords_.text, opt_.threshold, opt_.score},
+		capture_.start(wake_.endpointId,
+			       SpotterConfig{modelDir_, keywords_.text, keywords_.staged, opt_.threshold, opt_.score,
+					     opt_.windowMs},
 			       std::move(events));
 	}
 
@@ -613,13 +634,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 		useParentConsole();
 	}
 	if (!opt.error.empty()) {
-		std::fprintf(stderr,
-			     "certifried-wake: %s\n"
-			     "usage: certifried-wake [--dry-run] [--lead <word>] [--model <dir>] [--threshold <0..1>] "
-			     "[--score <0..10>]\n"
-			     "       certifried-wake --file <wav> [--lead <word>] [--model <dir>] [--threshold <0..1>] "
-			     "[--score <0..10>]\n",
-			     opt.error.c_str());
+		std::fprintf(
+			stderr,
+			"certifried-wake: %s\n"
+			"usage: certifried-wake [--dry-run] [--lead <word>] [--model <dir>] [tuning]\n"
+			"       certifried-wake --file <wav> [--verbose] [--lead <word>] [--model <dir>] [tuning]\n"
+			"tuning: [--threshold <0..1>] [--lead-threshold <0..1>] [--tail-threshold <0..1>] "
+			"[--score <0..10>] [--window <seconds>]\n",
+			opt.error.c_str());
 		return 1;
 	}
 	const fs::path dir = exeDir();

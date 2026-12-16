@@ -5,7 +5,10 @@
 // that keeps sherpa-onnx from ending the process over a word piece it does not know. No Win32, no sherpa-onnx.
 // Text is UTF-8.
 
+#include "wake-core.hpp"
+
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -14,11 +17,19 @@ namespace cfwake {
 
 // The spotter's values, tuned in Task 8 with certifried/tools/wake-check.mjs over the corpus that
 // certifried/wake/tests/corpus makes (.superpowers/sdd/2026-12-16-wake-to-open/task-8-report.md). A larger threshold is
-// stricter; a larger score makes the keywords easier to reach. Score 1.0 (and 0.75) fired on "computer open Steam" under
-// game audio at every threshold up to 0.4; score 0.5 fired on nothing at any threshold from 0.1 to 0.8 and caught as
-// many takes as anything else from 0.1 to 0.6 (fewer from 0.7). 0.4 sits inside that flat stretch, stricter than the
-// starting 0.25 and clear of the drop at 0.7 (favours misses over false opens, anti-goal 1).
+// stricter; a larger score makes the keywords easier to reach. kDefaultThreshold is the Full lines' (lead word and
+// phrase in one go), kDefaultLeadThreshold the lead word's alone and kDefaultTailThreshold the phrase's alone (two-stage
+// spotting, wake-core.hpp LeadArm); --threshold sets the Full lines and sherpa-onnx's own default.
+//   Score 0.5: score 1.0 (and 0.75) fired the Full lines on "computer open Steam" under game audio at every threshold
+//   up to 0.4; 0.5 fired on nothing from 0.1 to 0.8. Full 0.4: inside the flat stretch 0.1-0.6, clear of the drop
+//   at 0.7. Lead and Tail (ruling R15): the lead word alone is heard often in chat ("my computer crashed"), and chat
+//   then says "start the studio recording"; with the Tail at 0.7 or below, such pairs 2.2-4 s apart fired. Tail 0.8
+//   fired on nothing at any window from 2 to 4 s; lead 0.5-0.7 made no difference, 0.5 is used. The window
+//   (kDefaultLeadWindowMs) is 2 s, the shortest tried, as a second guard (the closest chat pair was 2.2 s apart).
+//   Favours misses over false opens (anti-goal 1).
 inline constexpr float kDefaultThreshold = 0.4f;
+inline constexpr float kDefaultLeadThreshold = 0.5f;
+inline constexpr float kDefaultTailThreshold = 0.8f;
 inline constexpr float kDefaultKeywordsScore = 0.5f;
 
 // The tray's words (Global Constraints, exact).
@@ -37,13 +48,17 @@ enum class RunMode { Listen, File };
 
 struct Options {
 	RunMode mode = RunMode::Listen;
-	bool dryRun = false;                 // --dry-run: a hit is printed and logged, nothing is started
-	std::string file;                    // --file <wav>
-	std::string modelDir;                // --model <dir>; "" = <exe dir>\wake-model
-	std::optional<std::string> lead;     // --lead <word>; otherwise wake.json's (--file: "computer")
-	float threshold = kDefaultThreshold; // --threshold <0..1, exclusive>
-	float score = kDefaultKeywordsScore; // --score <0..10, exclusive of 0>
-	std::string error;                   // not empty: the command line is wrong, and this says how
+	bool dryRun = false;                          // --dry-run: a hit is printed and logged, nothing is started
+	std::string file;                             // --file <wav>
+	std::string modelDir;                         // --model <dir>; "" = <exe dir>\wake-model
+	std::optional<std::string> lead;              // --lead <word>; otherwise wake.json's (--file: "computer")
+	float threshold = kDefaultThreshold;          // --threshold <0..1, exclusive>: the Full lines
+	float leadThreshold = kDefaultLeadThreshold;  // --lead-threshold <0..1, exclusive>: the lead word alone
+	float tailThreshold = kDefaultTailThreshold;  // --tail-threshold <0..1, exclusive>: the phrase alone
+	std::int64_t windowMs = kDefaultLeadWindowMs; // --window <seconds, above 0, at most 10>: lead word to phrase
+	float score = kDefaultKeywordsScore;          // --score <0..10, exclusive of 0>
+	bool verbose = false;                         // --verbose (--file only): every spotter hit on stderr
+	std::string error;                            // not empty: the command line is wrong, and this says how
 };
 
 // args: the command line after the program name, as UTF-8. Never throws.
