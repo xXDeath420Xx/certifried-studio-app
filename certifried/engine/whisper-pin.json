@@ -1,7 +1,7 @@
 {
-  "studioVersion": "0.2.33",
+  "studioVersion": "0.2.35",
   "url": "https://github.com/xXDeath420Xx/certifried-studio-app/releases/download/engine-deps-whisper-15a894bfc065/whisper-cpp-studio-0.2.32.tar.gz",
   "sha256": "15a894bfc065d1499785eea45d70ad2b4055e2c7cc1fd38c3fcd96b360fc4d18",
   "to": "src/voice/whisper",
-  "origin": "CertiFried-Studio-Portable-0.2.33.exe (sha256 9bd8b244529e956bccc56e512765e39fef8601a9234c05f08f8257515f3520e3), resources/app.asar.unpacked/src/voice/whisper: whisper-mirror.mjs gives the same archive bytes as from 0.2.32 (14d27e14...), so the 0.2.32-named asset is kept"
+  "origin": "CertiFried-Studio-Portable-0.2.35.exe (sha256 dd5a40be4e8bd60583416a0adcb1b3b8cf3515d75c0835e222624a410e55a7c9), resources/app.asar.unpacked/src/voice/whisper: whisper-mirror.mjs gives the same archive bytes as from 0.2.32 and 0.2.33 (15a894bf...), so the 0.2.32-named asset is kept"
 }
