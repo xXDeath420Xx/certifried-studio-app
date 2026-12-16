@@ -34,9 +34,18 @@ enum class End { Stopped, Failed, ChosenBack, DefaultChanged };
 struct Outcome {
 	End end = End::Failed;
 	HRESULT hr = S_OK;
-	ULONGLONG ranMs = 0;
+	CaptureFault fault = CaptureFault::Failed;
+	CaptureRun run; // an open that failed: no audio
 	const char *what = "";
 };
+
+// Not there (no such endpoint, unplugged, disabled) versus there but refusing (privacy setting, exclusive use).
+CaptureFault faultOf(HRESULT hr)
+{
+	return hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND) || hr == E_NOTFOUND
+		       ? CaptureFault::Missing
+		       : CaptureFault::Failed;
+}
 
 class ComScope {
 public:
@@ -114,7 +123,7 @@ struct Session {
 	Spotter *spotter = nullptr;
 	const CaptureEvents *events = nullptr;
 	std::wstring chosenId;
-	bool probeChosen = false;   // the default stands in for the chosen endpoint
+	bool probeChosen = false;   // the default stands in for the chosen endpoint, which was missing
 	bool followDefault = false; // wake.json says "default": reopen when Windows' default changes
 };
 
@@ -134,6 +143,7 @@ Outcome captureFrom(IMMDevice *device, const Session &s)
 	ComPtr<IAudioClient> client;
 	o.hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &client);
 	if (FAILED(o.hr)) {
+		o.fault = faultOf(o.hr);
 		o.what = "activate";
 		return o;
 	}
@@ -224,7 +234,7 @@ Outcome captureFrom(IMMDevice *device, const Session &s)
 			break;
 		}
 		if (now - lastAudio >= kNoAudioMs) {
-			o.hr = S_FALSE;
+			o.hr = S_FALSE; // a Failed fault: there, but silent
 			o.what = "hear anything for 15 s from";
 			break;
 		}
@@ -246,7 +256,12 @@ Outcome captureFrom(IMMDevice *device, const Session &s)
 	}
 	client->Stop();
 	CloseHandle(audio);
-	o.ranMs = GetTickCount64() - started;
+	// Healthy is judged on the time it delivered audio (capture-rules.hpp), not the time it was open.
+	o.run.openedMs = static_cast<std::int64_t>(started);
+	o.run.lastAudioMs = static_cast<std::int64_t>(lastAudio);
+	if (o.end == End::Failed) {
+		o.fault = faultOf(o.hr);
+	}
 	return o;
 }
 
@@ -305,7 +320,8 @@ void Capture::run(std::string endpointId, SpotterConfig spotterConfig, CaptureEv
 		HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
 					      __uuidof(IMMDeviceEnumerator), &enumerator);
 		if (SUCCEEDED(hr)) {
-			if (rules.fallenBack() && chosenPresent(enumerator.Get(), chosenId)) {
+			// Only a chosen endpoint that was missing is looked for; going back to it keeps the backoff.
+			if (rules.probeChosen() && chosenPresent(enumerator.Get(), chosenId)) {
 				rules.onChosenBack();
 				logLine("mic: the chosen mic is back");
 			}
@@ -318,11 +334,12 @@ void Capture::run(std::string endpointId, SpotterConfig spotterConfig, CaptureEv
 				s.spotter = spotter.get();
 				s.events = &events;
 				s.chosenId = chosenId;
-				s.probeChosen = rules.fallenBack();
+				s.probeChosen = rules.probeChosen();
 				s.followDefault = chosenIsDefault;
 				o = captureFrom(device.Get(), s);
 			} else {
 				o.hr = hr;
+				o.fault = CaptureFault::Missing;
 				o.what = "find";
 			}
 		} else {
@@ -342,7 +359,7 @@ void Capture::run(std::string endpointId, SpotterConfig spotterConfig, CaptureEv
 			logLine("mic: Windows' default mic changed");
 		} else {
 			const CaptureDevice failedOn = rules.current();
-			next = rules.onFailure(static_cast<std::int64_t>(o.ranMs));
+			next = rules.onFailure(o.fault, o.run);
 			atMax = next.delayMs >= kRetryMaxMs ? atMax + 1 : 0;
 			if (atMax <= 1 || atMax % 20 == 0) {
 				logLine("mic: could not %s %s (0x%08lx%s); trying %s in %lld s", o.what,

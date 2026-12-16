@@ -6,14 +6,31 @@
 //
 // "Chosen" is the endpoint wake.json names (the mic Studio's voice uses); "Default" is the Windows default recording
 // device. When the chosen endpoint fails (unplugged, Voicemeeter restarting), it is tried again after 1 s and 2 s,
-// then the default device is used, then retries back off up to 30 s. Never faster than 1 s. While the default stands
-// in for the chosen endpoint, the capture looks for the chosen one every kChosenProbeMs and goes back to it.
+// then the default device is used, then retries back off up to 30 s. Never faster than 1 s. Only a capture that
+// delivered audio for kHealthyCaptureMs starts the sequence over.
+//
+// While the default stands in because the chosen endpoint was missing (not there, or not active), the capture looks
+// for it every kChosenProbeMs and goes back to it when it reappears. Going back keeps the backoff: a chosen endpoint
+// that is there but will not open (Windows' microphone privacy setting, another program holding it exclusively) does
+// not reset it, and is not looked for again until it has been missing.
 
 #include <cstdint>
 
 namespace cfwake {
 
 enum class CaptureDevice { Chosen, Default };
+
+// Why a capture ended.
+enum class CaptureFault {
+	Missing, // the device is not there: no such endpoint, unplugged, disabled
+	Failed,  // it is there, but would not open, stopped, or delivered no audio
+};
+
+// The capture that just ended (times on one monotonic clock). An open that failed: both equal (no audio).
+struct CaptureRun {
+	std::int64_t openedMs = 0;    // when it started capturing
+	std::int64_t lastAudioMs = 0; // when it last delivered audio; openedMs when it delivered none
+};
 
 struct CaptureRetry {
 	CaptureDevice device = CaptureDevice::Default;
@@ -22,9 +39,10 @@ struct CaptureRetry {
 
 inline constexpr std::int64_t kRetryMinMs = 1000;
 inline constexpr std::int64_t kRetryMaxMs = 30000;
-// A capture that ran at least this long was healthy: when it stops, the retries start again from the first.
+// A capture that delivered audio at least this long was healthy: when it stops, the retries start again from the
+// first. Time with no audio (a silent, stuck endpoint) does not count.
 inline constexpr std::int64_t kHealthyCaptureMs = 10000;
-// While the default device stands in for the chosen endpoint, how often to look whether the chosen one is back.
+// While the default device stands in for a missing chosen endpoint, how often to look whether it is back.
 inline constexpr std::int64_t kChosenProbeMs = 30000;
 
 class CaptureRules {
@@ -35,19 +53,28 @@ public:
 	// The device to open first, and the one in use now.
 	CaptureDevice current() const;
 
-	// Opening `current()` failed, or it stopped delivering audio. ranMs: how long it had captured (0 when the open
-	// itself failed). Returns the device to open next and how long to wait before opening it (at least kRetryMinMs).
-	CaptureRetry onFailure(std::int64_t ranMs);
+	// `current()` could not be opened, or it stopped. Returns the device to open next and how long to wait before
+	// opening it (at least kRetryMinMs).
+	CaptureRetry onFailure(CaptureFault fault, const CaptureRun &run);
 
-	// The default device stands in for the chosen endpoint (look for the chosen one every kChosenProbeMs).
+	// The default device stands in for the chosen endpoint.
 	bool fallenBack() const;
 
-	// The chosen endpoint is present again: open it next, with the retries started again.
+	// The default stands in because the chosen endpoint was missing: look for it (every kChosenProbeMs, and before
+	// each retry) and call onChosenBack() when it is there.
+	bool probeChosen() const;
+
+	// The missing chosen endpoint is there again: open it next. The backoff is kept (only a healthy capture resets
+	// it), and it is not looked for again unless it goes missing again.
 	void onChosenBack();
+
+	// How long a capture delivered audio (0 for an open that failed or a capture that never delivered any).
+	static std::int64_t audioMs(const CaptureRun &run);
 
 private:
 	bool chosenIsDefault_;
-	int failures_ = 0; // since the last healthy capture
+	int failures_ = 0;           // since the last healthy capture
+	bool chosenMissing_ = false; // the chosen endpoint's last failure was Missing
 	CaptureDevice current_;
 };
 

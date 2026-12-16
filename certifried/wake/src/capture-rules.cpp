@@ -32,10 +32,18 @@ CaptureDevice CaptureRules::current() const
 	return current_;
 }
 
-CaptureRetry CaptureRules::onFailure(std::int64_t ranMs)
+std::int64_t CaptureRules::audioMs(const CaptureRun &run)
 {
-	if (ranMs >= kHealthyCaptureMs) {
-		// It worked for a while: whatever stopped it, start again from the first device.
+	return std::max<std::int64_t>(0, run.lastAudioMs - run.openedMs);
+}
+
+CaptureRetry CaptureRules::onFailure(CaptureFault fault, const CaptureRun &run)
+{
+	if (current_ == CaptureDevice::Chosen) {
+		chosenMissing_ = fault == CaptureFault::Missing;
+	}
+	if (audioMs(run) >= kHealthyCaptureMs) {
+		// It delivered audio for a while: whatever stopped it, start again from the first device.
 		failures_ = 0;
 		current_ = chosenIsDefault_ ? CaptureDevice::Default : CaptureDevice::Chosen;
 	}
@@ -61,10 +69,18 @@ bool CaptureRules::fallenBack() const
 	return !chosenIsDefault_ && current_ == CaptureDevice::Default;
 }
 
+bool CaptureRules::probeChosen() const
+{
+	return fallenBack() && chosenMissing_;
+}
+
 void CaptureRules::onChosenBack()
 {
-	failures_ = 0;
-	current_ = chosenIsDefault_ ? CaptureDevice::Default : CaptureDevice::Chosen;
+	if (chosenIsDefault_) {
+		return;
+	}
+	current_ = CaptureDevice::Chosen;
+	chosenMissing_ = false;
 }
 
 } // namespace cfwake

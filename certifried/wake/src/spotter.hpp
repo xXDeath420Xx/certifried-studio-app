@@ -60,8 +60,8 @@ private:
 // True when every file the spotter needs is in `modelDir`; otherwise false, with the first missing one in *missing.
 bool modelFilesPresent(const std::filesystem::path &modelDir, std::filesystem::path *missing);
 
-// A mono 16-bit PCM WAV file (any sample rate), read with sherpa-onnx's own reader, as samples in [-1, 1]. False with
-// what went wrong in *error.
+// A 16-bit PCM WAV file (any sample rate; of several channels, the first), read with sherpa-onnx's own reader, as
+// samples in [-1, 1]. False with what went wrong in *error.
 bool readWav(const std::filesystem::path &file, std::vector<float> *samples, int *sampleRate, std::string *error);
 
 } // namespace cfwake

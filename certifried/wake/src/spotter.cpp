@@ -110,7 +110,7 @@ bool readWav(const fs::path &file, std::vector<float> *samples, int *sampleRate,
 		if (wave) {
 			SherpaOnnxFreeWave(wave);
 		}
-		*error = "not a mono 16-bit PCM WAV file: " + toUtf8(file.wstring());
+		*error = "not a 16-bit PCM WAV file: " + toUtf8(file.wstring());
 		return false;
 	}
 	samples->assign(wave->samples, wave->samples + wave->num_samples);

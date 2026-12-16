@@ -11,7 +11,7 @@
 //   --file: "computer")   --threshold <0..1>  --score <0..10>  the spotter's (Task 8 tunes them)
 //
 // Exit codes: 0 done (or another listener already runs); 1 the command line is wrong; 2 --file could not run (no
-// model, no WAV, a WAV that is not mono 16-bit PCM).
+// model, no WAV, a WAV that is not 16-bit PCM).
 
 #include "capture.hpp"
 #include "listener-rules.hpp"
@@ -228,6 +228,9 @@ public:
 
 	void poll()
 	{
+		if (quitting_) {
+			return; // after WM_ENDSESSION the timer may still fire: never reopen the mic
+		}
 		const ULONGLONG now = GetTickCount64();
 		const bool app = cf_exclusion::mutexPresent(cf_exclusion::kAppMutex);
 		const bool electron = cf_exclusion::electronStudioRunning();
@@ -260,7 +263,7 @@ public:
 
 	void onHit()
 	{
-		if (!listening_) {
+		if (!listening_ || quitting_) {
 			return; // a late hit from a mic that is being closed
 		}
 		logLine("heard the open phrase");
@@ -269,7 +272,7 @@ public:
 
 	void onMic(std::unique_ptr<std::wstring> name)
 	{
-		if (!capture_.running()) {
+		if (!capture_.running() || quitting_) {
 			return; // a late word from a capture that has been stopped
 		}
 		mic_ = name ? toUtf8(*name) : std::string();
@@ -291,7 +294,13 @@ public:
 	// true: quit.
 	bool onTray(WPARAM wParam, LPARAM lParam)
 	{
-		switch (tray_.onCallback(wParam, lParam)) {
+		const TrayCommand command = tray_.onCallback(wParam, lParam);
+		// The menu's modal loop dispatches messages: a WM_CLOSE or WM_ENDSESSION may have shut the listener down
+		// (and destroyed the window) while it was open. Then the choice is dropped.
+		if (quitting_) {
+			return false;
+		}
+		switch (command) {
 		case TrayCommand::OpenNow:
 			logLine("tray: open the Studio now");
 			openStudio();
@@ -310,8 +319,11 @@ public:
 
 	void onTaskbarCreated() { tray_.onTaskbarCreated(); }
 
+	// Closes the mic and removes the icon; nothing reopens them afterwards. The object itself lives until the message
+	// loop has ended (runListener), so a tray menu still open on the stack never touches freed memory.
 	void shutdown()
 	{
+		quitting_ = true;
 		capture_.stop();
 		tray_.hide();
 	}
@@ -445,6 +457,7 @@ private:
 	Keywords keywords_;
 	bool broken_ = false;
 	bool listening_ = false;
+	bool quitting_ = false;
 	std::string mic_;
 	WakeState state_;
 	Capture capture_;
@@ -456,6 +469,7 @@ struct WindowSetup {
 	Options options;
 	fs::path exeDir;
 	fs::path modelDir;
+	Listener *listener = nullptr; // made in WM_CREATE, deleted by runListener after the message loop
 };
 
 UINT g_taskbarCreated = 0;
@@ -465,9 +479,9 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 	auto *listener = reinterpret_cast<Listener *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 	switch (msg) {
 	case WM_CREATE: {
-		const auto *setup =
-			static_cast<const WindowSetup *>(reinterpret_cast<CREATESTRUCTW *>(lParam)->lpCreateParams);
+		auto *setup = static_cast<WindowSetup *>(reinterpret_cast<CREATESTRUCTW *>(lParam)->lpCreateParams);
 		listener = new Listener(hwnd, setup->icon, setup->options, setup->exeDir, setup->modelDir);
+		setup->listener = listener;
 		SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(listener));
 		SetTimer(hwnd, kPollTimer, kPollMs, nullptr);
 		return 0;
@@ -516,9 +530,8 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 	case WM_DESTROY:
 		KillTimer(hwnd, kPollTimer);
 		if (listener) {
-			listener->shutdown();
+			listener->shutdown(); // deleted after the message loop (a tray menu may still be on the stack)
 			SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-			delete listener;
 		}
 		PostQuitMessage(0);
 		return 0;
@@ -576,6 +589,10 @@ int runListener(HINSTANCE instance, const Options &opt, const fs::path &dir, con
 				TranslateMessage(&m);
 				DispatchMessageW(&m);
 			}
+		}
+		if (setup.listener) {
+			setup.listener->shutdown();
+			delete setup.listener;
 		}
 	}
 	logLine("listener stopped");
