@@ -1,3 +1,6 @@
 # Kept byte for byte (LF, UTF-8), so ORIGIN.txt's sha256 values hold on any checkout.
 bpe.vocab -text
 bpe-pairs.txt -text
+
+# The test recording (wake-to-open Task 6b fix round 1): binary, byte for byte.
+*.wav -text

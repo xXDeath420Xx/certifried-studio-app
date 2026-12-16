@@ -28,3 +28,10 @@ bpe-pairs.txt (this folder)
 
 Checked on 2026-12-16: the listener's encoder (src/wake-core.cpp) gave sentencepiece's exact pieces for all 64,506
 distinct upper-cased words in CPython 3.14's Lib/*.py; greedy pair merging matched only 42,037 of them.
+
+open-the-studio.wav (wake-to-open Task 6b fix round 1; CI step "Wake listener --file test")
+  sha256   261189063a74e9a3fb09e94cd0a7daeb257cdc029556fc27d1293f38e6f1ecf1  (120206 bytes, 3.75 s)
+  made by  Windows SAPI (System.Speech SpeechSynthesizer, voice "Microsoft David Desktop", Windows 11 26300) on
+           2026-12-16: SpeechAudioFormatInfo(16000, Sixteen, Mono); a PromptBuilder of a 500 ms break, the text
+           "Computer, open the Studio", a 1200 ms break. Synthetic speech, no recording of a person.
+  expect   certifried-wake.exe --file open-the-studio.wav -> one line "hit 3.10 computer_open_the_studio", exit 0

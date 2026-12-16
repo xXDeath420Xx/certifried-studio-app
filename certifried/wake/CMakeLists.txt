@@ -72,8 +72,9 @@ if(CF_WAKE_DEPS_FOUND)
 
   # Task 6b: the same layout in the install tree (cmake --install), where certifried/build/package.mjs takes it from:
   # bin/64bit/certifried-wake.exe (+ .pdb, which the installer leaves out), the two DLLs, and bin/64bit/wake-model/ with
-  # exactly the int8 model files, tokens.txt and the committed bpe.vocab. package.mjs checks each against
-  # certifried/wake/sherpa-pin.json and refuses anything else in wake-model/ (certifried/build/ours.json adds them).
+  # exactly the int8 model files, tokens.txt and the committed bpe.vocab, and bin/64bit/wake-licenses/ with the licence
+  # texts of sherpa-onnx and onnxruntime (ruling R12). package.mjs checks each against certifried/wake/sherpa-pin.json
+  # and refuses anything else in wake-model/ or wake-licenses/ (certifried/build/ours.json adds them).
   install(TARGETS certifried-wake RUNTIME DESTINATION "${OBS_EXECUTABLE_DESTINATION}" COMPONENT Runtime)
   install(
     FILES "$<TARGET_PDB_FILE:certifried-wake>"
@@ -88,6 +89,7 @@ if(CF_WAKE_DEPS_FOUND)
     DESTINATION "${OBS_EXECUTABLE_DESTINATION}/wake-model"
     COMPONENT Runtime
   )
+  install(FILES ${CF_WAKE_LICENSE_FILES} DESTINATION "${OBS_EXECUTABLE_DESTINATION}/wake-licenses" COMPONENT Runtime)
 endif()
 
 if(CF_BUILD_TESTS)

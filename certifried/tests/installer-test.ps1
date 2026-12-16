@@ -20,7 +20,12 @@
       wake listener's switch, wake-to-open Task 6b) written first;
     - asserts the wake listener is installed (bin\64bit\certifried-wake.exe, sherpa-onnx-c-api.dll, onnxruntime.dll,
       no onnxruntime_providers_shared.dll, and wake-model\ with exactly the int8 encoder, decoder and joiner, tokens.txt
-      and bpe.vocab) and that Setup started it (the Run value was there), then closes it with WM_CLOSE;
+      and bpe.vocab, and wake-licenses\ with exactly the three pinned licence texts) and that Setup started it (the Run
+      value was there), then closes it with WM_CLOSE. Fix round 1: Setup never starts the listener elevated, so the test
+      reads its own token's elevation type first. With a Full (UAC-elevated) token, a Setup started from it must log
+      that it does not start the listener; install 2 and the listener before it then run with this user's Limited token
+      (a scheduled task, RunLevel Limited), so the start path is still checked. With a Default or Limited token, Setup
+      starts it;
     - asserts the app and the copied settings exist, no .pdb or package bookkeeping was
       installed, updates\installed\<v>.exe exists, and installed.json records its SHA-256 (R23);
       scripts\ is copied and the copied Scripts.json points at it (R29 d), other script paths and
@@ -194,6 +199,16 @@ public static class AppWindows {
     }
     public static bool Close(long hwnd) { return PostMessageW(new IntPtr(hwnd), 0x0010, IntPtr.Zero, IntPtr.Zero); }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string cls, string title);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr p, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr t, int cls, out int info, int len, out int ret);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    // This process's TokenElevationType: 1 Default, 2 Full, 3 Limited; 0 when it cannot be read.
+    public static int ElevationType() {
+        IntPtr t; if (!OpenProcessToken(GetCurrentProcess(), 8, out t)) return 0;
+        int v, r; bool ok = GetTokenInformation(t, 18, out v, 4, out r); CloseHandle(t);
+        return ok ? v : 0;
+    }
     // WM_CLOSE to the first top-level window of the class (the wake listener's hidden window), as the app's switch does.
     public static bool CloseClass(string cls) {
         IntPtr h = FindWindowW(cls, null);
@@ -327,12 +342,43 @@ function Wait-WakeStarted([int] $Seconds, [int[]] $NotPids) {
     }
     return $null
 }
+# Runs $Exe $Arguments as this user with the Limited (UAC-filtered) token: a scheduled task with RunLevel Limited in this
+# interactive session (a Full token exists only for an interactive split-token logon). With -Wait it waits up to
+# $TimeoutSeconds and returns the exit code (cmd writes it to a file); without, it returns at once (the task stays
+# registered until Remove-LimitedTasks). Its files go under %TEMP%, which the Limited token can write.
+$script:LimitedTasks = @()
+function Invoke-Limited([string] $Exe, [string] $Arguments, [switch] $Wait, [int] $TimeoutSeconds = 600) {
+    $id = [System.Guid]::NewGuid().ToString('N').Substring(0, 10)
+    $dir = Join-Path $env:TEMP "cf-limited-$id"
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $done = Join-Path $dir 'exit-code.txt'
+    $cmd = Join-Path $dir 'run.cmd'
+    $line = if ($Wait) { "`"$Exe`" $Arguments`r`n>`"$done`" echo %ERRORLEVEL%" } else { "start `"`" `"$Exe`" $Arguments`r`n>`"$done`" echo started" }
+    [System.IO.File]::WriteAllText($cmd, "@echo off`r`n$line`r`n", [System.Text.Encoding]::ASCII)
+    $name = "cf-installer-test-limited-$id"
+    $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\cmd.exe') -Argument "/c `"$cmd`""
+    $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings | Out-Null
+    $script:LimitedTasks += $name
+    Start-ScheduledTask -TaskName $name
+    $deadline = (Get-Date).AddSeconds($(if ($Wait) { $TimeoutSeconds } else { 60 }))
+    while (-not (Test-Path -LiteralPath $done) -and ((Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 500 }
+    Check (Test-Path -LiteralPath $done) "limited token: $([System.IO.Path]::GetFileName($Exe)) ran from a RunLevel Limited task" $dir
+    if ($Wait) { return [int]((Get-Content -LiteralPath $done -Raw).Trim()) }
+    return 0
+}
+function Remove-LimitedTasks {
+    foreach ($n in $script:LimitedTasks) { Unregister-ScheduledTask -TaskName $n -Confirm:$false -ErrorAction SilentlyContinue }
+    $script:LimitedTasks = @()
+}
 # Starts the installed listener the way the Run value does at sign-in, and waits for its window (it opens no mic on the
-# runner, which has no audio device: it just waits for one).
-function Start-WakeListener([string] $Step) {
-    $p = Start-Process -FilePath $WakeExe -WorkingDirectory (Split-Path -Parent $WakeExe) -PassThru
-    $null = $p.Handle
-    Check ($null -ne (Wait-WakeStarted 30 @())) "${Step}: the wake listener runs before it"
+# runner, which has no audio device: it just waits for one). -Limited: with this user's Limited token.
+function Start-WakeListener([string] $Step, [switch] $Limited) {
+    if ($Limited) { $null = Invoke-Limited $WakeExe '' }
+    else { $s = Start-Process -FilePath $WakeExe -WorkingDirectory (Split-Path -Parent $WakeExe) -PassThru; $null = $s.Handle }
+    $p = Wait-WakeStarted 30 @()
+    Check ($null -ne $p) "${Step}: the wake listener runs before it"
     Start-Sleep -Seconds 2
     Check (-not $p.HasExited) "${Step}: the wake listener keeps running" "exit code $(if ($p.HasExited) { $p.ExitCode })"
     return $p
@@ -363,6 +409,14 @@ Check (-not (Test-Path -LiteralPath $ConfigDir)) 'precondition: no CertiFried St
 Check (-not (Test-Path -LiteralPath $AppDir)) 'precondition: CertiFried Studio App not installed yet' $AppDir
 Check ($null -eq (Get-WakeRunValue)) 'precondition: no "CertiFried Studio wake" Run value yet' "$(Get-WakeRunValue)"
 Check (@(Get-Process -Name 'certifried-wake' -ErrorAction SilentlyContinue).Count -eq 0) 'precondition: no certifried-wake.exe runs'
+# Fix round 1: a per-user Setup started from a Full (UAC-elevated) token must not start the listener (it would run
+# elevated). Which case this runner is decides the wake asserts below; both are checked when it is Full.
+$RunnerElevation = [CfInstallerTest.AppWindows]::ElevationType()
+$RunnerElevationName = @{ 1 = 'Default'; 2 = 'Full'; 3 = 'Limited' }[$RunnerElevation]
+Check ($null -ne $RunnerElevationName) 'precondition: this process''s token elevation type can be read' "$RunnerElevation"
+$RunnerFull = ($RunnerElevation -eq 2)
+Write-Host "Token elevation type of this test (and of the Setups it starts): $RunnerElevationName"
+$NotStartedElevated = 'CertiFried: not starting the wake listener: this Setup runs as administrator (it was started from an elevated program), and so would the listener; it starts at the next sign-in'
 
 # ---------------------------------------------------------------- fixture and snapshot
 
@@ -483,13 +537,27 @@ $wakeModelFiles = @(Get-ChildItem -LiteralPath $WakeModelDir -Recurse -Force | F
 $wakeModelExpected = @('bpe.vocab', 'decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx', 'encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx',
     'joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx', 'tokens.txt')
 Check (($wakeModelFiles -join '|') -ceq ($wakeModelExpected -join '|')) 'install 1: bin\64bit\wake-model holds exactly the int8 model, tokens.txt and bpe.vocab' ($wakeModelFiles -join ', ')
-# The Run value was there, so Setup started the listener (as the original user).
-$wake1 = Wait-WakeStarted 30 @()
-Check ($null -ne $wake1) 'install 1: the wake listener runs after the install (its Run value was there)'
+# R12: the licence texts of sherpa-onnx (also the model's) and onnxruntime, exactly those.
+$wakeLicDir = Join-Path $AppDir 'bin\64bit\wake-licenses'
+$wakeLicFiles = @(Get-ChildItem -LiteralPath $wakeLicDir -Recurse -Force | ForEach-Object { $_.Name } | Sort-Object)
+Check (($wakeLicFiles -join '|') -ceq 'onnxruntime-LICENSE.txt|onnxruntime-ThirdPartyNotices.txt|sherpa-onnx-LICENSE.txt') 'install 1: bin\64bit\wake-licenses holds exactly the three licence texts' ($wakeLicFiles -join ', ')
 Check ($log1Text.Contains("CertiFried: no wake listener runs from $AppDir")) 'install 1: Setup looked for a running wake listener first'
-Check ($log1Text.Contains("CertiFried: started the wake listener $WakeExe (after the install)")) 'install 1: Setup log says it started the wake listener'
-# The steps up to the next install run without it.
-Stop-WakeListener 'install 1'
+Check ($log1Text.Contains("CertiFried: Setup's elevation type: $RunnerElevationName (per-user install)")) 'install 1: Setup logs its elevation type (the test''s)'
+if ($RunnerFull) {
+    # Setup has this test's Full token: the listener would run elevated, so it is not started (fix round 1).
+    Check ($log1Text.Contains($NotStartedElevated)) 'install 1 (Full token): Setup did not start the wake listener, and says why'
+    Start-Sleep -Seconds 5
+    Check (@(Get-Process -Name 'certifried-wake' -ErrorAction SilentlyContinue).Count -eq 0) 'install 1 (Full token): no wake listener runs'
+}
+else {
+    # The Run value was there, so Setup started the listener (as the original user).
+    $wake1 = Wait-WakeStarted 30 @()
+    Check ($null -ne $wake1) 'install 1: the wake listener runs after the install (its Run value was there)'
+    Check ($log1Text.Contains("CertiFried: started the wake listener $WakeExe (after the install)")) 'install 1: Setup log says it started the wake listener'
+    Check (-not $log1Text.Contains('CertiFried: not starting the wake listener: this Setup runs as administrator')) 'install 1: Setup did not refuse the start'
+    # The steps up to the next install run without it.
+    Stop-WakeListener 'install 1'
+}
 
 # R23: installed.json records the SHA-256 (lowercase hex) of the kept installer.
 function Assert-InstalledRecord([string] $Step) {
@@ -622,7 +690,9 @@ foreach ($n in $OldStartMenuLinks) { [System.IO.File]::WriteAllText((Join-Path $
 
 # Wake-to-open Task 6b: the listener runs (its switch still on) while the update installs, and a program of the same name
 # runs from outside the app folder (a copy of ping.exe), which Setup must leave alone.
-$wakeA = Start-WakeListener 'install 2'
+# With a Full runner token, the listener and this Setup run with the Limited token, as at a normal sign-in and update,
+# so the start after the install is checked there too.
+$wakeA = Start-WakeListener 'install 2' -Limited:$RunnerFull
 $WakeOutsideDir = Join-Path $LogDir 'cf-wake-outside'
 $WakeOutside = Join-Path $WakeOutsideDir 'bin\64bit\certifried-wake.exe'
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $WakeOutside) | Out-Null
@@ -630,10 +700,24 @@ Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\PING.EXE') -Destinat
 $wakeOutsideProc = Start-Process -FilePath $WakeOutside -ArgumentList @('-n', '600', '127.0.0.1') -WindowStyle Hidden -PassThru
 $null = $wakeOutsideProc.Handle
 
-$log2 = Join-Path $LogDir 'cf-install-2.log'
-$code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log2`"")
+if ($RunnerFull) {
+    # The Limited token may not read the workspace: Setup and its log go under %TEMP%.
+    $limitedDir = Join-Path $env:TEMP 'cf-install-2-limited'
+    New-Item -ItemType Directory -Force -Path $limitedDir | Out-Null
+    $limitedSetup = Join-Path $limitedDir ([System.IO.Path]::GetFileName($Installer))
+    Copy-Item -LiteralPath $Installer -Destination $limitedSetup -Force
+    $log2 = Join-Path $limitedDir 'cf-install-2.log'
+    $code = Invoke-Limited $limitedSetup "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$log2`"" -Wait -TimeoutSeconds $TimeoutSeconds
+}
+else {
+    $log2 = Join-Path $LogDir 'cf-install-2.log'
+    $code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log2`"")
+}
 Check ($code -eq 0) 'install 2: exit code 0' "exit code $code"
 $log2Text = Get-Content -LiteralPath $log2 -Raw
+if ($RunnerFull) {
+    Check ($log2Text.Contains("CertiFried: Setup's elevation type: Limited (per-user install)")) 'install 2 (Limited token): Setup ran with the Limited token'
+}
 $asked2 = $log2Text.IndexOf("CertiFried: asked the wake listener to quit (pid $($wakeA.Id))")
 Check ($asked2 -ge 0) 'install 2: Setup asked the running wake listener to quit'
 Check ($log2Text -match 'CertiFried: the wake listener quit \(after \d+\.\d s\)') 'install 2: the wake listener quit when asked'
@@ -726,12 +810,22 @@ Remove-Item -LiteralPath $lockedPath -Force
 # Wake-to-open Task 6b: Setup quit the listener before it stopped, and started it again as it ended.
 Check ($log3Text.Contains("CertiFried: asked the wake listener to quit (pid $($wakeB.Id))")) 'install 3: Setup asked the wake listener to quit before it stopped'
 Check ($wakeB.WaitForExit(5000)) 'install 3: that wake listener has exited'
-Check ($log3Text.Contains("CertiFried: started the wake listener $WakeExe (Setup ended without finishing the install)")) 'install 3: Setup log says it started the wake listener again as it ended'
-$wakeC = Wait-WakeStarted 30 @($wakeA.Id, $wakeB.Id)
-Check ($null -ne $wakeC) 'install 3: the wake listener runs again after the stopped update'
-# The later steps run with the switch off and no listener.
-Remove-WakeRunValue
-Stop-WakeListener 'install 3'
+if ($RunnerFull) {
+    # This Setup had the test's Full token: it quit the Limited listener (a Full token may), and does not start one.
+    Check ($log3Text.Contains($NotStartedElevated)) 'install 3 (Full token): Setup did not start the wake listener again, and says why'
+    Start-Sleep -Seconds 5
+    Check (@(Get-Process -Name 'certifried-wake' -ErrorAction SilentlyContinue).Count -eq 0) 'install 3 (Full token): no wake listener runs'
+    Remove-WakeRunValue
+    Remove-LimitedTasks
+}
+else {
+    Check ($log3Text.Contains("CertiFried: started the wake listener $WakeExe (Setup ended without finishing the install)")) 'install 3: Setup log says it started the wake listener again as it ended'
+    $wakeC = Wait-WakeStarted 30 @($wakeA.Id, $wakeB.Id)
+    Check ($null -ne $wakeC) 'install 3: the wake listener runs again after the stopped update'
+    # The later steps run with the switch off and no listener.
+    Remove-WakeRunValue
+    Stop-WakeListener 'install 3'
+}
 
 # ---------------------------------------------------------------- 4. update with /RELAUNCH=1 (R29)
 

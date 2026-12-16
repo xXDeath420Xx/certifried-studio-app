@@ -20,6 +20,7 @@
     "bin/64bit/sherpa-onnx-c-api.dll",
     "bin/64bit/onnxruntime.dll",
     "bin/64bit/wake-model/**",
+    "bin/64bit/wake-licenses/**",
     "studio-engine/node.exe",
     "studio-engine/app/**",
     "studio-engine/streamdeck/com.certifried.studio.streamDeckPlugin",

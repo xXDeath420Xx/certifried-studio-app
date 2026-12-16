@@ -48,13 +48,25 @@ function parseEntry(o, what, withVersion) {
 
 // certifried/wake/sherpa-pin.json
 export function parseSherpaPin(o) {
-  plainObject(o, 'sherpa pin', ['sherpaOnnx', 'model', 'bpeVocab']);
+  plainObject(o, 'sherpa pin', ['sherpaOnnx', 'model', 'bpeVocab', 'licenses']);
   parseEntry(o.sherpaOnnx, 'sherpa pin sherpaOnnx', true);
   parseEntry(o.model, 'sherpa pin model', false);
   plainObject(o.bpeVocab, 'sherpa pin bpeVocab', ['path', 'sha256', 'origin']);
   if (!safeRel(o.bpeVocab.path)) throw new Error(`sherpa pin bpeVocab: bad path ${o.bpeVocab.path}`);
   if (!HEX64.test(o.bpeVocab.sha256 ?? '')) throw new Error('sherpa pin bpeVocab: sha256 must be 64 lowercase hex characters');
   if (typeof o.bpeVocab.origin !== 'string' || !o.bpeVocab.origin) throw new Error('sherpa pin bpeVocab: origin must be a string');
+  // Ruling R12: the committed licence texts shipped next to the listener (<dir>/<name>, plain names).
+  plainObject(o.licenses, 'sherpa pin licenses', ['dir', 'origin', 'files']);
+  if (!safeRel(o.licenses.dir)) throw new Error(`sherpa pin licenses: bad dir ${o.licenses.dir}`);
+  if (typeof o.licenses.origin !== 'string' || !o.licenses.origin) throw new Error('sherpa pin licenses: origin must be a string');
+  const lic = o.licenses.files;
+  if (lic === null || typeof lic !== 'object' || Array.isArray(lic) || !Object.keys(lic).length) throw new Error('sherpa pin licenses: files must be a non-empty object');
+  for (const [name, f] of Object.entries(lic)) {
+    if (!safeRel(name) || name.includes('/')) throw new Error(`sherpa pin licenses: bad file name ${name}`);
+    plainObject(f, `sherpa pin licenses ${name}`, ['sha256', 'url']);
+    if (!HEX64.test(f.sha256 ?? '')) throw new Error(`sherpa pin licenses ${name}: sha256 must be 64 lowercase hex characters`);
+    if (typeof f.url !== 'string' || !/^https:\/\/[^\s]+$/.test(f.url)) throw new Error(`sherpa pin licenses ${name}: url must be https`);
+  }
   return o;
 }
 
@@ -184,6 +196,10 @@ async function main() {
     const pin = parseSherpaPin(JSON.parse(readFileSync(join(here, '..', 'wake', 'sherpa-pin.json'), 'utf8')));
     const vocab = join(here, '..', '..', pin.bpeVocab.path);
     if ((await sha256File(vocab)) !== pin.bpeVocab.sha256) throw new Error(`${pin.bpeVocab.path} does not match the digest in sherpa-pin.json`);
+    for (const [name, f] of Object.entries(pin.licenses.files)) {
+      const lic = join(here, '..', '..', pin.licenses.dir, name);
+      if ((await sha256File(lic)) !== f.sha256) throw new Error(`${pin.licenses.dir}/${name} does not match the digest in sherpa-pin.json`);
+    }
     const cache = resolve(opts.cache ?? join(opts.out, '..', '.wake-deps-downloads'));
     const getArchive = async (entry) => {
       const file = join(cache, entry.sha256);

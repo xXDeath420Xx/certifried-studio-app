@@ -16,6 +16,8 @@
 #   CF_WAKE_MODEL_DIR         the model folder
 #   CF_WAKE_MODEL_FILES       the model files the listener loads: encoder, decoder, joiner (int8) and tokens.txt
 #   CF_WAKE_BPE_VOCAB         the committed bpe.vocab (certifried/wake/tests/fixtures), which the model archive lacks
+#   CF_WAKE_LICENSE_FILES     the committed licence texts (certifried/wake/licenses, ruling R12), shipped in
+#                             bin/64bit/wake-licenses (package.mjs checks them against sherpa-pin.json "licenses")
 
 set(CF_WAKE_DEPS_DIR "" CACHE PATH "Folder written by certifried/build/wake-deps.mjs (sherpa-onnx + model); empty = do not build certifried-wake.exe")
 set(CF_WAKE_DEPS_FOUND OFF)
@@ -64,5 +66,6 @@ set(CF_WAKE_MODEL_DIR "${_cf_model}")
 set(CF_WAKE_MODEL_FILES ${_cf_model_files})
 set(CF_WAKE_BPE_VOCAB "${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures/bpe.vocab")
 get_filename_component(CF_WAKE_BPE_VOCAB "${CF_WAKE_BPE_VOCAB}" ABSOLUTE)
+file(GLOB CF_WAKE_LICENSE_FILES "${CMAKE_CURRENT_LIST_DIR}/../licenses/*.txt")
 set(CF_WAKE_DEPS_FOUND ON)
 message(STATUS "CertiFried wake: sherpa-onnx and model found in ${_cf_deps}")

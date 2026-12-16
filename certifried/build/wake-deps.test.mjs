@@ -71,6 +71,20 @@ test('the committed bpe.vocab matches the digest in the pin', () => {
   assert.equal(sha(readFileSync(new URL(pin.bpeVocab.path, repo))), pin.bpeVocab.sha256);
 });
 
+test('R12: the committed licence texts (sherpa-onnx Apache-2.0, onnxruntime MIT and its notices) match the pin', () => {
+  const pin = parseSherpaPin(readJson('certifried/wake/sherpa-pin.json'));
+  assert.equal(pin.licenses.dir, 'certifried/wake/licenses');
+  assert.deepEqual(Object.keys(pin.licenses.files).sort(), ['onnxruntime-LICENSE.txt', 'onnxruntime-ThirdPartyNotices.txt', 'sherpa-onnx-LICENSE.txt']);
+  for (const [name, f] of Object.entries(pin.licenses.files)) {
+    assert.equal(sha(readFileSync(new URL(`${pin.licenses.dir}/${name}`, repo))), f.sha256, name);
+  }
+  // Each from its project at the tag the pinned binaries come from.
+  assert.match(pin.licenses.files['sherpa-onnx-LICENSE.txt'].url, /\/k2-fsa\/sherpa-onnx\/v2\.0\.3\/LICENSE$/);
+  assert.match(pin.licenses.files['onnxruntime-LICENSE.txt'].url, /\/microsoft\/onnxruntime\/v1\.28\.2\/LICENSE$/);
+  assert.match(readFileSync(new URL(`${pin.licenses.dir}/sherpa-onnx-LICENSE.txt`, repo), 'utf8'), /Apache License\s+Version 2\.0/);
+  assert.match(readFileSync(new URL(`${pin.licenses.dir}/onnxruntime-LICENSE.txt`, repo), 'utf8'), /^MIT License/);
+});
+
 test('pin: bad values are refused', () => {
   const good = readJson('certifried/wake/sherpa-pin.json');
   const bad = (f) => { const p = structuredClone(good); f(p); return p; };
@@ -83,6 +97,12 @@ test('pin: bad values are refused', () => {
   assert.throws(() => parseSherpaPin(bad((p) => { p.extra = 1; })), /unknown key/);
   assert.throws(() => parseSherpaPin(bad((p) => { p.bpeVocab.path = '/abs'; })), /path/);
   assert.throws(() => parseSherpaPin(bad((p) => { delete p.model; })), /model/);
+  assert.throws(() => parseSherpaPin(bad((p) => { delete p.licenses; })), /licenses/);
+  assert.throws(() => parseSherpaPin(bad((p) => { p.licenses.dir = '../x'; })), /licenses/);
+  assert.throws(() => parseSherpaPin(bad((p) => { p.licenses.files = {}; })), /licenses/);
+  assert.throws(() => parseSherpaPin(bad((p) => { p.licenses.files['a/b.txt'] = { sha256: 'a'.repeat(64), url: 'https://x.example/a' }; })), /licenses/);
+  assert.throws(() => parseSherpaPin(bad((p) => { p.licenses.files['sherpa-onnx-LICENSE.txt'].sha256 = 'x'; })), /sha256/);
+  assert.throws(() => parseSherpaPin(bad((p) => { p.licenses.files['sherpa-onnx-LICENSE.txt'].url = 'http://x'; })), /url/);
 });
 
 // ── extraction and verification (local fixtures, no network) ─────────────────────────────────

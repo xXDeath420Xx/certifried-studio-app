@@ -28,5 +28,23 @@
     "path": "certifried/wake/tests/fixtures/bpe.vocab",
     "sha256": "40978f087b63b1b86547bceca9ca8750ffa74ae2f496cf1b69ba017f1f5fae0b",
     "origin": "Exported from the model's bpe.model (see certifried/wake/tests/fixtures/ORIGIN.txt); the model archive ships no bpe.vocab (ruling R7). Packaging (Task 6b) copies this committed file next to the model files, after checking this digest."
+  },
+  "licenses": {
+    "dir": "certifried/wake/licenses",
+    "origin": "Ruling R12: the licence texts shipped in bin\\64bit\\wake-licenses\\ next to the listener. The pinned archives hold none, so each is the project's own file at the tag the pinned binaries come from (sherpa-onnx v2.0.3; onnxruntime 1.28.2, the version resource of the pinned onnxruntime.dll), committed byte for byte. sherpa-onnx's Apache-2.0 also covers the keyword model (its README: Apache License 2.0). Packaging checks each against these digests.",
+    "files": {
+      "sherpa-onnx-LICENSE.txt": {
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "url": "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v2.0.3/LICENSE"
+      },
+      "onnxruntime-LICENSE.txt": {
+        "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c",
+        "url": "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.28.2/LICENSE"
+      },
+      "onnxruntime-ThirdPartyNotices.txt": {
+        "sha256": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
+        "url": "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.28.2/ThirdPartyNotices.txt"
+      }
+    }
   }
 }

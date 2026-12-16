@@ -44,3 +44,19 @@ test('certifried-studio.iss quits the listener before the wait and the backup, s
   assert.match(start.slice(0, start.indexOf('\nend;')), /ExecAsOriginalUser\(/);
   assert.doesNotMatch(iss, /\bExec\(\s*Exe/);
 });
+
+test('fix round 1: the listener is not started when it would run elevated (as the app\'s switch refuses it)', () => {
+  const start = iss.slice(iss.indexOf('procedure UpdateGuardStartWakeListener'));
+  const body = start.slice(0, start.indexOf('\nend;'));
+  const check = body.indexOf('UpdateGuardWakeElevatedWhy');
+  assert.ok(check > 0 && check < body.indexOf('ExecAsOriginalUser('), 'the elevation check comes before the start');
+  assert.match(body, /if Why <> '' then begin\s+Log\('CertiFried: not starting the wake listener: ' \+ Why/);
+  const why = iss.slice(iss.indexOf('function UpdateGuardWakeElevatedWhy'));
+  const whyBody = why.slice(0, why.indexOf('\nend;'));
+  // Per-user: Setup's own token; Full (2) means elevated. All users: the original user's integrity must be Medium.
+  assert.match(whyBody, /if not IsAdminInstallMode then begin[\s\S]*T = UpdateGuardElevationFull/);
+  assert.match(iss, /UpdateGuardElevationFull = 2;/);
+  assert.match(iss, /UpdateGuardTokenElevationTypeClass = 18;/);
+  assert.match(whyBody, /ExecAsOriginalUser\(ExpandConstant\('\{cmd\}'\), '\/C whoami \/groups \| findstr/);
+  assert.match(iss, /UpdateGuardMediumLabelSid = 'S-1-16-8192';/);
+});

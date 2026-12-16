@@ -202,6 +202,14 @@ jobs:
           node certifried/build/scan-urls.mjs out/package
           if ($LASTEXITCODE -ne 0) { throw "URL scan failed: $LASTEXITCODE" }
 
+      # The PACKAGED wake listener (wake-to-open Task 6b): certifried-wake.exe --file on a committed TTS recording of
+      # "Computer, open the Studio" must give exactly one hit. The only proof that the shipped DLL set (without
+      # onnxruntime_providers_shared.dll) loads and that the model file names match. --file opens no mic and starts nothing.
+      - name: Wake listener --file test
+        run: |
+          node certifried/tests/wake-file/wake-file.mjs --package out/package
+          if ($LASTEXITCODE -ne 0) { throw "wake listener --file test failed: $LASTEXITCODE" }
+
       # The packaged studio-engine with its own node.exe: every production dependency, every require reachable from
       # engine-main.js and main.js, the native modules and whisper-server must load; then Studio's own tests on that node
       # (dev dependencies go into out/engine/source only). Reads out/package, writes nothing there.

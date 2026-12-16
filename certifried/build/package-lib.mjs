@@ -90,6 +90,9 @@ export function checkOutDir(out, protect, dirState) {
 // Where certifried-wake.exe and what it loads go in the package (certifried/wake/CMakeLists.txt installs them there).
 const WAKE_BIN = 'bin/64bit';
 const WAKE_MODEL = `${WAKE_BIN}/wake-model`;
+// Ruling R12: the licence texts of sherpa-onnx (Apache-2.0, also the model's) and onnxruntime (MIT, and its notices),
+// committed in certifried/wake/licenses and pinned in sherpa-pin.json "licenses".
+const WAKE_LICENSES = `${WAKE_BIN}/wake-licenses`;
 // The runtime DLLs it loads: certifried-wake.exe imports sherpa-onnx-c-api.dll, which imports onnxruntime.dll.
 // onnxruntime_providers_shared.dll is only loaded for a shared execution provider (CUDA, TensorRT, ...); the listener
 // uses the CPU provider, so it is not shipped (Task 6b report: dumpbin /dependents, and a --file run without it).
@@ -98,8 +101,8 @@ const WAKE_MODEL_PARTS = ['encoder', 'decoder', 'joiner'];
 
 // Package path -> pinned sha256 (null for certifried-wake.exe, which this repo builds) of every file the listener needs,
 // from certifried/wake/sherpa-pin.json: the two DLLs, and in wake-model\ the int8 encoder, decoder and joiner,
-// tokens.txt and the committed bpe.vocab (ruling R7: the model archive has none; pinned as bpeVocab). Throws when the
-// pin lacks one of them.
+// tokens.txt and the committed bpe.vocab (ruling R7: the model archive has none; pinned as bpeVocab), and in
+// wake-licenses\ the pinned licence texts (R12). Throws when the pin lacks one of them.
 export function wakeExpectedFiles(pin) {
   const out = new Map([[`${WAKE_BIN}/certifried-wake.exe`, null]]);
   const need = (sha, what) => {
@@ -115,12 +118,15 @@ export function wakeExpectedFiles(pin) {
   }
   out.set(`${WAKE_MODEL}/tokens.txt`, need(pin?.model?.files?.['tokens.txt'], 'tokens.txt'));
   out.set(`${WAKE_MODEL}/bpe.vocab`, need(pin?.bpeVocab?.sha256, 'bpe.vocab (bpeVocab)'));
+  const licenses = Object.entries(pin?.licenses?.files ?? {});
+  if (!licenses.length) throw new Error('sherpa-pin.json has no licence texts (licenses)');
+  for (const [name, f] of licenses) out.set(`${WAKE_LICENSES}/${name}`, need(f?.sha256, `licence ${name}`));
   return out;
 }
 
 // Errors for the packaged wake files: `files` lists every packaged path, `digests` maps package path -> sha256 of the
-// packaged file. Every expected file must be there with its pinned digest, wake-model\ must hold nothing else, and
-// the DLL the listener never loads must not be shipped. [] when all is well.
+// packaged file. Every expected file must be there with its pinned digest, wake-model\ and wake-licenses\ must hold
+// nothing else, and the DLL the listener never loads must not be shipped. [] when all is well.
 export function checkWakeFiles(files, digests, pin) {
   const errors = [];
   const expected = wakeExpectedFiles(pin);
@@ -131,6 +137,7 @@ export function checkWakeFiles(files, digests, pin) {
   }
   for (const p of files) {
     if (p.startsWith(`${WAKE_MODEL}/`) && !expected.has(p)) errors.push(`wake-model holds a file the listener does not use: ${p}`);
+    if (p.startsWith(`${WAKE_LICENSES}/`) && !expected.has(p)) errors.push(`wake-licenses holds a file that is not pinned: ${p}`);
   }
   if (have.has(`${WAKE_BIN}/onnxruntime_providers_shared.dll`)) errors.push(`not needed by the wake listener, must not be shipped: ${WAKE_BIN}/onnxruntime_providers_shared.dll`);
   return errors;

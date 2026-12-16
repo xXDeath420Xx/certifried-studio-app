@@ -24,9 +24,17 @@
      up to UpdateGuardWakeQuitMs for its mutex to go, and only then ends a certifried-wake.exe that still runs, and only
      one whose image is <app>\bin\64bit\certifried-wake.exe (checked again on the opened process; never any other
      process). After the install, and when Setup ends without finishing after it quit one, UpdateGuardStartWakeListener
-     starts it again if the Run value is there and starts this folder's listener: with ExecAsOriginalUser, never
-     elevated (an elevated listener would start the Studio elevated). UpdateGuardWakeUninstall quits it, then removes the
-     Run value when it starts this folder's listener (as the uninstaller does with the app's own login item).
+     starts it again if the Run value is there and starts this folder's listener: with ExecAsOriginalUser, and never
+     elevated (an elevated listener would start the Studio elevated, the app's unelevated switch could not close it,
+     and an unelevated update could neither ask nor end it). ExecAsOriginalUser drops only elevation Setup gained
+     itself: a Setup started from an elevated program (the app's updater, when the app runs as administrator after the
+     performance guard's "Restart elevated") runs with that full token, and so would the listener. So, as the app's
+     switch does (wake-switch.cpp runningElevatedByUac), it is then not started; the Run value starts it at the next
+     sign-in. A per-user Setup never elevates itself, so its own token is the original user's: TokenElevationTypeFull
+     means "do not start". An all-users Setup is elevated either way, so the original user's token is asked instead
+     (whoami /groups run with ExecAsOriginalUser): the listener starts only at Medium integrity. UpdateGuardWakeUninstall
+     quits it, then removes the Run value when it starts this folder's listener (as the uninstaller does with the app's
+     own login item).
   Needs app-wait.iss (process list, image paths) included before this file.
   Kept as a Pascal comment: this file follows app-wait.iss's [Code], where a ";" line is not a comment. }
 
@@ -53,6 +61,14 @@ const
   UpdateGuardSynchronize = $00100000;
   UpdateGuardProcessTerminate = $0001;
   UpdateGuardWaitObject0 = 0;
+  UpdateGuardTokenQuery = $0008;
+  { TOKEN_INFORMATION_CLASS TokenElevationType, and its values. }
+  UpdateGuardTokenElevationTypeClass = 18;
+  UpdateGuardElevationDefault = 1;
+  UpdateGuardElevationFull = 2;
+  UpdateGuardElevationLimited = 3;
+  { The Medium mandatory level's SID, in whoami /groups for an unelevated token. }
+  UpdateGuardMediumLabelSid = 'S-1-16-8192';
 
 var
   UpdateGuardMutex: THandle;
@@ -79,6 +95,13 @@ function UpdateGuardTerminateProcess(Process: THandle; ExitCode: Cardinal): Inte
   external 'TerminateProcess@kernel32.dll stdcall';
 function UpdateGuardWaitForSingleObject(Handle: THandle; Milliseconds: Cardinal): Cardinal;
   external 'WaitForSingleObject@kernel32.dll stdcall';
+function UpdateGuardGetCurrentProcess: THandle;
+  external 'GetCurrentProcess@kernel32.dll stdcall';
+function UpdateGuardOpenProcessToken(Process: THandle; DesiredAccess: Cardinal; var Token: THandle): Integer;
+  external 'OpenProcessToken@advapi32.dll stdcall';
+function UpdateGuardGetTokenInformation(Token: THandle; InfoClass: Integer; var Info: Cardinal; InfoLength: Cardinal;
+  var ReturnLength: Cardinal): Integer;
+  external 'GetTokenInformation@advapi32.dll stdcall';
 
 procedure UpdateGuardNames(var Names: TArrayOfString);
 begin
@@ -400,11 +423,66 @@ begin
     (Pos(Lowercase(UpdateGuardWakeExe(AppDir)), Lowercase(Data)) > 0);
 end;
 
-{ Starts AppDir's wake listener when its switch is on (the Run value starts it), as the original user and without
-  waiting. Never fails Setup. }
-procedure UpdateGuardStartWakeListener(const AppDir, Why: String);
+{ This Setup's own TokenElevationType (UpdateGuardElevation*), or 0 when it cannot be read. }
+function UpdateGuardElevationType: Cardinal;
 var
-  Exe, Data: String;
+  Token: THandle;
+  Size: Cardinal;
+begin
+  Result := 0;
+  if UpdateGuardOpenProcessToken(UpdateGuardGetCurrentProcess, UpdateGuardTokenQuery, Token) = 0 then
+    Exit;
+  try
+    if UpdateGuardGetTokenInformation(Token, UpdateGuardTokenElevationTypeClass, Result, 4, Size) = 0 then
+      Result := 0;
+  finally
+    UpdateGuardCloseHandle(Token);
+  end;
+end;
+
+function UpdateGuardElevationName(const T: Cardinal): String;
+begin
+  case T of
+    UpdateGuardElevationDefault: Result := 'Default';
+    UpdateGuardElevationFull: Result := 'Full';
+    UpdateGuardElevationLimited: Result := 'Limited';
+  else
+    Result := 'unknown';
+  end;
+end;
+
+{ '' when a listener started with ExecAsOriginalUser would not be elevated, else why it would be (or may be). }
+function UpdateGuardWakeElevatedWhy: String;
+var
+  T: Cardinal;
+  ResultCode: Integer;
+begin
+  Result := '';
+  if not IsAdminInstallMode then begin
+    { A per-user Setup never elevates itself: its token is the original user's. }
+    T := UpdateGuardElevationType;
+    Log('CertiFried: Setup''s elevation type: ' + UpdateGuardElevationName(T) + ' (per-user install)');
+    if T = UpdateGuardElevationFull then
+      Result := 'this Setup runs as administrator (it was started from an elevated program), and so would the listener'
+    else if T = 0 then
+      Result := 'this Setup''s elevation could not be read';
+    Exit;
+  end;
+  { An all-users Setup is elevated either way: ask the original user's token for its integrity level. }
+  if not ExecAsOriginalUser(ExpandConstant('{cmd}'), '/C whoami /groups | findstr /C:"' + UpdateGuardMediumLabelSid +
+     '" >nul', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Result := 'the original user''s elevation could not be checked (' + SysErrorMessage(ResultCode) + ')'
+  else if ResultCode <> 0 then
+    Result := 'the user this Setup was started by runs as administrator (not at Medium integrity), and so would the listener'
+  else
+    Log('CertiFried: the user this all-users Setup was started by runs at Medium integrity (not elevated)');
+end;
+
+{ Starts AppDir's wake listener when its switch is on (the Run value starts it), as the original user and without
+  waiting, and never elevated (see 3. above). Never fails Setup. }
+procedure UpdateGuardStartWakeListener(const AppDir, Reason: String);
+var
+  Exe, Data, Why: String;
   ResultCode: Integer;
 begin
   UpdateGuardWakeStarted := True;
@@ -425,8 +503,13 @@ begin
     Log('CertiFried: a wake listener already runs in this session; not starting another');
     Exit;
   end;
+  Why := UpdateGuardWakeElevatedWhy;
+  if Why <> '' then begin
+    Log('CertiFried: not starting the wake listener: ' + Why + '; it starts at the next sign-in');
+    Exit;
+  end;
   if ExecAsOriginalUser(Exe, '', ExtractFileDir(Exe), SW_HIDE, ewNoWait, ResultCode) then
-    Log('CertiFried: started the wake listener ' + Exe + ' (' + Why + ')')
+    Log('CertiFried: started the wake listener ' + Exe + ' (' + Reason + ')')
   else
     Log('CertiFried: could not start the wake listener ' + Exe + ': ' + SysErrorMessage(ResultCode));
 end;
