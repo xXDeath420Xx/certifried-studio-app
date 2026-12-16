@@ -1,12 +1,10 @@
 #pragma once
 
 // certifried-wake.exe's keyword spotter: sherpa-onnx's C API (SherpaOnnxCreateKeywordSpotter) over the pinned
-// zipformer GigaSpeech KWS model (certifried/wake/sherpa-pin.json), one CPU thread per stage. The keywords are
-// buildKeywords' text and staged text (wake-core.hpp), each given as keywords_buf to its own spotter and stream (two
-// stages over the same audio). Not thread-safe (the capture thread, or --file, owns it).
+// zipformer GigaSpeech KWS model (certifried/wake/sherpa-pin.json), one CPU thread. The keywords are buildKeywords'
+// text (wake-core.hpp), given as keywords_buf. One stream; not thread-safe (the capture thread, or --file, owns it).
 
 #include <cstddef>
-#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -29,11 +27,9 @@ inline constexpr int kSpotterSampleRate = 16000;
 
 struct SpotterConfig {
 	std::filesystem::path modelDir;
-	std::string keywords;       // buildKeywords(...).text (the Full lines), not empty
-	std::string stagedKeywords; // buildKeywords(...).staged (the Lead and Tail lines), not empty
-	float threshold = 0.25f;    // sherpa-onnx's default; every keyword line carries its own "#"
+	std::string keywords; // buildKeywords(...).text, not empty
+	float threshold = 0.25f;
 	float score = 1.0f;
-	std::int64_t leadWindowMs = 3000; // LeadArm's window (wake-core.hpp); the capture uses it, not the spotter
 };
 
 class Spotter {
@@ -45,8 +41,7 @@ public:
 	Spotter &operator=(const Spotter &) = delete;
 
 	// Mono samples in [-1, 1] at `sampleRate` (sherpa-onnx resamples other rates to 16 kHz). Appends the alias of
-	// each keyword heard ("computer_open_the_studio", "lead.computer", "tail.open_the_studio") to *hits; the stream
-	// starts afresh after each. Whether a hit opens the Studio is LeadArm's decision (wake-core.hpp). One stream takes
+	// each keyword heard ("computer_open_the_studio") to *hits; the stream starts afresh after each. One stream takes
 	// one rate: samples at a rate other than the first call's are dropped (sherpa-onnx would end the process).
 	void accept(int sampleRate, const float *samples, std::size_t count, std::vector<std::string> *hits);
 
@@ -54,18 +49,11 @@ public:
 	void finish(std::vector<std::string> *hits);
 
 private:
-	// Two-stage spotting (wake-core.hpp): stage 0 spots the Full lines, stage 1 the Lead and Tail lines, each with
-	// its own sherpa-onnx spotter and stream over the same audio.
-	static constexpr int kStages = 2;
-	struct Stage {
-		const SherpaOnnxKeywordSpotter *spotter = nullptr;
-		const SherpaOnnxOnlineStream *stream = nullptr;
-	};
-
 	Spotter() = default;
-	void decode(Stage &stage, std::vector<std::string> *hits);
+	void decode(std::vector<std::string> *hits);
 
-	Stage stages_[kStages];
+	const SherpaOnnxKeywordSpotter *spotter_ = nullptr;
+	const SherpaOnnxOnlineStream *stream_ = nullptr;
 	int rate_ = 0; // the sample rate of the first accept()
 };
 

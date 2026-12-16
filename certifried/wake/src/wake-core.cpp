@@ -169,14 +169,8 @@ std::string formatThreshold(float threshold)
 	return r.ec == std::errc() ? std::string(buf, r.ptr) : std::string("0.25");
 }
 
-struct Lines {
-	std::string full;   // 4 Full lines
-	std::string staged; // 1 Lead line, 4 Tail lines
-};
-
-// The keyword lines (wake-core.hpp) for a lead word already split into words; nullopt when any part cannot be encoded.
-std::optional<Lines> keywordLines(const BpeVocab &v, const std::vector<std::string> &leadWords,
-				  const KeywordThresholds &t)
+// The four keyword lines for a lead word already split into words; nullopt when any part cannot be encoded.
+std::optional<std::string> keywordLines(const BpeVocab &v, const std::vector<std::string> &leadWords, float threshold)
 {
 	const auto lead = bpeEncode(v, upperAscii(joinWords(leadWords, ' ')));
 	if (!lead) {
@@ -184,27 +178,20 @@ std::optional<Lines> keywordLines(const BpeVocab &v, const std::vector<std::stri
 	}
 	const std::string leadPieces = joinWords(*lead, ' ');
 	const std::string alias = joinWords(leadWords, '_');
-	std::vector<std::string> full, tails;
+	const std::string thresholdText = formatThreshold(threshold);
+	std::string text;
 	for (const char *tail : kPhraseTails) {
 		const auto tailPieces = bpeEncode(v, upperAscii(tail));
 		if (!tailPieces) {
 			return std::nullopt;
 		}
-		const std::string pieces = joinWords(*tailPieces, ' ');
-		const std::string tailAlias = joinWords(splitWords(tail), '_');
-		full.push_back(leadPieces + ' ' + pieces + " #" + formatThreshold(t.full) + " @" + alias + '_' +
-			       tailAlias);
-		tails.push_back(pieces + " #" + formatThreshold(t.tail) + " @" + kTailAliasPrefix + tailAlias);
+		if (!text.empty()) {
+			text += '\n';
+		}
+		text += leadPieces + ' ' + joinWords(*tailPieces, ' ') + " #" + thresholdText + " @" + alias + '_' +
+			joinWords(splitWords(tail), '_');
 	}
-	std::vector<std::string> staged{leadPieces + " #" + formatThreshold(t.lead) + " @" + kLeadAliasPrefix + alias};
-	staged.insert(staged.end(), tails.begin(), tails.end());
-	return Lines{joinWords(full, '\n'), joinWords(staged, '\n')};
-}
-
-bool startsWith(const std::string &s, const char *prefix)
-{
-	const std::string p(prefix);
-	return s.size() > p.size() && s.compare(0, p.size(), p) == 0;
+	return text;
 }
 
 std::string stringField(const nlohmann::json &j, const char *key, const std::string &fallback)
@@ -303,69 +290,18 @@ std::optional<std::vector<std::string>> bpeEncode(const BpeVocab &v, const std::
 	return pieces;
 }
 
-Keywords buildKeywords(const BpeVocab &v, const std::string &leadWord, const KeywordThresholds &thresholds)
+Keywords buildKeywords(const BpeVocab &v, const std::string &leadWord, float threshold)
 {
 	const auto words = splitWords(leadWord);
 	const std::string lead = joinWords(words, ' ');
 	const auto starts = charStarts(lead);
 	if (!words.empty() && words.size() <= kMaxLeadWords && starts && starts->size() - 1 <= kMaxLeadChars) {
-		if (auto l = keywordLines(v, words, thresholds)) {
-			return {std::move(l->full), std::move(l->staged), lead, false};
+		if (auto text = keywordLines(v, words, threshold)) {
+			return {std::move(*text), lead, false};
 		}
 	}
-	auto fallback = keywordLines(v, {kDefaultLeadWord}, thresholds);
-	if (!fallback) {
-		return {std::string(), std::string(), kDefaultLeadWord, true};
-	}
-	return {std::move(fallback->full), std::move(fallback->staged), kDefaultLeadWord, true};
-}
-
-Keywords buildKeywords(const BpeVocab &v, const std::string &leadWord, float threshold)
-{
-	return buildKeywords(v, leadWord, KeywordThresholds{threshold, threshold, threshold});
-}
-
-KeywordKind keywordKind(const std::string &alias)
-{
-	if (startsWith(alias, kLeadAliasPrefix)) {
-		return KeywordKind::Lead;
-	}
-	if (startsWith(alias, kTailAliasPrefix)) {
-		return KeywordKind::Tail;
-	}
-	if (alias.empty() || alias.find('.') != std::string::npos) {
-		return KeywordKind::Unknown;
-	}
-	return KeywordKind::Full;
-}
-
-std::optional<std::string> LeadArm::onKeyword(const std::string &alias, std::int64_t nowMs)
-{
-	auto fire = [&](std::string phrase) -> std::optional<std::string> {
-		armedAtMs_.reset();
-		if (firedAtMs_ && nowMs >= *firedAtMs_ && nowMs - *firedAtMs_ < kSamePhraseMs) {
-			return std::nullopt; // the other stage's hit of the same phrase
-		}
-		firedAtMs_ = nowMs;
-		return phrase;
-	};
-	switch (keywordKind(alias)) {
-	case KeywordKind::Full:
-		return fire(alias);
-	case KeywordKind::Lead:
-		armedAtMs_ = nowMs;
-		leadAlias_ = alias.substr(std::string(kLeadAliasPrefix).size());
-		return std::nullopt;
-	case KeywordKind::Tail: {
-		if (!armedAtMs_ || nowMs < *armedAtMs_ || nowMs - *armedAtMs_ > windowMs_) {
-			return std::nullopt;
-		}
-		return fire(leadAlias_ + '_' + alias.substr(std::string(kTailAliasPrefix).size()));
-	}
-	case KeywordKind::Unknown:
-		break;
-	}
-	return std::nullopt;
+	auto fallback = keywordLines(v, {kDefaultLeadWord}, threshold);
+	return {fallback ? std::move(*fallback) : std::string(), kDefaultLeadWord, true};
 }
 
 WakeFile parseWakeFile(const std::string &json)

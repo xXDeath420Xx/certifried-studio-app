@@ -126,7 +126,7 @@ std::unique_ptr<Spotter> Spotter::create(const SpotterConfig &config, std::strin
 		*error = "the speech model is missing " + toUtf8(missing.wstring());
 		return nullptr;
 	}
-	if (config.keywords.empty() || config.stagedKeywords.empty()) {
+	if (config.keywords.empty()) {
 		*error = "there are no keywords to listen for";
 		return nullptr;
 	}
@@ -136,7 +136,7 @@ std::unique_ptr<Spotter> Spotter::create(const SpotterConfig &config, std::strin
 		return nullptr;
 	}
 	// sherpa-onnx ends the process on a keyword piece its tokens lack; refuse first instead.
-	if (!keywordsUseOnlyTokens(config.keywords, tokens) || !keywordsUseOnlyTokens(config.stagedKeywords, tokens)) {
+	if (!keywordsUseOnlyTokens(config.keywords, tokens)) {
 		*error =
 			"the keywords hold a word piece the speech model does not know (bpe.vocab and tokens.txt differ)";
 		return nullptr;
@@ -149,53 +149,46 @@ std::unique_ptr<Spotter> Spotter::create(const SpotterConfig &config, std::strin
 		return nullptr;
 	}
 
-	std::unique_ptr<Spotter> s(new Spotter());
-	// Stage 0: the Full lines. Stage 1: the lead word alone and the phrases alone. Two spotters, so a Lead hit (and
-	// the reset after it) in stage 1 never cuts a contiguous phrase short in stage 0.
-	const std::string *texts[kStages] = {&config.keywords, &config.stagedKeywords};
-	for (int i = 0; i < kStages; ++i) {
-		SherpaOnnxKeywordSpotterConfig c;
-		std::memset(&c, 0, sizeof(c));
-		c.feat_config.sample_rate = kSpotterSampleRate;
-		c.feat_config.feature_dim = 80;
-		c.model_config.transducer.encoder = encoder.c_str();
-		c.model_config.transducer.decoder = decoder.c_str();
-		c.model_config.transducer.joiner = joiner.c_str();
-		c.model_config.tokens_buf = tokens.c_str();
-		c.model_config.tokens_buf_size = static_cast<int32_t>(tokens.size());
-		c.model_config.num_threads = 1;
-		c.model_config.provider = "cpu";
-		c.model_config.debug = 0;
-		c.max_active_paths = 4;
-		c.num_trailing_blanks = 1;
-		c.keywords_score = config.score;
-		c.keywords_threshold = config.threshold;
-		c.keywords_buf = texts[i]->c_str();
-		c.keywords_buf_size = static_cast<int32_t>(texts[i]->size());
+	SherpaOnnxKeywordSpotterConfig c;
+	std::memset(&c, 0, sizeof(c));
+	c.feat_config.sample_rate = kSpotterSampleRate;
+	c.feat_config.feature_dim = 80;
+	c.model_config.transducer.encoder = encoder.c_str();
+	c.model_config.transducer.decoder = decoder.c_str();
+	c.model_config.transducer.joiner = joiner.c_str();
+	c.model_config.tokens_buf = tokens.c_str();
+	c.model_config.tokens_buf_size = static_cast<int32_t>(tokens.size());
+	c.model_config.num_threads = 1;
+	c.model_config.provider = "cpu";
+	c.model_config.debug = 0;
+	c.max_active_paths = 4;
+	c.num_trailing_blanks = 1;
+	c.keywords_score = config.score;
+	c.keywords_threshold = config.threshold;
+	c.keywords_buf = config.keywords.c_str();
+	c.keywords_buf_size = static_cast<int32_t>(config.keywords.size());
 
-		s->stages_[i].spotter = SherpaOnnxCreateKeywordSpotter(&c);
-		if (!s->stages_[i].spotter) {
-			*error = "the speech model could not be loaded";
-			return nullptr;
-		}
-		s->stages_[i].stream = SherpaOnnxCreateKeywordStream(s->stages_[i].spotter);
-		if (!s->stages_[i].stream) {
-			*error = "the keyword stream could not be made";
-			return nullptr;
-		}
+	std::unique_ptr<Spotter> s(new Spotter());
+	s->spotter_ = SherpaOnnxCreateKeywordSpotter(&c);
+	if (!s->spotter_) {
+		*error = "the speech model could not be loaded";
+		return nullptr;
+	}
+	s->stream_ = SherpaOnnxCreateKeywordStream(s->spotter_);
+	if (!s->stream_) {
+		*error = "the keyword stream could not be made";
+		return nullptr;
 	}
 	return s;
 }
 
 Spotter::~Spotter()
 {
-	for (Stage &st : stages_) {
-		if (st.stream) {
-			SherpaOnnxDestroyOnlineStream(st.stream);
-		}
-		if (st.spotter) {
-			SherpaOnnxDestroyKeywordSpotter(st.spotter);
-		}
+	if (stream_) {
+		SherpaOnnxDestroyOnlineStream(stream_);
+	}
+	if (spotter_) {
+		SherpaOnnxDestroyKeywordSpotter(spotter_);
 	}
 }
 
@@ -208,12 +201,10 @@ void Spotter::accept(int sampleRate, const float *samples, std::size_t count, st
 	rate_ = sampleRate;
 	while (count > 0) {
 		const std::size_t n = count > kMaxChunk ? kMaxChunk : count;
-		for (Stage &st : stages_) {
-			SherpaOnnxOnlineStreamAcceptWaveform(st.stream, sampleRate, samples, static_cast<int32_t>(n));
-			decode(st, hits);
-		}
+		SherpaOnnxOnlineStreamAcceptWaveform(stream_, sampleRate, samples, static_cast<int32_t>(n));
 		samples += n;
 		count -= n;
+		decode(hits);
 	}
 }
 
@@ -221,22 +212,19 @@ void Spotter::finish(std::vector<std::string> *hits)
 {
 	const int rate = rate_ != 0 ? rate_ : kSpotterSampleRate; // the rate the stream was given, see accept()
 	const std::vector<float> silence(static_cast<std::size_t>(rate) * 6 / 10, 0.0f); // 0.6 s
-	for (Stage &st : stages_) {
-		SherpaOnnxOnlineStreamAcceptWaveform(st.stream, rate, silence.data(),
-						     static_cast<int32_t>(silence.size()));
-		SherpaOnnxOnlineStreamInputFinished(st.stream);
-		decode(st, hits);
-	}
+	SherpaOnnxOnlineStreamAcceptWaveform(stream_, rate, silence.data(), static_cast<int32_t>(silence.size()));
+	SherpaOnnxOnlineStreamInputFinished(stream_);
+	decode(hits);
 }
 
-void Spotter::decode(Stage &st, std::vector<std::string> *hits)
+void Spotter::decode(std::vector<std::string> *hits)
 {
-	while (SherpaOnnxIsKeywordStreamReady(st.spotter, st.stream)) {
-		SherpaOnnxDecodeKeywordStream(st.spotter, st.stream);
-		const SherpaOnnxKeywordResult *r = SherpaOnnxGetKeywordResult(st.spotter, st.stream);
+	while (SherpaOnnxIsKeywordStreamReady(spotter_, stream_)) {
+		SherpaOnnxDecodeKeywordStream(spotter_, stream_);
+		const SherpaOnnxKeywordResult *r = SherpaOnnxGetKeywordResult(spotter_, stream_);
 		if (r && r->keyword && r->keyword[0] != '\0') {
 			hits->push_back(r->keyword);
-			SherpaOnnxResetKeywordStream(st.spotter, st.stream);
+			SherpaOnnxResetKeywordStream(spotter_, stream_);
 		}
 		if (r) {
 			SherpaOnnxDestroyKeywordResult(r);

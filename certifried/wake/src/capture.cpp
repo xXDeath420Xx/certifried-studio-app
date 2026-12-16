@@ -121,21 +121,18 @@ struct Session {
 	IMMDeviceEnumerator *enumerator = nullptr;
 	HANDLE stop = nullptr;
 	Spotter *spotter = nullptr;
-	LeadArm *arm = nullptr; // the two-stage decision: which hits open the Studio
 	const CaptureEvents *events = nullptr;
 	std::wstring chosenId;
 	bool probeChosen = false;   // the default stands in for the chosen endpoint, which was missing
 	bool followDefault = false; // wake.json says "default": reopen when Windows' default changes
 };
 
-void feed(Spotter &spotter, LeadArm &arm, const float *samples, std::size_t frames, const CaptureEvents &events)
+void feed(Spotter &spotter, const float *samples, std::size_t frames, const CaptureEvents &events)
 {
 	std::vector<std::string> hits;
 	spotter.accept(kSpotterSampleRate, samples, frames, &hits);
-	for (const std::string &h : hits) {
-		if (arm.onKeyword(h, static_cast<std::int64_t>(GetTickCount64()))) {
-			events.onHit();
-		}
+	for (std::size_t i = 0; i < hits.size(); ++i) {
+		events.onHit();
 	}
 }
 
@@ -225,10 +222,9 @@ Outcome captureFrom(IMMDevice *device, const Session &s)
 				lastAudio = GetTickCount64();
 				if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) || !data) {
 					zeros.assign(frames, 0.0f);
-					feed(*s.spotter, *s.arm, zeros.data(), frames, *s.events);
+					feed(*s.spotter, zeros.data(), frames, *s.events);
 				} else {
-					feed(*s.spotter, *s.arm, reinterpret_cast<const float *>(data), frames,
-					     *s.events);
+					feed(*s.spotter, reinterpret_cast<const float *>(data), frames, *s.events);
 				}
 			}
 			capture->ReleaseBuffer(frames);
@@ -316,7 +312,6 @@ void Capture::run(std::string endpointId, SpotterConfig spotterConfig, CaptureEv
 	const std::wstring chosenId = endpointId == kDefaultEndpoint ? std::wstring() : toWide(endpointId);
 	const bool chosenIsDefault = chosenId.empty();
 	CaptureRules rules(chosenIsDefault);
-	LeadArm arm(spotterConfig.leadWindowMs);
 	int atMax = 0;
 
 	for (;;) {
@@ -337,7 +332,6 @@ void Capture::run(std::string endpointId, SpotterConfig spotterConfig, CaptureEv
 				s.enumerator = enumerator.Get();
 				s.stop = stopEvent_;
 				s.spotter = spotter.get();
-				s.arm = &arm;
 				s.events = &events;
 				s.chosenId = chosenId;
 				s.probeChosen = rules.probeChosen();

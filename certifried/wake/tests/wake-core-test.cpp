@@ -127,43 +127,25 @@ void bpe_rejects()
 	}
 }
 
-// The four Full phrases, the lead word alone and the four phrases alone (two-stage spotting, ruling R15).
 void keywords_four_phrases(const BpeVocab &v)
 {
 	const Keywords k = buildKeywords(v, "computer", 0.25f);
 	CHECK(k.leadUsed == "computer");
 	CHECK(!k.fellBack);
-	const std::vector<std::string> wantFull = {
+	const auto got = lines(k.text);
+	const std::vector<std::string> want = {
 		WS "COMP U TER " WS "O P EN " WS "THE " WS "ST U DI O #0.25 @computer_open_the_studio",
 		WS "COMP U TER " WS "O P EN " WS "ST U DI O #0.25 @computer_open_studio",
 		WS "COMP U TER " WS "START " WS "THE " WS "ST U DI O #0.25 @computer_start_the_studio",
 		WS "COMP U TER " WS "LA UN CH " WS "THE " WS "ST U DI O #0.25 @computer_launch_the_studio",
 	};
-	const std::vector<std::string> wantStaged = {
-		WS "COMP U TER #0.25 @lead.computer",
-		WS "O P EN " WS "THE " WS "ST U DI O #0.25 @tail.open_the_studio",
-		WS "O P EN " WS "ST U DI O #0.25 @tail.open_studio",
-		WS "START " WS "THE " WS "ST U DI O #0.25 @tail.start_the_studio",
-		WS "LA UN CH " WS "THE " WS "ST U DI O #0.25 @tail.launch_the_studio",
-	};
-	CHECK(lines(k.text) == wantFull);
-	CHECK(lines(k.staged) == wantStaged);
-	// a trailing empty line would be an empty keyword
-	CHECK(!k.text.empty() && k.text.back() != '\n');
-	CHECK(!k.staged.empty() && k.staged.back() != '\n');
+	CHECK(got == want);
+	CHECK(!k.text.empty() && k.text.back() != '\n'); // a trailing empty line would be an empty keyword
 
 	// The threshold is written exactly as sherpa-onnx reads it back.
 	const Keywords k3 = buildKeywords(v, "computer", 0.3f);
 	CHECK(lines(k3.text).size() == 4);
-	CHECK(lines(k3.staged).size() == 5);
 	CHECK(k3.text.find(" #0.3 @computer_open_the_studio") != std::string::npos);
-
-	// Each kind of line has its own threshold.
-	const Keywords kinds = buildKeywords(v, "computer", KeywordThresholds{0.4f, 0.55f, 0.3f});
-	CHECK(lines(kinds.text)[0] == WS "COMP U TER " WS "O P EN " WS "THE " WS
-					 "ST U DI O #0.4 @computer_open_the_studio");
-	CHECK(lines(kinds.staged)[0] == WS "COMP U TER #0.55 @lead.computer");
-	CHECK(lines(kinds.staged)[4] == WS "LA UN CH " WS "THE " WS "ST U DI O #0.3 @tail.launch_the_studio");
 
 	// Other lead words: trimmed, case kept for the alias, upper-cased for the model; up to 3 words.
 	const Keywords j = buildKeywords(v, "  Jarvis \t", 0.25f);
@@ -171,15 +153,12 @@ void keywords_four_phrases(const BpeVocab &v)
 	CHECK(!j.fellBack);
 	CHECK(lines(j.text).size() == 4);
 	CHECK(lines(j.text)[0] == WS "JA R VI S " WS "O P EN " WS "THE " WS "ST U DI O #0.25 @Jarvis_open_the_studio");
-	CHECK(lines(j.staged)[0] == WS "JA R VI S #0.25 @lead.Jarvis");
-	CHECK(lines(j.staged)[1] == wantStaged[1]); // the phrases alone do not depend on the lead word
 
 	const Keywords h = buildKeywords(v, "hey  jarvis", 0.25f);
 	CHECK(h.leadUsed == "hey jarvis");
 	CHECK(!h.fellBack);
 	CHECK(lines(h.text).size() == 4);
 	CHECK(lines(h.text)[1] == WS "HE Y " WS "JA R VI S " WS "O P EN " WS "ST U DI O #0.25 @hey_jarvis_open_studio");
-	CHECK(lines(h.staged)[0] == WS "HE Y " WS "JA R VI S #0.25 @lead.hey_jarvis");
 
 	const Keywords three = buildKeywords(v, "okay hey computer", 0.25f);
 	CHECK(three.leadUsed == "okay hey computer");
@@ -197,8 +176,7 @@ void keywords_four_phrases(const BpeVocab &v)
 
 void unencodable_lead_falls_back(const BpeVocab &v)
 {
-	const Keywords computerK = buildKeywords(v, "computer", 0.25f);
-	const std::string computer = computerK.text;
+	const std::string computer = buildKeywords(v, "computer", 0.25f).text;
 	const std::vector<std::string> bad = {
 		"\xC3\xA9\xF0\x9F\x98\x80",                                                 // "é😀"
 		"",                                                                         // empty
@@ -215,7 +193,6 @@ void unencodable_lead_falls_back(const BpeVocab &v)
 		CHECK(k.leadUsed == "computer");
 		CHECK(k.fellBack);
 		CHECK(k.text == computer);
-		CHECK(k.staged == computerK.staged);
 	}
 
 	// A vocabulary that cannot even spell "computer": no keywords at all.
@@ -224,121 +201,7 @@ void unencodable_lead_falls_back(const BpeVocab &v)
 	if (tiny) {
 		const Keywords k = buildKeywords(*tiny, "a", 0.25f);
 		CHECK(k.text.empty());
-		CHECK(k.staged.empty()); // R8: nothing to listen for at all
 		CHECK(k.fellBack);
-	}
-}
-
-void keyword_kinds()
-{
-	CHECK(keywordKind("computer_open_the_studio") == KeywordKind::Full);
-	CHECK(keywordKind("hey_jarvis_launch_the_studio") == KeywordKind::Full);
-	CHECK(keywordKind("lead_open_the_studio") == KeywordKind::Full); // a lead word "lead" is still Full
-	CHECK(keywordKind("lead.computer") == KeywordKind::Lead);
-	CHECK(keywordKind("lead.hey_jarvis") == KeywordKind::Lead);
-	CHECK(keywordKind("tail.open_the_studio") == KeywordKind::Tail);
-	CHECK(keywordKind("") == KeywordKind::Unknown);
-	CHECK(keywordKind("lead.") == KeywordKind::Unknown);
-	CHECK(keywordKind("tail.") == KeywordKind::Unknown);
-	CHECK(keywordKind("other.thing") == KeywordKind::Unknown);
-}
-
-// LeadArm (ruling R15): a phrase alone opens the Studio only within the window after the lead word alone.
-void lead_arm_two_stage()
-{
-	const std::int64_t t0 = 1000000;
-	using Fire = std::optional<std::string>;
-
-	// Phrase within the window fires, named as the full phrase.
-	{
-		LeadArm a(3000);
-		CHECK(a.onKeyword("lead.computer", t0) == Fire());
-		CHECK(a.onKeyword("tail.open_the_studio", t0 + 2500) == Fire("computer_open_the_studio"));
-	}
-	// Exactly at the window's end still fires; 1 ms after does not.
-	{
-		LeadArm a(3000);
-		a.onKeyword("lead.computer", t0);
-		CHECK(a.onKeyword("tail.start_the_studio", t0 + 3000) == Fire("computer_start_the_studio"));
-		LeadArm b(3000);
-		b.onKeyword("lead.computer", t0);
-		CHECK(b.onKeyword("tail.start_the_studio", t0 + 3001) == Fire());
-	}
-	// Phrase after the window does not fire.
-	{
-		LeadArm a(3000);
-		a.onKeyword("lead.computer", t0);
-		CHECK(a.onKeyword("tail.open_the_studio", t0 + 9000) == Fire());
-	}
-	// Phrase alone (no lead word) never fires, at any time.
-	{
-		LeadArm a(3000);
-		for (std::int64_t t = 0; t < 60000; t += 500) {
-			CHECK(a.onKeyword("tail.open_the_studio", t0 + t) == Fire());
-			CHECK(a.onKeyword("tail.open_studio", t0 + t) == Fire());
-		}
-	}
-	// Lead word alone never fires, however often.
-	{
-		LeadArm a(3000);
-		for (std::int64_t t = 0; t < 60000; t += 700) {
-			CHECK(a.onKeyword("lead.computer", t0 + t) == Fire());
-		}
-	}
-	// Two phrases after one lead word: one fire.
-	{
-		LeadArm a(3000);
-		a.onKeyword("lead.computer", t0);
-		CHECK(a.onKeyword("tail.open_the_studio", t0 + 1000) == Fire("computer_open_the_studio"));
-		CHECK(a.onKeyword("tail.open_the_studio", t0 + 1500) == Fire());
-		CHECK(a.onKeyword("tail.open_the_studio", t0 + 3900) == Fire());
-		// A fresh lead word arms again.
-		a.onKeyword("lead.computer", t0 + 4000);
-		CHECK(a.onKeyword("tail.launch_the_studio", t0 + 4600) == Fire("computer_launch_the_studio"));
-	}
-	// The full phrase still fires, armed or not, and uses an arm up.
-	{
-		LeadArm a(3000);
-		CHECK(a.onKeyword("computer_open_the_studio", t0) == Fire("computer_open_the_studio"));
-		a.onKeyword("lead.computer", t0 + 5000);
-		CHECK(a.onKeyword("computer_open_studio", t0 + 6000) == Fire("computer_open_studio"));
-		CHECK(a.onKeyword("tail.open_studio", t0 + 6300) == Fire());
-	}
-	// One phrase heard by both stages fires once, whichever stage reports first.
-	{
-		LeadArm a(3000);
-		a.onKeyword("lead.computer", t0);
-		CHECK(a.onKeyword("computer_open_the_studio", t0 + 1600) == Fire("computer_open_the_studio"));
-		CHECK(a.onKeyword("tail.open_the_studio", t0 + 1600) == Fire());
-		LeadArm b(3000);
-		b.onKeyword("lead.computer", t0);
-		CHECK(b.onKeyword("tail.open_the_studio", t0 + 1600) == Fire("computer_open_the_studio"));
-		CHECK(b.onKeyword("computer_open_the_studio", t0 + 1700) == Fire());
-		// A second saying 2 s or more later is a new phrase (the listener's 15 s cooldown then decides).
-		CHECK(b.onKeyword("computer_open_the_studio", t0 + 1600 + kSamePhraseMs) ==
-		      Fire("computer_open_the_studio"));
-	}
-	// A later lead word re-arms from its own time (and its own alias).
-	{
-		LeadArm a(3000);
-		a.onKeyword("lead.computer", t0);
-		a.onKeyword("lead.hey_jarvis", t0 + 2500);
-		CHECK(a.onKeyword("tail.open_the_studio", t0 + 5000) == Fire("hey_jarvis_open_the_studio"));
-	}
-	// Unknown aliases and a clock that went back do nothing.
-	{
-		LeadArm a(3000);
-		CHECK(a.onKeyword("", t0) == Fire());
-		CHECK(a.onKeyword("other.thing", t0) == Fire());
-		a.onKeyword("lead.computer", t0);
-		CHECK(a.onKeyword("tail.open_the_studio", t0 - 10) == Fire());
-	}
-	// The default window.
-	{
-		LeadArm a;
-		a.onKeyword("lead.computer", t0);
-		CHECK(a.onKeyword("tail.open_the_studio", t0 + kDefaultLeadWindowMs) ==
-		      Fire("computer_open_the_studio"));
 	}
 }
 
@@ -460,10 +323,6 @@ int main()
 	}
 	std::printf("bpe_rejects\n");
 	bpe_rejects();
-	std::printf("keyword_kinds\n");
-	keyword_kinds();
-	std::printf("lead_arm_two_stage\n");
-	lead_arm_two_stage();
 	std::printf("wake_file_lenient\n");
 	wake_file_lenient();
 	std::printf("should_listen_truth_table\n");

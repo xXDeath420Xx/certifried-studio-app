@@ -82,7 +82,6 @@ Options parseOptions(const std::vector<std::string> &args)
 {
 	Options o;
 	bool sawFile = false, sawModel = false, sawThreshold = false, sawScore = false;
-	bool sawLeadThreshold = false, sawTailThreshold = false, sawWindow = false;
 	auto fail = [&o](std::string why) {
 		o.error = std::move(why);
 		return o;
@@ -96,15 +95,7 @@ Options parseOptions(const std::vector<std::string> &args)
 			o.dryRun = true;
 			continue;
 		}
-		if (a == "--verbose") {
-			if (o.verbose) {
-				return fail("--verbose is given twice");
-			}
-			o.verbose = true;
-			continue;
-		}
 		const bool takesValue = a == "--file" || a == "--model" || a == "--lead" || a == "--threshold" ||
-					a == "--lead-threshold" || a == "--tail-threshold" || a == "--window" ||
 					a == "--score";
 		if (!takesValue) {
 			return fail("unknown argument: " + a);
@@ -139,21 +130,6 @@ Options parseOptions(const std::vector<std::string> &args)
 			}
 			sawThreshold = true;
 			o.threshold = *v;
-		} else if (a == "--lead-threshold" || a == "--tail-threshold") {
-			const bool lead = a == "--lead-threshold";
-			const auto v = parseFloat(value);
-			if ((lead ? sawLeadThreshold : sawTailThreshold) || !v || *v <= 0.0f || *v >= 1.0f) {
-				return fail(a + " needs one number between 0 and 1 (not included), got " + value);
-			}
-			(lead ? sawLeadThreshold : sawTailThreshold) = true;
-			(lead ? o.leadThreshold : o.tailThreshold) = *v;
-		} else if (a == "--window") {
-			const auto v = parseFloat(value);
-			if (sawWindow || !v || *v <= 0.0f || *v > 10.0f) {
-				return fail("--window needs a number of seconds above 0, at most 10, got " + value);
-			}
-			sawWindow = true;
-			o.windowMs = static_cast<std::int64_t>(std::lround(*v * 1000.0f));
 		} else {
 			const auto v = parseFloat(value);
 			if (sawScore || !v || *v <= 0.0f || *v > 10.0f) {
@@ -165,9 +141,6 @@ Options parseOptions(const std::vector<std::string> &args)
 	}
 	if (o.mode == RunMode::File && o.dryRun) {
 		return fail("--dry-run is for listening; --file never starts anything");
-	}
-	if (o.mode != RunMode::File && o.verbose) {
-		return fail("--verbose is for --file");
 	}
 	return o;
 }
