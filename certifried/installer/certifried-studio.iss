@@ -12,7 +12,7 @@
 ;     quits at once (build rule U01); renames studio-engine and veyra-headless aside instead of deleting them, and puts
 ;     them back if the install stops part-way (update-guard.iss, 2026-12-14);
 ;   - wake-to-open Task 6b: right after taking that mutex, before the wait above, makes the wake listener
-;     (bin\64bit\certifried-wake.exe) of the install folder quit (asked first, ended only if it does not); after the
+;     (bin\64bit\wake\certifried-wake.exe) of the install folder quit (asked first, ended only if it does not); after the
 ;     install, or when Setup stops after that, starts it again as the original user if its switch (the HKCU Run value
 ;     "CertiFried Studio wake") is on; the uninstaller quits it and removes that Run value (update-guard.iss);
 ;   - before installing, backs up %APPDATA%\certifried-studio-app to its backups\ folder (newest 5 kept),
@@ -614,13 +614,14 @@ begin
   while not AppWaitForExit(AppDir, MainExe, StillRunning, MainExeRunning) do begin
     if not WizardSilent then
       if MsgBox('CertiFried Studio is still running or still closing (' + StillRunning + ').' + #13#10#13#10 +
-         'Close CertiFried Studio, then click Retry. Cancel stops Setup without changing anything.',
+         'Quit CertiFried Studio (File > Exit, or Exit in the tray icon''s menu), then click Retry. Cancel stops ' +
+         'Setup without changing anything.',
          mbError, MB_RETRYCANCEL) = IDRETRY then begin
         Log('CertiFried: the user chose to wait again');
         Continue;
       end;
     Result := 'CertiFried Studio is still running (' + StillRunning + '), so Setup stopped without changing ' +
-      'anything. Close CertiFried Studio and run Setup again.';
+      'anything. Quit CertiFried Studio (File > Exit, or Exit in the tray icon''s menu) and run Setup again.';
     Log('CertiFried: update stopped: the app''s processes did not exit within ' + IntToStr(AppWaitTimeoutMs div 1000) +
       ' s; nothing was changed');
     Log(BackupFailedLogMarker);
@@ -1181,7 +1182,8 @@ begin
       Log(BackupFailedLogMarker);
       SuppressibleMsgBox('Setup could not back up your CertiFried Studio settings (' + SettingsDir + '), ' +
         'so it stopped without changing anything.' + #13#10#13#10 +
-        'Close CertiFried Studio and any program that may be using that folder, then run Setup again. ' +
+        'Quit CertiFried Studio (File > Exit, or Exit in the tray icon''s menu) and close any program that may be ' +
+        'using that folder, then run Setup again. ' +
         'The details are in the Setup log.', mbError, MB_OK, IDOK);
       if RelaunchRequested then
         RelaunchApp;
@@ -1192,7 +1194,8 @@ begin
       (without its marker: the updater then says only that the update did not finish). }
     if not UpdateGuardSetAsideFolders(ExpandConstant('{app}')) then begin
       SuppressibleMsgBox('Setup could not replace a folder of CertiFried Studio, so it stopped without changing ' +
-        'anything. Close CertiFried Studio, then run Setup again. The details are in the Setup log.',
+        'anything. Quit CertiFried Studio (File > Exit, or Exit in the tray icon''s menu), then run Setup again. ' +
+        'The details are in the Setup log.',
         mbError, MB_OK, IDOK);
       if RelaunchRequested then
         RelaunchApp;
@@ -1416,7 +1419,7 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then begin
-    { Before any file is removed: the wake listener quits (it runs from bin\64bit), and stops starting at sign-in. }
+    { Before any file is removed: the wake listener quits (it runs from bin\64bit\wake), and stops starting at sign-in. }
     UpdateGuardWakeUninstall(RemoveBackslash(ExpandConstant('{app}')));
     UnregisterVirtualCamIfOurs;
     RemoveOurLoginItemAndLinks;

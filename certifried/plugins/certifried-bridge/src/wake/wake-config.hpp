@@ -10,7 +10,10 @@
 //
 // leadWord is Studio's voice.pc.leadWord, read read-only from the engine's settings.json (plan ruling P5; the bridge
 // never writes that file). endpointId is the Windows endpoint of the OBS source Studio's voice listens to, when that
-// source is a wasapi_input_capture; "default" (the Windows default recording device) otherwise.
+// source is a wasapi_input_capture: its device id, or "communications" when the source follows OBS's "Default" (OBS
+// opens Windows' default COMMUNICATIONS recording device for it, win-wasapi.cpp InitDevice: eCapture, eCommunications),
+// so the listener hears the very mic Studio's voice does; "default" (Windows' default recording device, eConsole)
+// otherwise.
 //
 // The switch (wake-switch.hpp) is one value under HKCU\Software\Microsoft\Windows\CurrentVersion\Run (plan ruling P3).
 //
@@ -32,12 +35,15 @@ inline constexpr const wchar_t *kWakeWindowClass = cf_wake_names::kWindowClass; 
 inline constexpr const wchar_t *kWakeMutex = cf_wake_names::kMutex;             // held while it runs
 inline constexpr char kWakeMenuText[] = "Open the Studio by voice when it's closed"; // Tools > CertiFried Studio
 inline constexpr char kWakeDefaultLeadWord[] = "computer";
+// Windows' default recording device (eConsole), and its default communications device (eCommunications).
 inline constexpr char kWakeDefaultEndpoint[] = "default";
+inline constexpr char kWakeCommunicationsEndpoint[] = "communications";
 // The engine's settings.json is a few tens of KB; anything above this is not read.
 inline constexpr std::size_t kEngineSettingsMaxBytes = 8 * 1024 * 1024;
 
-// The Windows endpoint an OBS source listens to: settings["device_id"] for a wasapi_input_capture when it is a
-// non-empty string (an endpoint id, or OBS's own "default"); "default" for anything else.
+// The Windows endpoint an OBS source listens to, for wake.json: settings["device_id"] for a wasapi_input_capture when it
+// is a non-empty endpoint id; "communications" when it is OBS's own "default" (OBS opens the default communications
+// device for it); "default" for anything else.
 std::string wakeEndpointFromSource(const std::string &sourceKind, const nlohmann::json &settings);
 
 // Studio's voice.pc.leadWord, trimmed of white space; "computer" when it is missing, empty or not a string.
@@ -62,7 +68,7 @@ nlohmann::json makeWakeJson(const std::string &leadWord, const std::string &endp
 // error (logged by the caller); never throws. Safe from any thread (one write at a time).
 bool writeWakeJsonAtomic(const std::filesystem::path &file, const nlohmann::json &j);
 
-// <appDir>\bin\64bit\certifried-wake.exe.
+// <appDir>\bin\64bit\wake\certifried-wake.exe (cf_wake_names::kListenerInApp).
 std::filesystem::path wakeExePath(const std::filesystem::path &appDir);
 
 // The Run value's data: the listener's path in double quotes (it may hold spaces, as Program Files does).

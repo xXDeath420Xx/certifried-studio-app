@@ -1,7 +1,10 @@
 #include "updater.hpp"
 #include "detached-start.hpp"
+#include "quit-words.hpp"
 
+#include <obs-frontend-api.h>
 #include <obs-module.h>
+#include <util/config-file.h>
 
 #include <QDateTime>
 #include <QDir>
@@ -29,6 +32,13 @@
 namespace cf {
 
 namespace fs = std::filesystem;
+
+bool closeHidesToTrayNow()
+{
+	config_t *cfg = obs_frontend_get_user_config();
+	return cfg && closeHidesToTray(config_get_bool(cfg, "BasicWindow", "CfCloseToTray"),
+				       config_get_bool(cfg, "BasicWindow", "SysTrayEnabled"));
+}
 
 namespace {
 
@@ -494,7 +504,7 @@ void Updater::setElectronRetireAnswer(RetireAnswer answer)
 {
 	settings_.electronRetire = answer;
 	saveSettings();
-	blog(LOG_INFO, "[certifried-bridge] older CertiFried Studio: answered \"%s\"", retireAnswerName(answer));
+	blog(LOG_INFO, "[certifried-bridge] Electron CertiFried Studio: answered \"%s\"", retireAnswerName(answer));
 }
 
 void Updater::checkNow()
@@ -734,8 +744,9 @@ void Updater::finalizeDownload(const ReleaseInfo &release, const QString &partPa
 
 QString Updater::readyText(const CfVersion &version) const
 {
-	QString text = QStringLiteral("Update %1 is ready. It installs when you close the app, and the app restarts.")
-			       .arg(qversion(version));
+	QString text =
+		QStringLiteral("Update %1 is ready. It installs %2, and the app restarts.")
+			.arg(qversion(version), QString::fromStdString(whenItQuits(closeHidesToTrayNow(), "the app")));
 	if (allUsers_) {
 		// Task 3.4: said before it happens, so the prompt at exit is no surprise.
 		text += QStringLiteral(" CertiFried Studio is installed for all users, so Windows will ask for "
@@ -827,8 +838,9 @@ void Updater::requestRollback()
 		}
 		saveSettings();
 		discardPending();
-		setStatus(QStringLiteral("Rollback to %1 runs when you close the app, and the app restarts.")
-				  .arg(qversion(version)));
+		setStatus(QStringLiteral("Rollback to %1 runs %2, and the app restarts.")
+				  .arg(qversion(version),
+				       QString::fromStdString(whenItQuits(closeHidesToTrayNow(), "the app"))));
 	});
 }
 

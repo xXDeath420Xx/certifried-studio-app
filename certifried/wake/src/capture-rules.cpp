@@ -1,5 +1,7 @@
 #include "capture-rules.hpp"
 
+#include "wake-core.hpp"
+
 #include <algorithm>
 
 namespace cfwake {
@@ -20,6 +22,17 @@ std::int64_t backoffMs(int step)
 }
 
 } // namespace
+
+EndpointChoice endpointChoice(const std::string &endpointId)
+{
+	EndpointChoice c;
+	if (endpointId == kCommunicationsEndpoint) {
+		c.role = DefaultRole::Communications;
+	} else if (!endpointId.empty() && endpointId != kDefaultEndpoint) {
+		c.named = true;
+	}
+	return c;
+}
 
 CaptureRules::CaptureRules(bool chosenIsDefault)
 	: chosenIsDefault_(chosenIsDefault),

@@ -87,12 +87,20 @@ export function checkOutDir(out, protect, dirState) {
 
 // ---------------------------------------------------------------- the wake listener (wake-to-open Task 6b)
 
-// Where certifried-wake.exe and what it loads go in the package (certifried/wake/CMakeLists.txt installs them there).
-const WAKE_BIN = 'bin/64bit';
+// Where certifried-wake.exe and what it loads go in the package (certifried/wake/CMakeLists.txt installs them there):
+// the listener's own folder (ruling R17, certifried/shared/wake-names.hpp kListenerInApp), so none of its DLLs sits next
+// to certifried-studio.exe in bin/64bit, where the app or a plugin could load them by name.
+const WAKE_BIN = 'bin/64bit/wake';
 const WAKE_MODEL = `${WAKE_BIN}/wake-model`;
 // Ruling R12: the licence texts of sherpa-onnx (Apache-2.0, also the model's) and onnxruntime (MIT, and its notices),
 // committed in certifried/wake/licenses and pinned in sherpa-pin.json "licenses".
 const WAKE_LICENSES = `${WAKE_BIN}/wake-licenses`;
+// The listener's .pdb may be packaged too (the installer leaves every .pdb out).
+const WAKE_PDB = `${WAKE_BIN}/certifried-wake.pdb`;
+// Never in bin/64bit itself, next to certifried-studio.exe (R17): the listener's files and the DLL it never loads.
+const APP_BIN = 'bin/64bit';
+const NOT_BESIDE_APP = ['certifried-wake.exe', 'certifried-wake.pdb', 'sherpa-onnx-c-api.dll', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll'].map((n) => `${APP_BIN}/${n}`);
+const NOT_BESIDE_APP_DIRS = ['wake-model', 'wake-licenses'].map((n) => `${APP_BIN}/${n}/`);
 // The runtime DLLs it loads: certifried-wake.exe imports sherpa-onnx-c-api.dll, which imports onnxruntime.dll.
 // onnxruntime_providers_shared.dll is only loaded for a shared execution provider (CUDA, TensorRT, ...); the listener
 // uses the CPU provider, so it is not shipped (Task 6b report: dumpbin /dependents, and a --file run without it).
@@ -125,8 +133,9 @@ export function wakeExpectedFiles(pin) {
 }
 
 // Errors for the packaged wake files: `files` lists every packaged path, `digests` maps package path -> sha256 of the
-// packaged file. Every expected file must be there with its pinned digest, wake-model\ and wake-licenses\ must hold
-// nothing else, and the DLL the listener never loads must not be shipped. [] when all is well.
+// packaged file. Every expected file must be there with its pinned digest; the listener's folder (with wake-model\ and
+// wake-licenses\) must hold nothing else but its .pdb; the DLL the listener never loads must not be shipped; and none
+// of the listener's files may be in bin\64bit next to certifried-studio.exe (R17). [] when all is well.
 export function checkWakeFiles(files, digests, pin) {
   const errors = [];
   const expected = wakeExpectedFiles(pin);
@@ -137,8 +146,12 @@ export function checkWakeFiles(files, digests, pin) {
   }
   for (const p of files) {
     if (p.startsWith(`${WAKE_MODEL}/`) && !expected.has(p)) errors.push(`wake-model holds a file the listener does not use: ${p}`);
-    if (p.startsWith(`${WAKE_LICENSES}/`) && !expected.has(p)) errors.push(`wake-licenses holds a file that is not pinned: ${p}`);
+    else if (p.startsWith(`${WAKE_LICENSES}/`) && !expected.has(p)) errors.push(`wake-licenses holds a file that is not pinned: ${p}`);
+    else if (p === `${WAKE_BIN}/onnxruntime_providers_shared.dll`) errors.push(`not needed by the wake listener, must not be shipped: ${p}`);
+    else if (p.startsWith(`${WAKE_BIN}/`) && !expected.has(p) && p !== WAKE_PDB) errors.push(`the wake listener's folder holds a file it does not use: ${p}`);
+    if (NOT_BESIDE_APP.includes(p) || NOT_BESIDE_APP_DIRS.some((d) => p.startsWith(d))) {
+      errors.push(`must not be shipped in ${APP_BIN} next to certifried-studio.exe (the wake listener's files go in ${WAKE_BIN}): ${p}`);
+    }
   }
-  if (have.has(`${WAKE_BIN}/onnxruntime_providers_shared.dll`)) errors.push(`not needed by the wake listener, must not be shipped: ${WAKE_BIN}/onnxruntime_providers_shared.dll`);
   return errors;
 }

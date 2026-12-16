@@ -26,7 +26,8 @@ namespace {
 constexpr REFERENCE_TIME kBufferHns = 2000000;
 // An open mic that delivers nothing at all for this long is treated as lost (shared-mode capture sends silence too).
 constexpr ULONGLONG kNoAudioMs = 15000;
-// While on the default device because wake.json says "default", look this often whether Windows' default changed.
+// While on the default device because wake.json says "default" or "communications", look this often whether that
+// Windows default changed.
 constexpr ULONGLONG kDefaultCheckMs = 5000;
 
 enum class End { Stopped, Failed, ChosenBack, DefaultChanged };
@@ -87,11 +88,19 @@ std::wstring nameOf(IMMDevice *device)
 	return name.empty() ? std::wstring(L"(unnamed mic)") : name;
 }
 
-HRESULT findDevice(IMMDeviceEnumerator *e, CaptureDevice which, const std::wstring &chosenId, ComPtr<IMMDevice> *out)
+ERole roleOf(DefaultRole role)
+{
+	return role == DefaultRole::Communications ? eCommunications : eConsole;
+}
+
+// `role`: which Windows default "Default" is (endpointChoice: "communications" is the one OBS opens for a mic set to
+// "Default", so the mic Studio's voice hears).
+HRESULT findDevice(IMMDeviceEnumerator *e, CaptureDevice which, const std::wstring &chosenId, DefaultRole role,
+		   ComPtr<IMMDevice> *out)
 {
 	out->Reset();
 	if (which == CaptureDevice::Default) {
-		return e->GetDefaultAudioEndpoint(eCapture, eConsole, out->ReleaseAndGetAddressOf());
+		return e->GetDefaultAudioEndpoint(eCapture, roleOf(role), out->ReleaseAndGetAddressOf());
 	}
 	HRESULT hr = e->GetDevice(chosenId.c_str(), out->ReleaseAndGetAddressOf());
 	if (FAILED(hr)) {
@@ -108,13 +117,13 @@ HRESULT findDevice(IMMDeviceEnumerator *e, CaptureDevice which, const std::wstri
 bool chosenPresent(IMMDeviceEnumerator *e, const std::wstring &chosenId)
 {
 	ComPtr<IMMDevice> d;
-	return SUCCEEDED(findDevice(e, CaptureDevice::Chosen, chosenId, &d));
+	return SUCCEEDED(findDevice(e, CaptureDevice::Chosen, chosenId, DefaultRole::Console, &d));
 }
 
-std::wstring defaultId(IMMDeviceEnumerator *e)
+std::wstring defaultId(IMMDeviceEnumerator *e, DefaultRole role)
 {
 	ComPtr<IMMDevice> d;
-	return SUCCEEDED(findDevice(e, CaptureDevice::Default, {}, &d)) ? idOf(d.Get()) : std::wstring();
+	return SUCCEEDED(findDevice(e, CaptureDevice::Default, {}, role, &d)) ? idOf(d.Get()) : std::wstring();
 }
 
 struct Session {
@@ -123,8 +132,9 @@ struct Session {
 	Spotter *spotter = nullptr;
 	const CaptureEvents *events = nullptr;
 	std::wstring chosenId;
-	bool probeChosen = false;   // the default stands in for the chosen endpoint, which was missing
-	bool followDefault = false; // wake.json says "default": reopen when Windows' default changes
+	DefaultRole role = DefaultRole::Console; // which Windows default "the default mic" is
+	bool probeChosen = false;                // the default stands in for the chosen endpoint, which was missing
+	bool followDefault = false; // wake.json names no endpoint: reopen when that Windows default changes
 };
 
 void feed(Spotter &spotter, const float *samples, std::size_t frames, const CaptureEvents &events)
@@ -159,6 +169,7 @@ Outcome captureFrom(IMMDevice *device, const Session &s)
 					  AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
 				  kBufferHns, 0, &format, nullptr);
 	if (FAILED(o.hr)) {
+		o.fault = faultOf(o.hr); // unplugged between finding it and opening it: Missing
 		o.what = "initialize";
 		return o;
 	}
@@ -178,6 +189,7 @@ Outcome captureFrom(IMMDevice *device, const Session &s)
 	}
 	if (FAILED(o.hr)) {
 		CloseHandle(audio);
+		o.fault = faultOf(o.hr);
 		o.what = "start";
 		return o;
 	}
@@ -247,7 +259,7 @@ Outcome captureFrom(IMMDevice *device, const Session &s)
 		}
 		if (s.followDefault && now - lastDefaultCheck >= kDefaultCheckMs) {
 			lastDefaultCheck = now;
-			const std::wstring nowDefault = defaultId(s.enumerator);
+			const std::wstring nowDefault = defaultId(s.enumerator, s.role);
 			if (!nowDefault.empty() && nowDefault != id) {
 				o.end = End::DefaultChanged;
 				break;
@@ -309,7 +321,8 @@ void Capture::run(std::string endpointId, SpotterConfig spotterConfig, CaptureEv
 		events.onBroken(error);
 		return;
 	}
-	const std::wstring chosenId = endpointId == kDefaultEndpoint ? std::wstring() : toWide(endpointId);
+	const EndpointChoice choice = endpointChoice(endpointId);
+	const std::wstring chosenId = choice.named ? toWide(endpointId) : std::wstring();
 	const bool chosenIsDefault = chosenId.empty();
 	CaptureRules rules(chosenIsDefault);
 	int atMax = 0;
@@ -326,7 +339,7 @@ void Capture::run(std::string endpointId, SpotterConfig spotterConfig, CaptureEv
 				logLine("mic: the chosen mic is back");
 			}
 			ComPtr<IMMDevice> device;
-			hr = findDevice(enumerator.Get(), rules.current(), chosenId, &device);
+			hr = findDevice(enumerator.Get(), rules.current(), chosenId, choice.role, &device);
 			if (SUCCEEDED(hr)) {
 				Session s;
 				s.enumerator = enumerator.Get();
@@ -334,6 +347,7 @@ void Capture::run(std::string endpointId, SpotterConfig spotterConfig, CaptureEv
 				s.spotter = spotter.get();
 				s.events = &events;
 				s.chosenId = chosenId;
+				s.role = choice.role;
 				s.probeChosen = rules.probeChosen();
 				s.followDefault = chosenIsDefault;
 				o = captureFrom(device.Get(), s);

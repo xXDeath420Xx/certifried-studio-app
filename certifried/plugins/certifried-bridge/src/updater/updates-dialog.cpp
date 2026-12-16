@@ -1,6 +1,7 @@
 #include "updates-dialog.hpp"
 
 #include "electron-retire.hpp"
+#include "quit-words.hpp"
 #include "retire-rules.hpp"
 #include "updater.hpp"
 
@@ -214,9 +215,10 @@ void UpdatesDialog::onRollback()
 	}
 
 	const QString v = QString::fromStdString(formatVersion(*target));
-	const auto answer =
-		QMessageBox::question(this, QStringLiteral("Roll back"),
-				      QStringLiteral("Roll back to %1 when you close CertiFried Studio?").arg(v));
+	const auto answer = QMessageBox::question(
+		this, QStringLiteral("Roll back"),
+		QStringLiteral("Roll back to %1 %2?")
+			.arg(v, QString::fromStdString(whenItQuits(closeHidesToTrayNow(), "CertiFried Studio"))));
 	if (answer != QMessageBox::Yes) {
 		return;
 	}

@@ -321,9 +321,9 @@ WakeFile parseWakeFile(const std::string &json)
 	return f;
 }
 
-bool shouldListen(bool appMutex, bool electronMutex)
+bool shouldListen(bool appMutex, bool electronMutex, bool updateMutex)
 {
-	return !appMutex && !electronMutex;
+	return !appMutex && !electronMutex && !updateMutex;
 }
 
 HitAction WakeState::onHit(std::int64_t nowMs)

@@ -234,10 +234,14 @@ void wake_file_lenient()
 
 void should_listen_truth_table()
 {
-	CHECK(shouldListen(false, false));
-	CHECK(!shouldListen(true, false));
-	CHECK(!shouldListen(false, true));
-	CHECK(!shouldListen(true, true));
+	// Every combination: listening only when none of the three is there.
+	for (int mask = 0; mask < 8; ++mask) {
+		const bool app = (mask & 1) != 0, electron = (mask & 2) != 0, update = (mask & 4) != 0;
+		CHECK(shouldListen(app, electron, update) == (mask == 0));
+	}
+	// Final review (R17): an update being installed counts as "a Studio runs" on its own.
+	CHECK(!shouldListen(false, false, true));
+	CHECK(shouldListen(false, false, false));
 }
 
 void cooldown_15s()

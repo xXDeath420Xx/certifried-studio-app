@@ -31,7 +31,7 @@
   },
   "licenses": {
     "dir": "certifried/wake/licenses",
-    "origin": "Ruling R12: the licence texts shipped in bin\\64bit\\wake-licenses\\ next to the listener. The pinned archives hold none, so each is the project's own file at the tag the pinned binaries come from (sherpa-onnx v2.0.3; onnxruntime 1.28.2, the version resource of the pinned onnxruntime.dll), committed byte for byte. sherpa-onnx's Apache-2.0 also covers the keyword model (its README: Apache License 2.0). Packaging checks each against these digests.",
+    "origin": "Ruling R12: the licence texts shipped in bin\\64bit\\wake\\wake-licenses\\ next to the listener. The pinned archives hold none, so each is the project's own file at the tag the pinned binaries come from (sherpa-onnx v2.0.3; onnxruntime 1.28.2, the version resource of the pinned onnxruntime.dll), committed byte for byte. sherpa-onnx's Apache-2.0 also covers the keyword model (its README: Apache License 2.0). Packaging checks each against these digests.",
     "files": {
       "sherpa-onnx-LICENSE.txt": {
         "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",

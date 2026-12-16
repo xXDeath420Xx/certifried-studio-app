@@ -27,6 +27,11 @@ test('update-guard.iss spells the wake names as wake-names.hpp does', () => {
   assert.equal(issConst('UpdateGuardWakeRunValue'), cppName('kRunValue'));
   assert.equal(issConst('UpdateGuardWakeWindowClass'), cppName('kWindowClass'));
   assert.equal(issConst('UpdateGuardWakeMutexName'), cppName('kMutex'));
+  // Ruling R17: the listener's own folder, bin\64bit\wake (quit, end, start and the Run value's "points here" match).
+  assert.equal(issConst('UpdateGuardWakeExeInApp'), '\\' + cppName('kListenerInApp'));
+  assert.equal(issConst('UpdateGuardWakeExeInApp'), '\\bin\\64bit\\wake\\certifried-wake.exe');
+  // The update mutex the listener treats as "a Studio runs" is the one Setup holds.
+  assert.equal(issConst('UpdateGuardMutexName'), cppName('kUpdateMutex'));
 });
 
 test('certifried-studio.iss quits the listener before the wait and the backup, starts it after the install, and on uninstall', () => {

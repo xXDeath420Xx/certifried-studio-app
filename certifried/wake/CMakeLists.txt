@@ -35,8 +35,8 @@ include(cmake/sherpa-onnx.cmake)
 
 # Task 5: certifried-wake.exe (WIN32: no console; --file / --dry-run use the console they were started from). Only
 # with the dependencies (CF_WAKE_DEPS_FOUND). Next to it in the build folder: sherpa-onnx's DLLs and wake-model\ (the
-# int8 model files, tokens.txt and the committed bpe.vocab), the layout Task 6b installs into bin\64bit, so the built
-# exe runs as it is (certifried-wake.exe --file <wav>).
+# int8 model files, tokens.txt and the committed bpe.vocab), the layout Task 6b installs into bin\64bit\wake, so the
+# built exe runs as it is (certifried-wake.exe --file <wav>).
 if(CF_WAKE_DEPS_FOUND)
   add_executable(certifried-wake WIN32)
   target_sources(
@@ -55,7 +55,7 @@ if(CF_WAKE_DEPS_FOUND)
       ../shared/app-exclusion.hpp
       ../shared/wake-names.hpp
   )
-  target_link_libraries(certifried-wake PRIVATE certifried-wake-core cf_sherpa_onnx ole32 shell32 user32 advapi32)
+  target_link_libraries(certifried-wake PRIVATE certifried-wake-core cf_sherpa_onnx ole32 shell32 user32 advapi32 userenv)
   target_compile_definitions(certifried-wake PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
   set_target_properties(certifried-wake PROPERTIES FOLDER certifried)
   add_custom_command(
@@ -70,26 +70,29 @@ if(CF_WAKE_DEPS_FOUND)
     VERBATIM
   )
 
-  # Task 6b: the same layout in the install tree (cmake --install), where certifried/build/package.mjs takes it from:
-  # bin/64bit/certifried-wake.exe (+ .pdb, which the installer leaves out), the two DLLs, and bin/64bit/wake-model/ with
-  # exactly the int8 model files, tokens.txt and the committed bpe.vocab, and bin/64bit/wake-licenses/ with the licence
-  # texts of sherpa-onnx and onnxruntime (ruling R12). package.mjs checks each against certifried/wake/sherpa-pin.json
-  # and refuses anything else in wake-model/ or wake-licenses/ (certifried/build/ours.json adds them).
-  install(TARGETS certifried-wake RUNTIME DESTINATION "${OBS_EXECUTABLE_DESTINATION}" COMPONENT Runtime)
+  # Task 6b: the same layout in the install tree (cmake --install), where certifried/build/package.mjs takes it from,
+  # in the listener's own folder bin/64bit/wake (ruling R17: none of its DLLs next to certifried-studio.exe; the
+  # listener opens ..\certifried-studio.exe, shared/wake-names.hpp kListenerInApp): certifried-wake.exe (+ .pdb, which
+  # the installer leaves out), the two DLLs, wake-model/ with exactly the int8 model files, tokens.txt and the committed
+  # bpe.vocab, and wake-licenses/ with the licence texts of sherpa-onnx and onnxruntime (ruling R12). package.mjs checks
+  # each against certifried/wake/sherpa-pin.json and refuses anything else in that folder (certifried/build/ours.json
+  # adds it).
+  set(_cf_wake_destination "${OBS_EXECUTABLE_DESTINATION}/wake")
+  install(TARGETS certifried-wake RUNTIME DESTINATION "${_cf_wake_destination}" COMPONENT Runtime)
   install(
     FILES "$<TARGET_PDB_FILE:certifried-wake>"
     CONFIGURATIONS RelWithDebInfo Debug Release
-    DESTINATION "${OBS_EXECUTABLE_DESTINATION}"
+    DESTINATION "${_cf_wake_destination}"
     COMPONENT Runtime
     OPTIONAL
   )
-  install(FILES ${CF_WAKE_SHERPA_DLLS} DESTINATION "${OBS_EXECUTABLE_DESTINATION}" COMPONENT Runtime)
+  install(FILES ${CF_WAKE_SHERPA_DLLS} DESTINATION "${_cf_wake_destination}" COMPONENT Runtime)
   install(
     FILES ${CF_WAKE_MODEL_FILES} "${CF_WAKE_BPE_VOCAB}"
-    DESTINATION "${OBS_EXECUTABLE_DESTINATION}/wake-model"
+    DESTINATION "${_cf_wake_destination}/wake-model"
     COMPONENT Runtime
   )
-  install(FILES ${CF_WAKE_LICENSE_FILES} DESTINATION "${OBS_EXECUTABLE_DESTINATION}/wake-licenses" COMPONENT Runtime)
+  install(FILES ${CF_WAKE_LICENSE_FILES} DESTINATION "${_cf_wake_destination}/wake-licenses" COMPONENT Runtime)
 endif()
 
 if(CF_BUILD_TESTS)

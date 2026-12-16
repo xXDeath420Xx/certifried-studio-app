@@ -34,6 +34,11 @@ class QNetworkReply;
 
 namespace cf {
 
+// True when closing the main window only hides it to the tray (the user config's BasicWindow/CfCloseToTray and
+// SysTrayEnabled, quit-words.hpp): an update or rollback then runs when the app is quit, not when the window closes.
+// Qt thread.
+bool closeHidesToTrayNow();
+
 class Updater : public QObject {
 	Q_OBJECT
 

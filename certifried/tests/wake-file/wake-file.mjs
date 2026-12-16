@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // CI check of the PACKAGED wake listener (wake-to-open Task 6b fix round 1): runs
-//   <package>/bin/64bit/certifried-wake.exe --file certifried/wake/tests/fixtures/open-the-studio.wav
+//   <package>/bin/64bit/wake/certifried-wake.exe --file certifried/wake/tests/fixtures/open-the-studio.wav
 // and passes only on exit 0 with exactly one "hit <s> computer_open_the_studio" line. It proves that the shipped DLL
 // set (sherpa-onnx-c-api.dll and onnxruntime.dll, without onnxruntime_providers_shared.dll) loads and that the model
 // file names the exe looks for in wake-model\ are the packaged ones. --file never opens the mic, starts nothing, takes
@@ -14,6 +14,8 @@ import { fileURLToPath } from 'node:url';
 
 export const FIXTURE = 'open-the-studio.wav';
 export const KEYWORD = 'computer_open_the_studio';
+// The listener in the package: its own folder (ruling R17, certifried/shared/wake-names.hpp kListenerInApp).
+export const LISTENER_IN_PACKAGE = ['bin', '64bit', 'wake', 'certifried-wake.exe'];
 
 // Problems with one --file run ([] = pass): { status, stdout, error } as spawnSync returns them.
 export function judgeFileRun(run, keyword) {
@@ -40,7 +42,7 @@ function main() {
     console.error('usage: node certifried/tests/wake-file/wake-file.mjs --package <package folder>');
     process.exit(1);
   }
-  const exe = resolve(args[1], 'bin', '64bit', 'certifried-wake.exe');
+  const exe = resolve(args[1], ...LISTENER_IN_PACKAGE);
   const wav = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'wake', 'tests', 'fixtures', FIXTURE);
   for (const f of [exe, wav]) if (!existsSync(f)) { console.error(`wake-file: not found: ${f}`); process.exit(2); }
   const run = spawnSync(exe, ['--file', wav], { encoding: 'utf8', timeout: 120000, windowsHide: true, cwd: dirname(exe) });

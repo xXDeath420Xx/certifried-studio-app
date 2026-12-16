@@ -63,6 +63,7 @@ target_sources(
     src/tray/tray-rules.hpp
     src/updater/detached-start.cpp
     src/updater/detached-start.hpp
+    src/updater/quit-words.hpp
     src/updater/releases.cpp
     src/updater/releases.hpp
     src/updater/retire-rules.cpp

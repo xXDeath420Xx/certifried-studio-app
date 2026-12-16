@@ -15,10 +15,30 @@
 // not reset it, and is not looked for again until it has been missing.
 
 #include <cstdint>
+#include <string>
 
 namespace cfwake {
 
 enum class CaptureDevice { Chosen, Default };
+
+// Which of Windows' default recording devices "Default" is (IMMDeviceEnumerator::GetDefaultAudioEndpoint's role).
+enum class DefaultRole {
+	Console,        // eConsole: "the default recording device"
+	Communications, // eCommunications: "the default communications device", the one OBS opens for a mic source set
+			// to "Default" (win-wasapi.cpp InitDevice), so the mic Studio's voice hears
+};
+
+// What wake.json's endpointId asks for (final review, Important 1).
+struct EndpointChoice {
+	bool named = false; // a Windows endpoint id: open that one; the default stands in when it fails
+	DefaultRole role = DefaultRole::Console; // the default to open (named: the one that stands in), and to follow
+};
+
+// "communications": Windows' default communications device (what the app writes for a mic source on OBS's "Default"),
+// followed when that default changes. "default" or "": Windows' default recording device (console), followed likewise
+// (wake.json files written before "communications" existed keep their meaning). Anything else is an endpoint id, with
+// the console default standing in when it fails.
+EndpointChoice endpointChoice(const std::string &endpointId);
 
 // Why a capture ended.
 enum class CaptureFault {

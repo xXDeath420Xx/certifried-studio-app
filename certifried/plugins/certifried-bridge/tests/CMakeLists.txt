@@ -10,12 +10,13 @@ set_target_properties(certifried-bridge-tests PROPERTIES FOLDER certifried/tests
 # detached-start (Task 3.5): the installer is started without inheriting the app's handles.
 # firstrun-rules (Task 4.1): the first-run wizard's plugin choice, MP4 detection, script paths, backups and parsers;
 # firstrun-files: its backup, OBS settings copy, browser profile, plugin copy and close-time plan on folders in %TEMP%.
-# retire-rules (Task 4.3): when the app offers to remove the older Electron Studio, and its uninstall entry's shape.
+# retire-rules (Task 4.3): when the app offers to remove Electron Studio, and its uninstall entry's shape.
 # veyra-rules (Task 5.4): finding the person's Veyra install, veyra-headless.exe's command line, environment and ready
 # line, and when the bridge keeps it running.
 # wake-config (wake-to-open): wake.json's mic endpoint and lead word, its shape and atomic write (in %TEMP%), and the
 # listener's quoted Run command. The registry switch itself (wake-switch) is not tested here: tests never touch it.
-set(_cf_tests version releases update-store detached-start frame backoff host-link engine-config shell-rules dock-rules tray-rules accelerator service-rules resampler mic-rules tones sound-rules run-script ws-config app-exclusion scrub zip diagnostics firstrun-rules firstrun-files retire-rules veyra-rules wake-config)
+# quit-words (wake-to-open): the updater says "quit" instead of "close" while closing the window only hides it.
+set(_cf_tests version releases update-store detached-start frame backoff host-link engine-config shell-rules dock-rules tray-rules accelerator service-rules resampler mic-rules tones sound-rules run-script ws-config app-exclusion scrub zip diagnostics firstrun-rules firstrun-files retire-rules veyra-rules wake-config quit-words)
 foreach(test_name IN LISTS _cf_tests)
   set(test_target "certifried-test-${test_name}")
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test-${test_name}.cpp")

@@ -19,7 +19,7 @@
 - Lead word default `"computer"`. Phrases (after the lead word): `open the studio`, `open studio`, `start the studio`, `launch the studio`; in-app also `show the studio`.
 - Mutexes: `Local\CertiFriedStudio-App`, `Local\CertiFriedStudio-Electron` (exist), `Local\CertiFriedStudio-Wake` (new). Listener window class `CertiFriedWake` (new, for a polite quit: `WM_CLOSE`).
 - Files: `%LOCALAPPDATA%\CertiFried Studio App\wake.json` (written by the app, read by the listener), `%LOCALAPPDATA%\CertiFried Studio App\logs\wake.log` (listener; never audio, never words except "heard the open phrase").
-- Run value: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, name `CertiFried Studio wake`, data `"<app>\bin\64bit\certifried-wake.exe"`. Present = switch on. Off by default.
+- Run value: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, name `CertiFried Studio wake`, data `"<app>\bin\64bit\wake\certifried-wake.exe"` (its own folder since ruling R17; first written as `bin\64bit\certifried-wake.exe` in this plan). Present = switch on. Off by default.
 - Close-to-tray config: user config `BasicWindow` / `CfCloseToTray` (bool, default false).
 - Listener timings: mutex poll 2 s; cooldown after a hit 15 s; launch watch 30 s.
 - Pass mark (spec): ≥90% of 3+ TTS voices × 5 takes (clean and with game audio) caught; zero fires on the near-miss list and on 1 h of game/stream audio; zero false opens in one evening's `--dry-run` trial on the owner's PC.
@@ -109,7 +109,7 @@ Rules (find/replace on OBS 33.0.3, `count: 1` each; exact anchors are the implem
   - `std::string wakeLeadWord(const nlohmann::json &engineSettings);` returns `voice.pc.leadWord` trimmed, or `"computer"` if it is missing, empty or not a string.
   - `nlohmann::json makeWakeJson(const std::string &leadWord, const std::string &endpointId, const std::string &deviceName);` returns `{ "version": 1, "leadWord", "endpointId", "deviceName" }`.
   - `bool writeWakeJsonAtomic(const std::filesystem::path &file, const nlohmann::json &j);` writes a temp file, then replaces; creates the folder; false on error.
-  - `std::wstring wakeRunCommand(const std::filesystem::path &appDir);` returns `L"\"" + appDir/bin/64bit/certifried-wake.exe + L"\""`.
+  - `std::wstring wakeRunCommand(const std::filesystem::path &appDir);` returns `L"\"" + appDir/bin/64bit/wake/certifried-wake.exe + L"\""` (ruling R17 moved it into `wake\`).
   - (wake-switch) `bool wakeSwitchOn();`, `bool setWakeSwitch(bool on, const std::filesystem::path &appDir);` (writes or deletes the Run value; on: starts the listener detached and not elevated, as `detached-start.cpp` does; off: posts `WM_CLOSE` to window class `CertiFriedWake`).
 
 - [ ] **Step 1: Write failing tests** (`wake-config-test.cpp`, `check.hpp` style):
@@ -186,7 +186,7 @@ Rules (find/replace on OBS 33.0.3, `count: 1` each; exact anchors are the implem
 - Create: `certifried/build/wake-deps.mjs` (downloads into `out/wake-deps`, checks sha256, unpacks; exit 0, 1 for usage, 2 for failure) and `wake-deps.test.mjs` (pin schema; a sha mismatch is refused, using a local fixture file)
 - Modify: `certifried/build/allowed-urls.json` (the two pinned URLs)
 - Modify: `.github/workflows/certifried-build.yaml` (run wake-deps before configure; ctest dirs)
-- Modify: `certifried/build/package.mjs` (+ test): copy `certifried-wake.exe`, `sherpa-onnx-c-api.dll`, `onnxruntime.dll` into `bin\64bit`. Copy the model's encoder, decoder, joiner (int8 where shipped), `tokens.txt` and `bpe.vocab` into `bin\64bit\wake-model\`.
+- Modify: `certifried/build/package.mjs` (+ test): copy `certifried-wake.exe`, `sherpa-onnx-c-api.dll`, `onnxruntime.dll` into `bin\64bit\wake` (ruling R17; first planned as `bin\64bit`). Copy the model's encoder, decoder, joiner (int8 where shipped), `tokens.txt` and `bpe.vocab` into `bin\64bit\wake\wake-model\`.
 - Modify: `certifried/installer/certifried-studio.iss`, `update-guard.iss`:
   - Before files are copied, quit a running listener (`FindWindow('CertiFriedWake')` → `WM_CLOSE`, wait up to 5 s for `Local\CertiFriedStudio-Wake` to go; then end a `certifried-wake.exe` whose image is under `{app}` only).
   - After install, if the Run value exists, start it with `ExecAsOriginalUser`.

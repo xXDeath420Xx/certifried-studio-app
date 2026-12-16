@@ -181,6 +181,28 @@ void shared_names()
 	CHECK(std::wstring(cf_wake_names::kWakeJson) == L"wake.json");
 	CHECK(std::wstring(cf_wake_names::kLogFolder) == L"logs");
 	CHECK(std::wstring(cf_wake_names::kLogFile) == L"wake.log");
+	// Ruling R17: the listener has its own folder; the update mutex counts as "a Studio runs".
+	CHECK(std::wstring(cf_wake_names::kListenerInApp) == L"bin\\64bit\\wake\\certifried-wake.exe");
+	CHECK(std::wstring(cf_wake_names::kStudioFromListener) == L"..\\certifried-studio.exe");
+	CHECK(std::wstring(cf_wake_names::kUpdateMutex) == L"Local\\CertiFriedStudioApp-UpdateInstalling");
+}
+
+// Ruling R17: <app>\bin\64bit\wake\certifried-wake.exe opens <app>\bin\64bit\certifried-studio.exe, in bin\64bit.
+void studio_exe_from_listener_folder()
+{
+	namespace fs = std::filesystem;
+	const fs::path app = L"C:\\Program Files\\CertiFried Studio App";
+	const fs::path listenerDir = app / L"bin\\64bit\\wake";
+	const fs::path exe = studioExeFor(listenerDir);
+	CHECK(exe == fs::path(L"C:\\Program Files\\CertiFried Studio App\\bin\\64bit\\certifried-studio.exe"));
+	CHECK(exe.parent_path() == app / L"bin\\64bit"); // its working folder
+	CHECK(exe.wstring().find(L"..") == std::wstring::npos);
+	// The listener's own path as the installer and the bridge spell it gives the same app.
+	CHECK(studioExeFor((app / cf_wake_names::kListenerInApp).parent_path()) == exe);
+	// Forward slashes and a trailing separator change nothing.
+	CHECK(studioExeFor(fs::path(L"C:/Users/a b/AppData/Local/Programs/CertiFried Studio App/bin/64bit/wake/")) ==
+	      fs::path(
+		      L"C:\\Users\\a b\\AppData\\Local\\Programs\\CertiFried Studio App\\bin\\64bit\\certifried-studio.exe"));
 }
 
 } // namespace
@@ -197,5 +219,7 @@ int main()
 	keywords_against_tokens();
 	std::printf("shared_names\n");
 	shared_names();
+	std::printf("studio_exe_from_listener_folder\n");
+	studio_exe_from_listener_folder();
 	return CHECK_RESULT();
 }

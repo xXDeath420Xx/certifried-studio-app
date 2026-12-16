@@ -59,6 +59,10 @@ std::string wakeEndpointFromSource(const std::string &sourceKind, const json &se
 	if (!id || !id->is_string() || id->get_ref<const std::string &>().empty()) {
 		return kWakeDefaultEndpoint;
 	}
+	// OBS's "Default" for an input source is Windows' default communications device (win-wasapi.cpp InitDevice).
+	if (id->get_ref<const std::string &>() == "default") {
+		return kWakeCommunicationsEndpoint;
+	}
 	return id->get<std::string>();
 }
 
@@ -118,7 +122,7 @@ bool writeWakeJsonAtomic(const fs::path &file, const json &j)
 
 fs::path wakeExePath(const fs::path &appDir)
 {
-	fs::path exe = appDir / L"bin" / L"64bit" / L"certifried-wake.exe";
+	fs::path exe = appDir / cf_wake_names::kListenerInApp;
 	exe.make_preferred();
 	return exe;
 }

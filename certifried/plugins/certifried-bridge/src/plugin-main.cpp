@@ -193,7 +193,7 @@ bool outputsBusyNow()
 	return busy;
 }
 
-// Task 4.3: the older Electron Studio's uninstaller was started from the updates dialog. Its uninstall removes the
+// Task 4.3: Electron Studio's uninstaller was started from the updates dialog. Its uninstall removes the
 // certifried-studio:// link registration it made, so once it is gone (checked every 2 s, for at most 5 minutes) the
 // links are put back on this app by the start-time rule (registerLinksAtStart: installed copies only, and only when
 // Electron Studio is no longer installed). The timer is a child of the updater, which is deleted at
@@ -211,20 +211,21 @@ void watchElectronRemoval()
 			if (!cf::electronStudioInstalled(cf::readLinkCommand())) {
 				timer->stop();
 				timer->deleteLater();
-				blog(LOG_INFO, "[certifried-bridge] older CertiFried Studio: removed");
+				blog(LOG_INFO, "[certifried-bridge] Electron CertiFried Studio: removed");
 				cf::registerLinksAtStart(appExe(), portableMode());
 				return;
 			}
 			if (std::chrono::steady_clock::now() - started > std::chrono::minutes(5)) {
 				timer->stop();
 				timer->deleteLater();
-				blog(LOG_INFO, "[certifried-bridge] older CertiFried Studio: still installed after 5 minutes; the "
-					       "links are checked again at the next start");
+				blog(LOG_INFO,
+				     "[certifried-bridge] Electron CertiFried Studio: still installed after 5 minutes; the "
+				     "links are checked again at the next start");
 			}
 		} catch (...) {
 			timer->stop();
 			timer->deleteLater();
-			blog(LOG_WARNING, "[certifried-bridge] older CertiFried Studio: the removal check failed");
+			blog(LOG_WARNING, "[certifried-bridge] Electron CertiFried Studio: the removal check failed");
 		}
 	});
 	timer->start();
@@ -327,9 +328,30 @@ WakeMic wakeMicOf(const cf::MicSourceInfo &source)
 	return mic;
 }
 
-// wake.json with this mic and the lead word in `settings`. Qt thread.
+// wake.json is the installed app's only: a portable copy never writes it (ruling R4 keeps its switch hidden; its mic
+// and lead word must not steer the installed app's listener either). Qt thread.
+bool wakeFileWanted()
+{
+	return !portableMode();
+}
+
+const char *wakeMicWords(const WakeMic &mic)
+{
+	if (mic.endpointId == cf::kWakeDefaultEndpoint) {
+		return "the Windows default";
+	}
+	if (mic.endpointId == cf::kWakeCommunicationsEndpoint) {
+		return "the Windows default communications device";
+	}
+	return mic.deviceName.c_str();
+}
+
+// wake.json with this mic and the lead word in `settings`. Qt thread. Installed copies only (wakeFileWanted).
 void writeWakeFile(const WakeMic &mic, const nlohmann::json &settings)
 {
+	if (!wakeFileWanted()) {
+		return;
+	}
 	const fs::path file = cf::wakeJsonPath();
 	if (file.empty()) {
 		blog(LOG_WARNING, "[certifried-bridge] voice open: no local app data folder; wake.json not written");
@@ -340,14 +362,16 @@ void writeWakeFile(const WakeMic &mic, const nlohmann::json &settings)
 		blog(LOG_WARNING, "[certifried-bridge] voice open: wake.json could not be written");
 		return;
 	}
-	blog(LOG_INFO, "[certifried-bridge] voice open: wake.json written (mic: %s)",
-	     mic.endpointId == cf::kWakeDefaultEndpoint ? "the Windows default" : mic.deviceName.c_str());
+	blog(LOG_INFO, "[certifried-bridge] voice open: wake.json written (mic: %s)", wakeMicWords(mic));
 }
 
 // The tap attached to the source with this name (mic.start, posted from its worker): that source's endpoint, read
 // here on the Qt thread. A source renamed or removed meanwhile is skipped (the tap reports again when it attaches).
 void wakeMicAttached(const std::string &sourceName)
 {
+	if (!wakeFileWanted()) {
+		return;
+	}
 	cf::MicSourceInfo source;
 	if (sourceName.empty() || !cf::MicTap::describe(sourceName, source)) {
 		return;
@@ -360,6 +384,9 @@ void wakeMicAttached(const std::string &sourceName)
 // voice starts, and when the switch is turned on. Qt thread, while OBS's sources exist.
 void wakeMicFromSettings()
 {
+	if (!wakeFileWanted()) {
+		return;
+	}
 	const nlohmann::json settings = engineSettings();
 	cf::MicSourceInfo source;
 	if (cf::MicTap::describe(cf::wakeVoiceInput(settings), source)) {
@@ -1050,7 +1077,7 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 		g_prompts.reset();
 		// Wake-to-open: wake.json once more, with the lead word as Studio left it. OBS's sources are gone by now
 		// (ClearSceneData runs before EXIT), so the mic is the one last written.
-		if (g_wakeMic.known) {
+		if (g_wakeMic.known && wakeFileWanted()) {
 			try {
 				writeWakeFile(g_wakeMic, engineSettings());
 			} catch (...) {
@@ -1164,13 +1191,21 @@ void addWakeMenu()
 				}
 			}
 			bool ok = false;
+			bool startsAtSignInOnly = false;
 			try {
-				ok = cf::setWakeSwitch(on, appDir);
+				ok = cf::setWakeSwitch(on, appDir, &startsAtSignInOnly);
 			} catch (...) {
 				blog(LOG_WARNING,
 				     "[certifried-bridge] voice open: the switch failed (unexpected error)");
 			}
 			if (ok) {
+				if (on && startsAtSignInOnly) {
+					QMessageBox::information(
+						main, QStringLiteral("CertiFried Studio"),
+						QStringLiteral(
+							"The listener starts at your next sign-in (CertiFried Studio "
+							"is running as administrator)."));
+				}
 				return;
 			}
 			const QSignalBlocker block(wake);

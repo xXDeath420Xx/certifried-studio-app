@@ -1,5 +1,7 @@
 #include "listener-rules.hpp"
 
+#include "../../shared/wake-names.hpp"
+
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -171,6 +173,13 @@ std::string hitLine(double seconds, const std::string &keyword)
 	char buf[48];
 	std::snprintf(buf, sizeof(buf), "hit %.2f ", seconds);
 	return buf + keyword;
+}
+
+std::filesystem::path studioExeFor(const std::filesystem::path &listenerDir)
+{
+	std::filesystem::path exe = (listenerDir / cf_wake_names::kStudioFromListener).lexically_normal();
+	exe.make_preferred();
+	return exe;
 }
 
 bool keywordsUseOnlyTokens(const std::string &keywords, const std::string &tokensTxt)

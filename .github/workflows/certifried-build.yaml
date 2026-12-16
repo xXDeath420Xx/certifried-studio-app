@@ -190,8 +190,9 @@ jobs:
           "zip=out/official/$name" >> $env:GITHUB_OUTPUT
           "sha256=$($digest.Substring(7))" >> $env:GITHUB_OUTPUT
 
-      # The wake listener (wake-to-open Task 6b) comes with out/install: certifried-wake.exe, its two sherpa-onnx DLLs and
-      # bin/64bit/wake-model (certifried/wake/CMakeLists.txt install rules); package.mjs checks each against sherpa-pin.json.
+      # The wake listener (wake-to-open Task 6b) comes with out/install, in its own folder bin/64bit/wake (ruling R17):
+      # certifried-wake.exe, its two sherpa-onnx DLLs, wake-model and wake-licenses (certifried/wake/CMakeLists.txt install
+      # rules); package.mjs checks each against sherpa-pin.json, and that none of them is in bin/64bit itself.
       - name: Package
         run: |
           node certifried/build/package.mjs --official-zip '${{ steps.official.outputs.zip }}' --expected-sha256 '${{ steps.official.outputs.sha256 }}' --build out/install --engine out/engine/studio-engine --veyra out/engine/veyra-headless --out out/package
@@ -202,7 +203,7 @@ jobs:
           node certifried/build/scan-urls.mjs out/package
           if ($LASTEXITCODE -ne 0) { throw "URL scan failed: $LASTEXITCODE" }
 
-      # The PACKAGED wake listener (wake-to-open Task 6b): certifried-wake.exe --file on a committed TTS recording of
+      # The PACKAGED wake listener (wake-to-open Task 6b): bin/64bit/wake/certifried-wake.exe --file on a committed TTS recording of
       # "Computer, open the Studio" must give exactly one hit. The only proof that the shipped DLL set (without
       # onnxruntime_providers_shared.dll) loads and that the model file names match. --file opens no mic and starts nothing.
       - name: Wake listener --file test

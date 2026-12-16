@@ -18,9 +18,10 @@
       DPAPI-sealed key, secrets.json in Electron's v10 format, a sound) plus sentinels, and hashes it;
     - installs with /VERYSILENT /SUPPRESSMSGBOXES /TASKS=copyobs, with a test "CertiFried Studio wake" Run value (the
       wake listener's switch, wake-to-open Task 6b) written first;
-    - asserts the wake listener is installed (bin\64bit\certifried-wake.exe, sherpa-onnx-c-api.dll, onnxruntime.dll,
-      no onnxruntime_providers_shared.dll, and wake-model\ with exactly the int8 encoder, decoder and joiner, tokens.txt
-      and bpe.vocab, and wake-licenses\ with exactly the three pinned licence texts) and that Setup started it (the Run
+    - asserts the wake listener is installed in its own folder (bin\64bit\wake\certifried-wake.exe,
+      sherpa-onnx-c-api.dll, onnxruntime.dll, no onnxruntime_providers_shared.dll, and wake-model\ with exactly the int8
+      encoder, decoder and joiner, tokens.txt and bpe.vocab, and wake-licenses\ with exactly the three pinned licence
+      texts; none of them in bin\64bit next to certifried-studio.exe, ruling R17) and that Setup started it (the Run
       value was there), then closes it with WM_CLOSE. Fix round 1: Setup never starts the listener elevated, so the test
       reads its own token's elevation type first. With a Full (UAC-elevated) token, a Setup started from it must log
       that it does not start the listener; install 2 and the listener before it then run with this user's Limited token
@@ -306,8 +307,10 @@ $InstalledJson = Join-Path $InstalledDir 'installed.json'
 $BackupsDir = Join-Path $ConfigDir 'backups'
 $LogDir = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }
 # The wake listener (wake-to-open Task 6b) and its switch, the HKCU Run value (certifried/shared/wake-names.hpp).
-$WakeExe = Join-Path $AppDir 'bin\64bit\certifried-wake.exe'
-$WakeModelDir = Join-Path $AppDir 'bin\64bit\wake-model'
+# Ruling R17: its own folder, bin\64bit\wake (wake-names.hpp kListenerInApp).
+$WakeDir = Join-Path $AppDir 'bin\64bit\wake'
+$WakeExe = Join-Path $WakeDir 'certifried-wake.exe'
+$WakeModelDir = Join-Path $WakeDir 'wake-model'
 $WakeRunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $WakeRunValue = 'CertiFried Studio wake'
 $WakeWindowClass = 'CertiFriedWake'
@@ -528,19 +531,23 @@ Check (-not (Test-Path -LiteralPath (Join-Path $browserCopy 'Cache'))) 'install 
 
 Check (Test-Path -LiteralPath $InstalledExe -PathType Leaf) "install 1: updates\installed\$Version.exe kept" $InstalledExe
 
-# Wake-to-open Task 6b: the listener, the two DLLs it loads and exactly its model files.
+# Wake-to-open Task 6b: the listener, the two DLLs it loads and exactly its model files, in its own folder (R17).
 foreach ($n in @('certifried-wake.exe', 'sherpa-onnx-c-api.dll', 'onnxruntime.dll')) {
-    Check (Test-Path -LiteralPath (Join-Path $AppDir "bin\64bit\$n") -PathType Leaf) "install 1: bin\64bit\$n installed (wake listener)"
+    Check (Test-Path -LiteralPath (Join-Path $WakeDir $n) -PathType Leaf) "install 1: bin\64bit\wake\$n installed (wake listener)"
 }
-Check (-not (Test-Path -LiteralPath (Join-Path $AppDir 'bin\64bit\onnxruntime_providers_shared.dll'))) 'install 1: onnxruntime_providers_shared.dll not installed (the listener uses the CPU provider)'
+foreach ($n in @('certifried-wake.exe', 'sherpa-onnx-c-api.dll', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll', 'wake-model', 'wake-licenses')) {
+    Check (-not (Test-Path -LiteralPath (Join-Path $AppDir "bin\64bit\$n"))) "install 1: no bin\64bit\$n next to certifried-studio.exe (R17)"
+}
+$wakeDirItems = @(Get-ChildItem -LiteralPath $WakeDir -Force | ForEach-Object { $_.Name } | Sort-Object)
+Check (($wakeDirItems -join '|') -ceq 'certifried-wake.exe|onnxruntime.dll|sherpa-onnx-c-api.dll|wake-licenses|wake-model') 'install 1: bin\64bit\wake holds exactly the listener, its two DLLs, wake-model and wake-licenses (no .pdb, no providers DLL)' ($wakeDirItems -join ', ')
 $wakeModelFiles = @(Get-ChildItem -LiteralPath $WakeModelDir -Recurse -Force | ForEach-Object { $_.FullName.Substring($WakeModelDir.Length + 1) } | Sort-Object)
 $wakeModelExpected = @('bpe.vocab', 'decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx', 'encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx',
     'joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx', 'tokens.txt')
-Check (($wakeModelFiles -join '|') -ceq ($wakeModelExpected -join '|')) 'install 1: bin\64bit\wake-model holds exactly the int8 model, tokens.txt and bpe.vocab' ($wakeModelFiles -join ', ')
+Check (($wakeModelFiles -join '|') -ceq ($wakeModelExpected -join '|')) 'install 1: bin\64bit\wake\wake-model holds exactly the int8 model, tokens.txt and bpe.vocab' ($wakeModelFiles -join ', ')
 # R12: the licence texts of sherpa-onnx (also the model's) and onnxruntime, exactly those.
-$wakeLicDir = Join-Path $AppDir 'bin\64bit\wake-licenses'
+$wakeLicDir = Join-Path $WakeDir 'wake-licenses'
 $wakeLicFiles = @(Get-ChildItem -LiteralPath $wakeLicDir -Recurse -Force | ForEach-Object { $_.Name } | Sort-Object)
-Check (($wakeLicFiles -join '|') -ceq 'onnxruntime-LICENSE.txt|onnxruntime-ThirdPartyNotices.txt|sherpa-onnx-LICENSE.txt') 'install 1: bin\64bit\wake-licenses holds exactly the three licence texts' ($wakeLicFiles -join ', ')
+Check (($wakeLicFiles -join '|') -ceq 'onnxruntime-LICENSE.txt|onnxruntime-ThirdPartyNotices.txt|sherpa-onnx-LICENSE.txt') 'install 1: bin\64bit\wake\wake-licenses holds exactly the three licence texts' ($wakeLicFiles -join ', ')
 Check ($log1Text.Contains("CertiFried: no wake listener runs from $AppDir")) 'install 1: Setup looked for a running wake listener first'
 Check ($log1Text.Contains("CertiFried: Setup's elevation type: $RunnerElevationName (per-user install)")) 'install 1: Setup logs its elevation type (the test''s)'
 if ($RunnerFull) {
@@ -694,7 +701,7 @@ foreach ($n in $OldStartMenuLinks) { [System.IO.File]::WriteAllText((Join-Path $
 # so the start after the install is checked there too.
 $wakeA = Start-WakeListener 'install 2' -Limited:$RunnerFull
 $WakeOutsideDir = Join-Path $LogDir 'cf-wake-outside'
-$WakeOutside = Join-Path $WakeOutsideDir 'bin\64bit\certifried-wake.exe'
+$WakeOutside = Join-Path $WakeOutsideDir 'bin\64bit\wake\certifried-wake.exe'
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $WakeOutside) | Out-Null
 Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\PING.EXE') -Destination $WakeOutside -Force
 $wakeOutsideProc = Start-Process -FilePath $WakeOutside -ArgumentList @('-n', '600', '127.0.0.1') -WindowStyle Hidden -PassThru

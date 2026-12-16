@@ -6,6 +6,7 @@
 // Text is UTF-8.
 
 #include <cstddef>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -56,6 +57,11 @@ std::string tooltipText(const std::string &leadUsed, const std::string &micName,
 
 // "hit <seconds, 2 decimals> <keyword>", the --file output line (Task 8's check tool reads it).
 std::string hitLine(double seconds, const std::string &keyword);
+
+// The app the listener opens: certifried-studio.exe one folder up from the listener's own folder
+// (<app>\bin\64bit\wake\certifried-wake.exe opens <app>\bin\64bit\certifried-studio.exe; cf_wake_names
+// kListenerInApp, kStudioFromListener), with the ".." resolved. It is started in its own folder (parent_path()).
+std::filesystem::path studioExeFor(const std::filesystem::path &listenerDir);
 
 // sherpa-onnx ends the whole process when a keyword holds a piece its tokens.txt lacks, so the keywords are checked
 // first. keywords: buildKeywords' lines ("<pieces> #<threshold> @<alias>"); tokensTxt: the model's tokens.txt ("piece

@@ -1,8 +1,8 @@
 #pragma once
 
-// The app and the older Electron "CertiFried Studio" never run at the same time (Task 2.11, spec 3). Header-only, so
-// rule M01 (frontend/utility/platform-windows.cpp, included by a relative path) and the bridge's unit test
-// (tests/app-exclusion-test.cpp) use the very same code. Windows only; no Qt, no libobs.
+// The app and CertiFried Studio for your own OBS (the Electron app) never run at the same time (Task 2.11, spec 3).
+// Header-only, so rule M01 (frontend/utility/platform-windows.cpp, included by a relative path) and the bridge's unit
+// test (tests/app-exclusion-test.cpp) use the very same code. Windows only; no Qt, no libobs.
 //
 // Electron Studio 0.2.32 (desktop/studio/src/main/exclusive.js) claims Local\CertiFriedStudio-Electron, then refuses
 // to start while OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\CertiFriedStudio-App") succeeds. The app may run elevated

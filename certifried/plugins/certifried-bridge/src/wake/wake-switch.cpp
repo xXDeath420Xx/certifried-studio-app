@@ -64,8 +64,9 @@ bool listenerRunning()
 	return false;
 }
 
-// Never fails the switch: the Run value starts it at the next sign-in in any case.
-void startListener(const fs::path &appDir)
+// Never fails the switch: the Run value starts it at the next sign-in in any case. True only when it was not started
+// because the app runs as administrator (the person is told; the other cases are only logged).
+bool startListener(const fs::path &appDir)
 {
 	const fs::path exe = wakeExePath(appDir);
 	std::error_code ec;
@@ -74,17 +75,17 @@ void startListener(const fs::path &appDir)
 		     "[certifried-bridge] voice open: the listener is not in this build (%s); it starts at sign-in once it "
 		     "is installed",
 		     logPath(exe).c_str());
-		return;
+		return false;
 	}
 	if (listenerRunning()) {
 		blog(LOG_INFO, "[certifried-bridge] voice open: the listener already runs");
-		return;
+		return false;
 	}
 	if (runningElevatedByUac()) {
 		blog(LOG_INFO,
 		     "[certifried-bridge] voice open: the app runs as administrator, so the listener is not started "
 		     "from it; it starts at the next sign-in");
-		return;
+		return true;
 	}
 	qint64 pid = -1;
 	if (startDetachedNoInherit(QString::fromStdWString(exe.wstring()), QStringList(),
@@ -94,6 +95,7 @@ void startListener(const fs::path &appDir)
 		blog(LOG_WARNING, "[certifried-bridge] voice open: the listener could not be started (%s)",
 		     logPath(exe).c_str());
 	}
+	return false;
 }
 
 // A polite quit: WM_CLOSE to every window of the listener's class (a hidden top-level window, or a message-only one).
@@ -144,8 +146,11 @@ bool wakeSwitchOn()
 	       ERROR_SUCCESS;
 }
 
-bool setWakeSwitch(bool on, const fs::path &appDir)
+bool setWakeSwitch(bool on, const fs::path &appDir, bool *startsAtSignInOnly)
 {
+	if (startsAtSignInOnly) {
+		*startsAtSignInOnly = false;
+	}
 	if (on) {
 		if (appDir.empty()) {
 			blog(LOG_WARNING, "[certifried-bridge] voice open: the app's folder is not known");
@@ -160,7 +165,10 @@ bool setWakeSwitch(bool on, const fs::path &appDir)
 			return false;
 		}
 		blog(LOG_INFO, "[certifried-bridge] voice open: on (starts at sign-in)");
-		startListener(appDir);
+		const bool elevated = startListener(appDir);
+		if (startsAtSignInOnly) {
+			*startsAtSignInOnly = elevated;
+		}
 		return true;
 	}
 	const LSTATUS st = RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, kWakeRunValue);
@@ -189,6 +197,9 @@ std::string wakeEndpointName(const std::string &endpointId)
 		HRESULT hr = E_FAIL;
 		if (endpointId.empty() || endpointId == kWakeDefaultEndpoint) {
 			hr = e->GetDefaultAudioEndpoint(eCapture, eConsole, &d);
+		} else if (endpointId == kWakeCommunicationsEndpoint) {
+			// The device OBS opens for a mic source set to "Default", and the listener for "communications".
+			hr = e->GetDefaultAudioEndpoint(eCapture, eCommunications, &d);
 		} else if (toWide(endpointId, wid)) {
 			hr = e->GetDevice(wid.c_str(), &d);
 		}

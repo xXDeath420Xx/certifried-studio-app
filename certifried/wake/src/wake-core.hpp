@@ -17,7 +17,8 @@
 namespace cfwake {
 
 inline constexpr char kDefaultLeadWord[] = "computer";
-inline constexpr char kDefaultEndpoint[] = "default";
+inline constexpr char kDefaultEndpoint[] = "default";               // Windows' default recording device
+inline constexpr char kCommunicationsEndpoint[] = "communications"; // its default communications device
 // A lead word longer than this (in characters) or with more words falls back to "computer".
 inline constexpr std::size_t kMaxLeadChars = 32;
 inline constexpr std::size_t kMaxLeadWords = 3;
@@ -73,8 +74,10 @@ struct WakeFile {
 // default (deviceName: ""). Never throws.
 WakeFile parseWakeFile(const std::string &json);
 
-// The mic is open only while neither Studio is running (Local\CertiFriedStudio-App, Local\CertiFriedStudio-Electron).
-bool shouldListen(bool appMutex, bool electronMutex);
+// The mic is open only while neither Studio is running (Local\CertiFriedStudio-App, Local\CertiFriedStudio-Electron)
+// and no update of the app is being installed (Local\CertiFriedStudioApp-UpdateInstalling, held by Setup: the app
+// cannot start then, so nothing is opened, and the mic stays closed as while a Studio runs).
+bool shouldListen(bool appMutex, bool electronMutex, bool updateMutex);
 
 enum class HitAction { Launch, Ignore };
 enum class TickAction { None, NotifyFailed };

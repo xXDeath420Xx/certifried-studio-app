@@ -47,7 +47,15 @@ void endpoint_from_wasapi()
 {
 	CHECK(cf::wakeEndpointFromSource("wasapi_input_capture", json{{"device_id", "{0.0.1.00000000}.{abc}"}}) ==
 	      "{0.0.1.00000000}.{abc}");
-	CHECK(cf::wakeEndpointFromSource("wasapi_input_capture", json{{"device_id", "default"}}) == "default");
+	// OBS's "Default" mic is Windows' default COMMUNICATIONS device (win-wasapi.cpp InitDevice, eCommunications), so
+	// the listener is told so, and opens the same mic as Studio's voice (final review, Important 1).
+	CHECK(cf::wakeEndpointFromSource("wasapi_input_capture", json{{"device_id", "default"}}) == "communications");
+	CHECK(std::string(cf::kWakeCommunicationsEndpoint) == "communications");
+	CHECK(std::string(cf::kWakeDefaultEndpoint) == "default");
+	// Only OBS's exact "default" word; anything else is an endpoint id as given.
+	CHECK(cf::wakeEndpointFromSource("wasapi_input_capture", json{{"device_id", "Default"}}) == "Default");
+	CHECK(cf::wakeEndpointFromSource("wasapi_input_capture", json{{"device_id", "communications"}}) ==
+	      "communications");
 	CHECK(cf::wakeEndpointFromSource("dshow_input", json{{"device_id", "{0.0.1.00000000}.{abc}"}}) == "default");
 	CHECK(cf::wakeEndpointFromSource("wasapi_input_capture", json::object()) == "default");
 	CHECK(cf::wakeEndpointFromSource("wasapi_input_capture", json{{"device_id", 5}}) == "default");
@@ -151,14 +159,14 @@ void run_command_quoted()
 {
 	const fs::path app = L"C:\\Program Files\\CertiFried Studio App";
 	const std::wstring cmd = cf::wakeRunCommand(app);
-	CHECK(cmd == L"\"C:\\Program Files\\CertiFried Studio App\\bin\\64bit\\certifried-wake.exe\"");
+	CHECK(cmd == L"\"C:\\Program Files\\CertiFried Studio App\\bin\\64bit\\wake\\certifried-wake.exe\"");
 	CHECK(cmd.find(L' ') != std::wstring::npos);
 	CHECK(cmd.front() == L'"' && cmd.back() == L'"');
 	// Forward slashes become Windows' own.
 	CHECK(cf::wakeRunCommand(fs::path(L"C:/Users/a b/AppData/Local/Programs/CertiFried Studio App")) ==
-	      L"\"C:\\Users\\a b\\AppData\\Local\\Programs\\CertiFried Studio App\\bin\\64bit\\certifried-wake.exe\"");
+	      L"\"C:\\Users\\a b\\AppData\\Local\\Programs\\CertiFried Studio App\\bin\\64bit\\wake\\certifried-wake.exe\"");
 	CHECK(cf::wakeExePath(app) ==
-	      fs::path(L"C:\\Program Files\\CertiFried Studio App\\bin\\64bit\\certifried-wake.exe"));
+	      fs::path(L"C:\\Program Files\\CertiFried Studio App\\bin\\64bit\\wake\\certifried-wake.exe"));
 }
 
 void names()
@@ -166,6 +174,10 @@ void names()
 	CHECK(std::wstring(cf::kWakeRunValue) == L"CertiFried Studio wake");
 	CHECK(std::wstring(cf::kWakeWindowClass) == L"CertiFriedWake");
 	CHECK(std::wstring(cf::kWakeMutex) == L"Local\\CertiFriedStudio-Wake");
+	// The listener's own folder (ruling R17): its DLLs never sit next to certifried-studio.exe.
+	CHECK(std::wstring(cf_wake_names::kListenerInApp) == L"bin\\64bit\\wake\\certifried-wake.exe");
+	CHECK(std::wstring(cf_wake_names::kStudioFromListener) == L"..\\certifried-studio.exe");
+	CHECK(std::wstring(cf_wake_names::kUpdateMutex) == L"Local\\CertiFriedStudioApp-UpdateInstalling");
 	CHECK(std::string(cf::kWakeMenuText) == "Open the Studio by voice when it's closed");
 }
 

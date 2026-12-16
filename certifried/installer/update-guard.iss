@@ -16,13 +16,14 @@
      stay behind in them). At the install step they are renamed to <name>.cf-previous before any file is copied; the
      renamed copy is deleted only once the install has finished, and put back when Setup ends without finishing. A
      <name>.cf-previous that a killed Setup left behind is put back (when <name> is missing) or deleted at the next run.
-  3. The wake listener, certifried-wake.exe (wake-to-open Task 6b). It runs from bin\64bit of the app folder, started at
+  3. The wake listener, certifried-wake.exe (wake-to-open Task 6b). It runs from bin\64bit\wake of the app folder (its own
+     folder, with its DLLs, so none of them is next to certifried-studio.exe: ruling R17), started at
      sign-in by the HKCU Run value UpdateGuardWakeRunValue while the app's "Open the Studio by voice" switch is on. So
      before any file is replaced (PrepareToInstall: after the mutex above is taken, before the wait for the app folder's
      processes and the settings backup), and on uninstall, UpdateGuardQuitWakeListener asks it to quit (WM_CLOSE to its
      hidden window, class UpdateGuardWakeWindowClass, only when that window's process is this folder's listener), waits
      up to UpdateGuardWakeQuitMs for its mutex to go, and only then ends a certifried-wake.exe that still runs, and only
-     one whose image is <app>\bin\64bit\certifried-wake.exe (checked again on the opened process; never any other
+     one whose image is <app>\bin\64bit\wake\certifried-wake.exe (checked again on the opened process; never any other
      process). After the install, and when Setup ends without finishing after it quit one, UpdateGuardStartWakeListener
      starts it again if the Run value is there and starts this folder's listener: with ExecAsOriginalUser, and never
      elevated (an elevated listener would start the Studio elevated, the app's unelevated switch could not close it,
@@ -50,7 +51,8 @@ const
   UpdateGuardWakeRunValue = 'CertiFried Studio wake';
   UpdateGuardWakeWindowClass = 'CertiFriedWake';
   UpdateGuardWakeMutexName = 'Local\CertiFriedStudio-Wake';
-  UpdateGuardWakeExeInApp = '\bin\64bit\certifried-wake.exe';
+  { The listener's path in the app folder: '\' + wake-names.hpp kListenerInApp (its own folder, ruling R17). }
+  UpdateGuardWakeExeInApp = '\bin\64bit\wake\certifried-wake.exe';
   { How long a listener asked to quit gets for its mutex to go; then how long each one still running gets to exit by
     itself before it is ended; then how long Setup waits for the ended one to be gone. }
   UpdateGuardWakeQuitMs = 5000;

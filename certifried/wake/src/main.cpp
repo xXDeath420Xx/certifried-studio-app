@@ -1,7 +1,9 @@
 // certifried-wake.exe, the wake listener (wake-to-open design A, certifried/docs/specs/2026-12-16-wake-to-open-design.md):
 // started at Windows sign-in by the Run value "CertiFried Studio wake" (the app's Tools item turns it on), it listens
-// for "<lead word>, open the Studio" only while neither Studio runs, and then starts certifried-studio.exe from its own
-// folder. A Win32 program with no console and no window but a hidden one (class CertiFriedWake; WM_CLOSE = quit).
+// for "<lead word>, open the Studio" only while neither Studio runs (and no update of the app is being installed), and
+// then starts certifried-studio.exe one folder up (it lives in <app>\bin\64bit\wake\, ruling R17), in that folder,
+// with the user's own environment. A Win32 program with no console and no window but a hidden one (class
+// CertiFriedWake; WM_CLOSE = quit).
 //
 //   certifried-wake.exe                 listen (one per Windows session: Local\CertiFriedStudio-Wake)
 //   certifried-wake.exe --dry-run       listen, but print and log a hit instead of starting the Studio
@@ -25,6 +27,7 @@
 
 #include <windows.h>
 #include <shellapi.h>
+#include <userenv.h>
 
 #include <cstdio>
 #include <fstream>
@@ -48,7 +51,6 @@ constexpr UINT_PTR kPollTimer = 1;
 constexpr UINT kPollMs = 2000; // Global Constraints: mutex poll 2 s
 constexpr std::uintmax_t kWakeJsonMaxBytes = 64 * 1024;
 constexpr int kIconResource = 1; // wake.rc
-constexpr wchar_t kStudioExe[] = L"certifried-studio.exe";
 
 fs::path exeDir()
 {
@@ -234,13 +236,18 @@ public:
 		const ULONGLONG now = GetTickCount64();
 		const bool app = cf_exclusion::mutexPresent(cf_exclusion::kAppMutex);
 		const bool electron = cf_exclusion::electronStudioRunning();
+		// Setup holds it while it installs an update (an elevated Setup's mutex may deny us: that counts as there).
+		const bool updating = cf_exclusion::mutexPresent(cf_wake_names::kUpdateMutex);
 		if (reloadWakeFile(false) && capture_.running()) {
 			capture_.stop(); // reopened below with the changed mic or keywords
 			mic_.clear();
 		}
-		const bool want = shouldListen(app, electron);
+		const bool want = shouldListen(app, electron, updating);
 		if (want != listening_) {
-			logLine(want ? "no Studio runs: listening" : "a Studio runs: the mic is closed");
+			logLine(want ? "no Studio runs: listening"
+				: updating && !app && !electron
+					? "an update of the app is being installed: the mic is closed"
+					: "a Studio runs: the mic is closed");
 			listening_ = want;
 		}
 		if (listening_) {
@@ -360,8 +367,11 @@ private:
 			} else if (keywords.fellBack) {
 				logLine("the lead word in wake.json cannot be used; listening for \"computer\"");
 			}
-			logLine("mic setting: %s", file.endpointId == kDefaultEndpoint ? "the Windows default"
-										       : "the mic Studio's voice uses");
+			logLine("mic setting: %s",
+				file.endpointId == kDefaultEndpoint ? "the Windows default"
+				: file.endpointId == kCommunicationsEndpoint
+					? "the Windows default communications device (Studio's voice uses OBS's Default mic)"
+					: "the mic Studio's voice uses");
 			broken_ = false; // a fresh start for the spotter
 		}
 		wake_ = file;
@@ -400,7 +410,7 @@ private:
 			logLine("not opening the Studio again: it was opened less than 15 s ago");
 			return;
 		}
-		const fs::path exe = exeDir_ / kStudioExe;
+		const fs::path exe = studioExeFor(exeDir_);
 		if (opt_.dryRun) {
 			std::printf("dry run: would open %s\n", toUtf8(exe.wstring()).c_str());
 			std::fflush(stdout);
@@ -410,7 +420,9 @@ private:
 		state_.onLaunchResult(launch(exe), static_cast<std::int64_t>(now));
 	}
 
-	// Started as the listener runs (from the Run value: not elevated), inheriting no handles, in its own folder.
+	// Started as the listener runs (from the Run value: not elevated), inheriting no handles, in its own folder, with
+	// the user's own environment: the listener may have been started by the app (the Tools switch), whose environment
+	// it inherited, and that must not reach every app it opens (final review, R17).
 	bool launch(const fs::path &exe)
 	{
 		std::error_code ec;
@@ -419,18 +431,50 @@ private:
 			return false;
 		}
 		std::wstring commandLine = L"\"" + exe.wstring() + L"\"";
+		const fs::path workDir = exe.parent_path();
 		STARTUPINFOW si{};
 		si.cb = sizeof(si);
 		PROCESS_INFORMATION pi{};
-		if (!CreateProcessW(exe.c_str(), commandLine.data(), nullptr, nullptr, FALSE, 0, nullptr,
-				    exeDir_.c_str(), &si, &pi)) {
-			logLine("couldn't open CertiFried Studio: starting it failed (error %lu)", GetLastError());
+		void *environment = userEnvironment();
+		const BOOL started = CreateProcessW(exe.c_str(), commandLine.data(), nullptr, nullptr, FALSE,
+						    environment ? CREATE_UNICODE_ENVIRONMENT : 0, environment,
+						    workDir.c_str(), &si, &pi);
+		const DWORD error = started ? ERROR_SUCCESS : GetLastError();
+		if (environment) {
+			DestroyEnvironmentBlock(environment);
+		}
+		if (!started) {
+			logLine("couldn't open CertiFried Studio: starting it failed (error %lu)", error);
 			return false;
 		}
 		logLine("opened the Studio (pid %lu)", pi.dwProcessId);
 		CloseHandle(pi.hThread);
 		CloseHandle(pi.hProcess);
 		return true;
+	}
+
+	// The user's default environment (Windows' own for this user, not the one this process inherited), for
+	// CreateProcessW with CREATE_UNICODE_ENVIRONMENT; DestroyEnvironmentBlock frees it. nullptr (logged): the
+	// inherited one is used instead.
+	static void *userEnvironment()
+	{
+		HANDLE token = nullptr;
+		void *environment = nullptr;
+		DWORD error = ERROR_SUCCESS;
+		if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_IMPERSONATE | TOKEN_DUPLICATE, &token)) {
+			error = GetLastError();
+		} else {
+			if (!CreateEnvironmentBlock(&environment, token, FALSE)) {
+				error = GetLastError();
+				environment = nullptr;
+			}
+			CloseHandle(token);
+		}
+		if (!environment) {
+			logLine("the user's own environment could not be made (error %lu); the Studio gets the listener's",
+				error);
+		}
+		return environment;
 	}
 
 	// The tray's "Turn off": the same switch as the app's Tools item (plan ruling P3), then quit.

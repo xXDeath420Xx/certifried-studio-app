@@ -32,3 +32,12 @@ test('the committed fixture is a 16 kHz mono 16-bit PCM WAV with a line in ORIGI
   const origin = readFileSync(new URL('../../wake/tests/fixtures/ORIGIN.txt', import.meta.url), 'utf8');
   assert.ok(origin.includes(FIXTURE));
 });
+
+test('it runs the listener from its own folder, bin\\64bit\\wake, as wake-names.hpp kListenerInApp says (ruling R17)', async () => {
+  const { LISTENER_IN_PACKAGE } = await import('./wake-file.mjs');
+  const hpp = readFileSync(new URL('../../shared/wake-names.hpp', import.meta.url), 'utf8');
+  const m = hpp.match(/kListenerInApp\[\] = L"((?:[^"\\]|\\.)*)";/);
+  assert.ok(m, 'wake-names.hpp has kListenerInApp');
+  assert.deepEqual(LISTENER_IN_PACKAGE, m[1].replace(/\\\\/g, '\\').split('\\'));
+  assert.deepEqual(LISTENER_IN_PACKAGE, ['bin', '64bit', 'wake', 'certifried-wake.exe']);
+});

@@ -66,12 +66,16 @@ app's own voice shows the window; already showing → the window is raised.
 
 ### A. Wake listener
 
-**What it is.** `certifried-wake.exe`, a small native Windows program installed next to the app. It uses
+**What it is.** `certifried-wake.exe`, a small native Windows program installed with the app, in its own folder
+`bin\64bit\wake\` (with its DLLs, model and licence texts, so none of them sits next to `certifried-studio.exe`; it
+opens `..\certifried-studio.exe`; ruling R17). It uses
 sherpa-onnx keyword spotting (offline, Apache-2.0) with a small English keyword model (the ~3 MB zipformer
 GigaSpeech KWS model), shipped in the installer. Mic audio is read in WASAPI shared mode, so other programs (Discord,
 games, the Studio) are never blocked from the mic.
 
-**When it listens.** Only while neither Studio is running. It checks the two app mutexes about every 2 seconds:
+**When it listens.** Only while neither Studio is running, and no update of the app is being installed (Setup's
+`Local\CertiFriedStudioApp-UpdateInstalling` counts as "a Studio runs"; ruling R17). It checks the two app mutexes
+about every 2 seconds:
 
 - Either mutex present → the mic is **closed** (not just ignored) and the tray icon is hidden.
 - Neither present → the mic opens and the tray icon shows.
@@ -95,9 +99,11 @@ is an OBS source id or "communications" → OBS Mic/Aux, resolved by the bridge'
 `audio/mic-rules.cpp`), which the listener cannot resolve without OBS. So the **bridge writes the answer out**: whenever
 the voice mic is chosen or the app starts, it takes that source's `wasapi_input_capture` `device_id` (a Windows
 endpoint id, or "default") and saves it, with the device's friendly name, in the listener's own small file
-`%LOCALAPPDATA%\CertiFried Studio App\wake.json` (written by the app; the listener only reads it). Missing file,
-"default", or an endpoint that is unplugged → the Windows default recording device, and the tray tooltip says which
-device it is using. (The owner's audio runs through Voicemeeter, so the default device alone may be the wrong one.)
+`%LOCALAPPDATA%\CertiFried Studio App\wake.json` (written by the installed app only, never a portable copy; the
+listener only reads it). OBS's "default" for a mic is Windows' default **communications** device (win-wasapi
+`eCommunications`), so the bridge saves it as "communications" and the listener opens and follows that device (final
+review, R17). Missing file, "default", or an endpoint that is unplugged → the Windows default recording device, and the
+tray tooltip says which device it is using. (The owner's audio runs through Voicemeeter, so the default device alone may be the wrong one.)
 *(Builder-check answer; the app's choice.)*
 
 **Lead word → keywords.** The spotter needs keywords in the model's tokens. The listener encodes the phrases at start

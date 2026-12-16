@@ -219,6 +219,26 @@ void never_faster_than_1s()
 	CHECK(kRetryMaxMs == 30000);
 }
 
+// Final review, Important 1: "communications" (OBS's "Default" mic) opens and follows Windows' default communications
+// device; "default" keeps meaning the default recording device; anything else is an endpoint id.
+void endpoint_choice()
+{
+	const EndpointChoice comms = endpointChoice("communications");
+	CHECK(!comms.named);
+	CHECK(comms.role == DefaultRole::Communications);
+	for (const char *id : {"default", ""}) {
+		const EndpointChoice c = endpointChoice(id);
+		CHECK(!c.named);
+		CHECK(c.role == DefaultRole::Console);
+	}
+	const EndpointChoice named = endpointChoice("{0.0.1.00000000}.{6f0c8b1e-0000-4000-8000-000000000001}");
+	CHECK(named.named);
+	CHECK(named.role == DefaultRole::Console); // the default that stands in for a named endpoint
+	// Exact words only: anything else is taken as an endpoint id.
+	CHECK(endpointChoice("Communications").named);
+	CHECK(endpointChoice("Default").named);
+}
+
 } // namespace
 
 int main()
@@ -235,5 +255,7 @@ int main()
 	healthy_capture_starts_over();
 	std::printf("never_faster_than_1s\n");
 	never_faster_than_1s();
+	std::printf("endpoint_choice\n");
+	endpoint_choice();
 	return CHECK_RESULT();
 }
