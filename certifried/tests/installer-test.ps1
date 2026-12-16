@@ -16,7 +16,11 @@
       obs-browser profile with a cache, and hashes every file under %APPDATA%\obs-studio; makes an
       Electron Studio settings folder (electron-studio-fixture.ps1: settings.json, Local State with a
       DPAPI-sealed key, secrets.json in Electron's v10 format, a sound) plus sentinels, and hashes it;
-    - installs with /VERYSILENT /SUPPRESSMSGBOXES /TASKS=copyobs;
+    - installs with /VERYSILENT /SUPPRESSMSGBOXES /TASKS=copyobs, with a test "CertiFried Studio wake" Run value (the
+      wake listener's switch, wake-to-open Task 6b) written first;
+    - asserts the wake listener is installed (bin\64bit\certifried-wake.exe, sherpa-onnx-c-api.dll, onnxruntime.dll,
+      no onnxruntime_providers_shared.dll, and wake-model\ with exactly the int8 encoder, decoder and joiner, tokens.txt
+      and bpe.vocab) and that Setup started it (the Run value was there), then closes it with WM_CLOSE;
     - asserts the app and the copied settings exist, no .pdb or package bookkeeping was
       installed, updates\installed\<v>.exe exists, and installed.json records its SHA-256 (R23);
       scripts\ is copied and the copied Scripts.json points at it (R29 d), other script paths and
@@ -34,10 +38,13 @@
       the backup holds the UserEdited state and the long path but no caches (R29 b), that the
       update did not re-copy OBS settings over it, that it has no studio\voice\models,
       studio\voice\cuda-* or studio\logs but the rest of studio\ (R12), and that the app was not
-      started;
+      started; with the wake listener running (and a ping.exe copy named certifried-wake.exe running outside the app
+      folder), asserts Setup asked the listener to quit before its wait for the app folder's processes, did not have to
+      end it, started it again (a new process), and left the outside one alone;
     - locks a file in the settings folder and runs the installer as the updater does
       (/RELAUNCH=1): asserts Setup stops with a non-zero exit code before installing anything,
-      logs the backup failure, leaves no backup, and starts the installed app again (R29 a, b);
+      logs the backup failure, leaves no backup, and starts the installed app again (R29 a, b), and the wake listener
+      it quit again too; then the Run value is removed and the listener closed;
     - runs it again unlocked with /RELAUNCH=1: asserts success, a second backup, the files
       reinstalled, the finished marker before the restart, and the app started again (R29 a);
     - Task 2.15: runs it while a process (a copy of ping.exe) still runs from the app folder for a few seconds, and
@@ -64,8 +71,9 @@
     - Task 4.1 fix round 1 (ruling C1, review I2): with the wizard not done in the folder Setup filled, the app opens it
       once by itself without the OBS copy; the plain accept-all run copies the plugin as the user (never the elevated
       helper) and applies the tier and hybrid MP4 to the app's profile;
-    - uninstalls with /VERYSILENT and asserts the app folder is gone and the settings stay, byte-identical ("Remove my
-      settings" off, Task 4.3);
+    - with the Run value back and the listener started, uninstalls with /VERYSILENT and asserts the app folder is gone
+      and the settings stay, byte-identical ("Remove my settings" off, Task 4.3), the listener was asked to quit, no
+      certifried-wake.exe runs and the Run value is gone;
     - Task 3.4, elevated only (CI's runner is; there it must run): installs with /ALLUSERS and asserts Program Files,
       Inno's uninstall entry in HKLM naming that folder, no per-user entry or folder, the all-users Start menu group,
       the settings and kept installer still per-user; Setup's wait matches a process in the Program Files folder;
@@ -185,6 +193,12 @@ public static class AppWindows {
         return o.ToArray();
     }
     public static bool Close(long hwnd) { return PostMessageW(new IntPtr(hwnd), 0x0010, IntPtr.Zero, IntPtr.Zero); }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string cls, string title);
+    // WM_CLOSE to the first top-level window of the class (the wake listener's hidden window), as the app's switch does.
+    public static bool CloseClass(string cls) {
+        IntPtr h = FindWindowW(cls, null);
+        return h != IntPtr.Zero && PostMessageW(h, 0x0010, IntPtr.Zero, IntPtr.Zero);
+    }
 }
 }
 '@
@@ -276,6 +290,60 @@ $InstalledExe = Join-Path $InstalledDir "$Version.exe"
 $InstalledJson = Join-Path $InstalledDir 'installed.json'
 $BackupsDir = Join-Path $ConfigDir 'backups'
 $LogDir = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }
+# The wake listener (wake-to-open Task 6b) and its switch, the HKCU Run value (certifried/shared/wake-names.hpp).
+$WakeExe = Join-Path $AppDir 'bin\64bit\certifried-wake.exe'
+$WakeModelDir = Join-Path $AppDir 'bin\64bit\wake-model'
+$WakeRunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$WakeRunValue = 'CertiFried Studio wake'
+$WakeWindowClass = 'CertiFriedWake'
+
+# The Run value's text, or $null when there is none.
+function Get-WakeRunValue {
+    $k = Get-Item -LiteralPath $WakeRunKey -ErrorAction SilentlyContinue
+    if (-not $k) { return $null }
+    return $k.GetValue($WakeRunValue, $null)
+}
+# Turns the listener's switch on the way the app's Tools item does: the Run value holds the quoted exe path.
+function Set-WakeRunValue {
+    if (-not (Test-Path -LiteralPath $WakeRunKey)) { New-Item -Path $WakeRunKey -Force | Out-Null }
+    Set-ItemProperty -LiteralPath $WakeRunKey -Name $WakeRunValue -Value ('"' + $WakeExe + '"')
+}
+function Remove-WakeRunValue {
+    Remove-ItemProperty -LiteralPath $WakeRunKey -Name $WakeRunValue -ErrorAction SilentlyContinue
+}
+# certifried-wake.exe processes started from the installed app folder.
+function Get-InstalledWake {
+    return @(Get-Process -Name 'certifried-wake' -ErrorAction SilentlyContinue | Where-Object {
+            try { $_.Path -and ($_.Path -ieq $WakeExe) } catch { $false }
+        })
+}
+# Waits up to $Seconds for the installed listener to run as a process other than $NotPids; returns it, or $null.
+function Wait-WakeStarted([int] $Seconds, [int[]] $NotPids) {
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        $p = @(Get-InstalledWake | Where-Object { $NotPids -notcontains $_.Id })
+        if ($p.Count -gt 0) { $null = $p[0].Handle; return $p[0] }
+        Start-Sleep -Milliseconds 250
+    }
+    return $null
+}
+# Starts the installed listener the way the Run value does at sign-in, and waits for its window (it opens no mic on the
+# runner, which has no audio device: it just waits for one).
+function Start-WakeListener([string] $Step) {
+    $p = Start-Process -FilePath $WakeExe -WorkingDirectory (Split-Path -Parent $WakeExe) -PassThru
+    $null = $p.Handle
+    Check ($null -ne (Wait-WakeStarted 30 @())) "${Step}: the wake listener runs before it"
+    Start-Sleep -Seconds 2
+    Check (-not $p.HasExited) "${Step}: the wake listener keeps running" "exit code $(if ($p.HasExited) { $p.ExitCode })"
+    return $p
+}
+# Closes the installed listener as the app's switch does (WM_CLOSE to its hidden window) and asserts it exits.
+function Stop-WakeListener([string] $Step) {
+    $running = @(Get-InstalledWake)
+    Check ($running.Count -eq 1) "${Step}: one wake listener runs before it is closed" "$($running.Count) running"
+    Check ([CfInstallerTest.AppWindows]::CloseClass($WakeWindowClass)) "${Step}: WM_CLOSE posted to the wake listener's window"
+    Check ($running[0].WaitForExit(10000)) "${Step}: the wake listener exits on WM_CLOSE"
+}
 
 Write-Host "Installer: $Installer"
 Write-Host "Version:   $Version"
@@ -293,6 +361,8 @@ foreach ($d in @($ElectronConfigDir, $ElectronAppDir)) {
 # The asserts below (exactly 1 backup, settings copied) need a clean profile.
 Check (-not (Test-Path -LiteralPath $ConfigDir)) 'precondition: no CertiFried Studio settings folder yet' $ConfigDir
 Check (-not (Test-Path -LiteralPath $AppDir)) 'precondition: CertiFried Studio App not installed yet' $AppDir
+Check ($null -eq (Get-WakeRunValue)) 'precondition: no "CertiFried Studio wake" Run value yet' "$(Get-WakeRunValue)"
+Check (@(Get-Process -Name 'certifried-wake' -ErrorAction SilentlyContinue).Count -eq 0) 'precondition: no certifried-wake.exe runs'
 
 # ---------------------------------------------------------------- fixture and snapshot
 
@@ -345,6 +415,8 @@ Check ($obsBefore -ne '') 'fixture: obs-studio snapshot is not empty'
 New-Item -ItemType Directory -Force -Path $OldStartMenuGroup | Out-Null
 foreach ($n in $OldStartMenuLinks + @('my-notes.txt')) { [System.IO.File]::WriteAllText((Join-Path $OldStartMenuGroup $n), 'old') }
 
+# The wake listener's switch is on before the first install (as the app's Tools item writes it: the quoted exe path).
+Set-WakeRunValue
 $log1 = Join-Path $LogDir 'cf-install-1.log'
 $code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS="copyobs"', "/LOG=`"$log1`"")
 Check ($code -eq 0) 'install 1: exit code 0' "exit code $code"
@@ -401,6 +473,23 @@ Check (Test-Path -LiteralPath (Join-Path $browserCopy 'Local Storage\leveldb\000
 Check (-not (Test-Path -LiteralPath (Join-Path $browserCopy 'Cache'))) 'install 1: obs-browser Cache not copied'
 
 Check (Test-Path -LiteralPath $InstalledExe -PathType Leaf) "install 1: updates\installed\$Version.exe kept" $InstalledExe
+
+# Wake-to-open Task 6b: the listener, the two DLLs it loads and exactly its model files.
+foreach ($n in @('certifried-wake.exe', 'sherpa-onnx-c-api.dll', 'onnxruntime.dll')) {
+    Check (Test-Path -LiteralPath (Join-Path $AppDir "bin\64bit\$n") -PathType Leaf) "install 1: bin\64bit\$n installed (wake listener)"
+}
+Check (-not (Test-Path -LiteralPath (Join-Path $AppDir 'bin\64bit\onnxruntime_providers_shared.dll'))) 'install 1: onnxruntime_providers_shared.dll not installed (the listener uses the CPU provider)'
+$wakeModelFiles = @(Get-ChildItem -LiteralPath $WakeModelDir -Recurse -Force | ForEach-Object { $_.FullName.Substring($WakeModelDir.Length + 1) } | Sort-Object)
+$wakeModelExpected = @('bpe.vocab', 'decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx', 'encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx',
+    'joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx', 'tokens.txt')
+Check (($wakeModelFiles -join '|') -ceq ($wakeModelExpected -join '|')) 'install 1: bin\64bit\wake-model holds exactly the int8 model, tokens.txt and bpe.vocab' ($wakeModelFiles -join ', ')
+# The Run value was there, so Setup started the listener (as the original user).
+$wake1 = Wait-WakeStarted 30 @()
+Check ($null -ne $wake1) 'install 1: the wake listener runs after the install (its Run value was there)'
+Check ($log1Text.Contains("CertiFried: no wake listener runs from $AppDir")) 'install 1: Setup looked for a running wake listener first'
+Check ($log1Text.Contains("CertiFried: started the wake listener $WakeExe (after the install)")) 'install 1: Setup log says it started the wake listener'
+# The steps up to the next install run without it.
+Stop-WakeListener 'install 1'
 
 # R23: installed.json records the SHA-256 (lowercase hex) of the kept installer.
 function Assert-InstalledRecord([string] $Step) {
@@ -531,9 +620,35 @@ foreach ($r in $studioSkipped + $studioKept) { if (-not (Test-Path -LiteralPath 
 New-Item -ItemType Directory -Force -Path $OldStartMenuGroup | Out-Null
 foreach ($n in $OldStartMenuLinks) { [System.IO.File]::WriteAllText((Join-Path $OldStartMenuGroup $n), 'old') }
 
+# Wake-to-open Task 6b: the listener runs (its switch still on) while the update installs, and a program of the same name
+# runs from outside the app folder (a copy of ping.exe), which Setup must leave alone.
+$wakeA = Start-WakeListener 'install 2'
+$WakeOutsideDir = Join-Path $LogDir 'cf-wake-outside'
+$WakeOutside = Join-Path $WakeOutsideDir 'bin\64bit\certifried-wake.exe'
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $WakeOutside) | Out-Null
+Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\PING.EXE') -Destination $WakeOutside -Force
+$wakeOutsideProc = Start-Process -FilePath $WakeOutside -ArgumentList @('-n', '600', '127.0.0.1') -WindowStyle Hidden -PassThru
+$null = $wakeOutsideProc.Handle
+
 $log2 = Join-Path $LogDir 'cf-install-2.log'
 $code = Invoke-Silently $Installer @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log2`"")
 Check ($code -eq 0) 'install 2: exit code 0' "exit code $code"
+$log2Text = Get-Content -LiteralPath $log2 -Raw
+$asked2 = $log2Text.IndexOf("CertiFried: asked the wake listener to quit (pid $($wakeA.Id))")
+Check ($asked2 -ge 0) 'install 2: Setup asked the running wake listener to quit'
+Check ($log2Text -match 'CertiFried: the wake listener quit \(after \d+\.\d s\)') 'install 2: the wake listener quit when asked'
+Check (-not $log2Text.Contains('CertiFried: ended the wake listener')) 'install 2: Setup did not have to end it'
+Check ($wakeA.WaitForExit(5000)) 'install 2: the wake listener that ran before the update has exited'
+$noProcess2 = $log2Text.IndexOf('CertiFried: no process is running from')
+Check (($noProcess2 -gt $asked2)) 'install 2: the listener quit before the wait for the app folder''s processes, which found none'
+$wakeB = Wait-WakeStarted 30 @($wakeA.Id)
+Check ($null -ne $wakeB) 'install 2: the wake listener was started again after the update (a new process)'
+Check ($log2Text.Contains("CertiFried: started the wake listener $WakeExe (after the install)")) 'install 2: Setup log says it started the wake listener again'
+Check (-not $wakeOutsideProc.HasExited) 'install 2: the certifried-wake.exe outside the app folder still runs'
+Check (-not $log2Text.Contains("(pid $($wakeOutsideProc.Id))")) 'install 2: the certifried-wake.exe outside the app folder is not named in the Setup log'
+try { $wakeOutsideProc.Kill() } catch { }
+$null = $wakeOutsideProc.WaitForExit(10000)
+Remove-Item -LiteralPath $WakeOutsideDir -Recurse -Force
 Start-Sleep -Seconds 5
 Check (@(Get-AppProcesses).Count -eq 0) 'install 2: app not started without /RELAUNCH=1'
 Check (-not (Test-Path -LiteralPath $OldStartMenuGroup)) 'install 2: the old "CertiFried Studio (new)" Start menu group was removed' $OldStartMenuGroup
@@ -608,6 +723,15 @@ Check ($log3Text -match 'Restarted .*certifried-studio\.exe') 'install 3: Setup 
 Check (Wait-AppStarted 60) 'install 3: the installed app is running again (/RELAUNCH=1)'
 Stop-App
 Remove-Item -LiteralPath $lockedPath -Force
+# Wake-to-open Task 6b: Setup quit the listener before it stopped, and started it again as it ended.
+Check ($log3Text.Contains("CertiFried: asked the wake listener to quit (pid $($wakeB.Id))")) 'install 3: Setup asked the wake listener to quit before it stopped'
+Check ($wakeB.WaitForExit(5000)) 'install 3: that wake listener has exited'
+Check ($log3Text.Contains("CertiFried: started the wake listener $WakeExe (Setup ended without finishing the install)")) 'install 3: Setup log says it started the wake listener again as it ended'
+$wakeC = Wait-WakeStarted 30 @($wakeA.Id, $wakeB.Id)
+Check ($null -ne $wakeC) 'install 3: the wake listener runs again after the stopped update'
+# The later steps run with the switch off and no listener.
+Remove-WakeRunValue
+Stop-WakeListener 'install 3'
 
 # ---------------------------------------------------------------- 4. update with /RELAUNCH=1 (R29)
 
@@ -1013,6 +1137,9 @@ $configBeforeUninstall = (Get-TreeHashes $ConfigDir) -join "`n"
 Check ($configBeforeUninstall -ne '') 'uninstall: the settings folder has files before the uninstall'
 $uninstaller = @(Get-ChildItem -LiteralPath $AppDir -File -Filter 'unins*.exe' | Sort-Object Name)
 Check ($uninstaller.Count -ge 1) 'uninstall: uninstaller exists' $AppDir
+# Wake-to-open Task 6b: the listener's switch is on and it runs; the uninstall quits it and removes the Run value.
+Set-WakeRunValue
+$wakeU = Start-WakeListener 'uninstall'
 $uninstallLog = Join-Path $LogDir 'cf-uninstall.log'
 $code = Invoke-Silently $uninstaller[0].FullName @('/VERYSILENT', '/NORESTART', "/LOG=`"$uninstallLog`"")
 Check ($code -eq 0) 'uninstall: exit code 0' "exit code $code"
@@ -1025,6 +1152,12 @@ Check (-not (Test-Path -LiteralPath $StartMenuGroup)) 'uninstall: Start menu gro
 Check (Test-Path -LiteralPath (Join-Path $ConfigDir 'basic') -PathType Container) 'uninstall: settings kept (silent uninstall answers No)'
 Check (((Get-TreeHashes $ConfigDir) -join "`n") -ceq $configBeforeUninstall) 'uninstall, Remove my settings off: the settings folder is byte-identical'
 Check ((Get-Content -LiteralPath $uninstallLog -Raw).Contains('CertiFried: remove my settings: no')) 'uninstall, Remove my settings off: the log says so'
+$uninstallText = Get-Content -LiteralPath $uninstallLog -Raw
+Check ($uninstallText.Contains("CertiFried: asked the wake listener to quit (pid $($wakeU.Id))")) 'uninstall: the wake listener was asked to quit'
+Check ($wakeU.WaitForExit(5000)) 'uninstall: the wake listener has exited'
+Check (@(Get-Process -Name 'certifried-wake' -ErrorAction SilentlyContinue).Count -eq 0) 'uninstall: no certifried-wake.exe runs'
+Check ($null -eq (Get-WakeRunValue)) 'uninstall: the "CertiFried Studio wake" Run value is gone' "$(Get-WakeRunValue)"
+Check ($uninstallText.Contains('CertiFried: removed the Run value "CertiFried Studio wake"')) 'uninstall: the log says the Run value was removed'
 
 # ---------------------------------------------------------------- 6b. install for all users (Task 3.4)
 

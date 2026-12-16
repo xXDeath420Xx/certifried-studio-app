@@ -2,10 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync, existsSync, readdirSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { planOverlay, hasGpuPriority, sha256File, globToRegExp, checkOutDir } from './package-lib.mjs';
+import { planOverlay, hasGpuPriority, sha256File, globToRegExp, checkOutDir, wakeExpectedFiles, checkWakeFiles } from './package-lib.mjs';
 
 const ours = {
   add: ['bin/64bit/certifried-studio.exe', 'data/obs-studio/**', 'core/rtmp-services/**', 'core/certifried-bridge/**'],
@@ -153,13 +154,14 @@ test('package.mjs --engine installs the engine folder as studio-engine/** (ours)
     touch(off, 'bin/64bit/obs64.exe');
     touch(off, 'bin/64bit/libobs-d3d11.dll', 'xx D3D11 GPU priority setup success xx');
     for (const p of JSON.parse(readFileSync(new URL('./ours.json', import.meta.url), 'utf8')).add) {
-      if (!p.startsWith('studio-engine/')) touch(b, p.replace('**', 'a.txt'));
+      if (!p.startsWith('studio-engine/') && !p.startsWith('bin/64bit/wake-model/')) touch(b, p.replace('**', 'a.txt'));
     }
+    const wakePin = wakeFixture(d, b);
     touch(eng, 'node.exe', 'node');
     touch(eng, 'app/src/engine/engine-main.js', 'main');
     touch(eng, 'streamdeck/com.certifried.studio.streamDeckPlugin', 'sd');
     touch(eng, 'loupedeck/CertiFried.lplug4', 'ld');
-    const r = spawnSync(process.execPath, [script, '--official-dir', off, '--build', b, '--engine', eng, '--out', out], { encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [script, '--official-dir', off, '--build', b, '--engine', eng, '--wake-pin', wakePin, '--out', out], { encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(readFileSync(join(out, 'studio-engine/node.exe'), 'utf8'), 'node');
     assert.equal(readFileSync(join(out, 'studio-engine/app/src/engine/engine-main.js'), 'utf8'), 'main');
@@ -190,12 +192,13 @@ test('package.mjs --veyra installs the Veyra folder as veyra-headless/** (ours) 
     touch(off, 'bin/64bit/obs64.exe');
     touch(off, 'bin/64bit/libobs-d3d11.dll', 'xx D3D11 GPU priority setup success xx');
     for (const p of JSON.parse(readFileSync(new URL('./ours.json', import.meta.url), 'utf8')).add) {
-      if (!p.startsWith('veyra-headless/')) touch(b, p.replace('**', 'a.txt'));
+      if (!p.startsWith('veyra-headless/') && !p.startsWith('bin/64bit/wake-model/')) touch(b, p.replace('**', 'a.txt'));
     }
+    const wakePin = wakeFixture(d, b);
     touch(veyra, 'veyra-headless.exe', 'exe');
     touch(veyra, 'avcodec-63.dll', 'dll');
     touch(veyra, 'shaders/dis/a.dxil', 'shader');
-    const r = spawnSync(process.execPath, [script, '--official-dir', off, '--build', b, '--veyra', veyra, '--out', out], { encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [script, '--official-dir', off, '--build', b, '--veyra', veyra, '--wake-pin', wakePin, '--out', out], { encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(readFileSync(join(out, 'veyra-headless/veyra-headless.exe'), 'utf8'), 'exe');
     assert.equal(readFileSync(join(out, 'veyra-headless/shaders/dis/a.dxil'), 'utf8'), 'shader');
@@ -213,5 +216,171 @@ test('package.mjs --veyra installs the Veyra folder as veyra-headless/** (ours) 
     const r3 = spawnSync(process.execPath, [script, '--official-dir', off, '--build', b, '--veyra', veyra, '--out', join(d, 'out3')], { encoding: 'utf8' });
     assert.equal(r3.status, 2);
     assert.match(r3.stderr, /both --build and --veyra/);
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
+
+// ---------------------------------------------------------------- the wake listener (wake-to-open Task 6b)
+
+const realPin = JSON.parse(readFileSync(new URL('../wake/sherpa-pin.json', import.meta.url), 'utf8'));
+const wakeModel = 'bin/64bit/wake-model';
+const int8 = (part) => `${wakeModel}/${part}-epoch-12-avg-2-chunk-16-left-64.int8.onnx`;
+
+test('wakeExpectedFiles: the exe, two DLLs and wake-model\\ with exactly the int8 model, tokens.txt and bpe.vocab', () => {
+  const w = wakeExpectedFiles(realPin);
+  assert.deepEqual([...w.keys()].sort(), [
+    'bin/64bit/certifried-wake.exe',
+    'bin/64bit/onnxruntime.dll',
+    'bin/64bit/sherpa-onnx-c-api.dll',
+    int8('decoder'), int8('encoder'), int8('joiner'),
+    `${wakeModel}/bpe.vocab`,
+    `${wakeModel}/tokens.txt`,
+  ].sort());
+  assert.equal(w.get('bin/64bit/certifried-wake.exe'), null, 'the exe is built here, so it has no pinned digest');
+  assert.equal(w.get('bin/64bit/sherpa-onnx-c-api.dll'), realPin.sherpaOnnx.files['lib/sherpa-onnx-c-api.dll']);
+  assert.equal(w.get('bin/64bit/onnxruntime.dll'), realPin.sherpaOnnx.files['lib/onnxruntime.dll']);
+  assert.equal(w.get(int8('encoder')), realPin.model.files['encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx']);
+  assert.equal(w.get(`${wakeModel}/tokens.txt`), realPin.model.files['tokens.txt']);
+  // R7: the committed bpe.vocab, checked against the pin's own digest for it.
+  assert.equal(w.get(`${wakeModel}/bpe.vocab`), realPin.bpeVocab.sha256);
+});
+
+test('wakeExpectedFiles: refuses a pin without an int8 encoder, decoder or joiner', () => {
+  const pin = structuredClone(realPin);
+  delete pin.model.files['joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx'];
+  assert.throws(() => wakeExpectedFiles(pin), /joiner/);
+});
+
+// The packaged file list and digests a correct package has (from the real pin).
+const goodWake = () => {
+  const w = wakeExpectedFiles(realPin);
+  const digests = {};
+  for (const [p, sha] of w) if (sha) digests[p] = sha;
+  return { files: ['bin/64bit/certifried-studio.exe', 'bin/64bit/obs.dll', ...w.keys()], digests };
+};
+
+test('checkWakeFiles: a correct package has no errors', () => {
+  const { files, digests } = goodWake();
+  assert.deepEqual(checkWakeFiles(files, digests, realPin), []);
+});
+
+test('checkWakeFiles: a missing file, a wrong digest (bpe.vocab) and a missing digest are errors', () => {
+  const { files, digests } = goodWake();
+  assert.ok(checkWakeFiles(files.filter((f) => !f.endsWith('/tokens.txt')), digests, realPin).some((e) => /missing.*tokens\.txt/.test(e)));
+  assert.ok(checkWakeFiles(files.filter((f) => !f.endsWith('certifried-wake.exe')), digests, realPin).some((e) => /missing.*certifried-wake\.exe/.test(e)));
+  const bad = { ...digests, [`${wakeModel}/bpe.vocab`]: '0'.repeat(64) };
+  const errs = checkWakeFiles(files, bad, realPin);
+  assert.equal(errs.length, 1);
+  assert.match(errs[0], /bpe\.vocab/);
+  assert.match(errs[0], /sha256/);
+  const none = { ...digests };
+  delete none['bin/64bit/onnxruntime.dll'];
+  assert.ok(checkWakeFiles(files, none, realPin).some((e) => /onnxruntime\.dll/.test(e)));
+});
+
+test('checkWakeFiles: wake-model\\ holds nothing else (fp32 model, test_wavs, bpe.model), no providers DLL is shipped', () => {
+  const { files, digests } = goodWake();
+  for (const extra of [
+    `${wakeModel}/encoder-epoch-12-avg-2-chunk-16-left-64.onnx`,
+    `${wakeModel}/test_wavs/0.wav`,
+    `${wakeModel}/bpe.model`,
+    'bin/64bit/onnxruntime_providers_shared.dll',
+  ]) {
+    const errs = checkWakeFiles([...files, extra], digests, realPin);
+    assert.equal(errs.length, 1, extra);
+    assert.ok(errs[0].includes(extra), errs[0]);
+  }
+});
+
+test('ours.json adds every wake file from the build (and the listener\'s .pdb), and nothing of the archives\' extras', () => {
+  const real = JSON.parse(readFileSync(new URL('./ours.json', import.meta.url), 'utf8'));
+  const add = real.add.map(globToRegExp);
+  for (const p of [...wakeExpectedFiles(realPin).keys(), 'bin/64bit/certifried-wake.pdb']) {
+    assert.ok(add.some((r) => r.test(p)), `ours.json does not add ${p}`);
+  }
+  for (const p of ['bin/64bit/onnxruntime_providers_shared.dll', 'bin/64bit/sherpa-onnx-cxx-api.dll', 'bin/64bit/onnxruntime.lib']) {
+    assert.ok(!add.some((r) => r.test(p)), `ours.json adds ${p}`);
+  }
+});
+
+// Writes the wake files into the build folder b (made-up contents) and a pin in d that pins exactly those contents, as
+// sherpa-pin.json pins the real ones. Returns the pin's path (package.mjs --wake-pin, test-only).
+function wakeFixture(d, b) {
+  const pin = structuredClone(realPin);
+  const sha = (t) => createHash('sha256').update(t).digest('hex');
+  for (const p of wakeExpectedFiles(realPin).keys()) {
+    const text = `wake fixture ${p}\n`;
+    touch(b, p, text);
+    const name = p.split('/').pop();
+    if (p.startsWith(`${wakeModel}/`)) {
+      if (name === 'bpe.vocab') pin.bpeVocab.sha256 = sha(text);
+      else pin.model.files[name] = sha(text);
+    } else if (name.endsWith('.dll')) pin.sherpaOnnx.files[`lib/${name}`] = sha(text);
+  }
+  touch(b, 'bin/64bit/certifried-wake.pdb', 'pdb');
+  const f = join(d, 'wake-pin.json');
+  writeFileSync(f, JSON.stringify(pin));
+  return f;
+}
+
+// An official tree and a build that pass the plan and the GPU check; the wake files from wakeFixture.
+function wakePackageInputs(d) {
+  const off = join(d, 'off'), b = join(d, 'b');
+  for (const f of JSON.parse(readFileSync(new URL('./official-required.json', import.meta.url), 'utf8'))) touch(off, f);
+  touch(off, 'bin/64bit/obs64.exe');
+  touch(off, 'bin/64bit/libobs-d3d11.dll', 'xx D3D11 GPU priority setup success xx');
+  for (const p of JSON.parse(readFileSync(new URL('./ours.json', import.meta.url), 'utf8')).add) {
+    if (!p.startsWith('bin/64bit/wake-model/')) touch(b, p.replace('**', 'a.txt'));
+  }
+  return { off, b, pin: wakeFixture(d, b) };
+}
+
+test('package.mjs puts the wake listener, its two DLLs and wake-model\\ into bin\\64bit (ours), digests checked', () => {
+  const d = mkdtempSync(join(tmpdir(), 'cf-wake-pkg-'));
+  try {
+    const { off, b, pin } = wakePackageInputs(d);
+    // What the archives hold besides: never packaged (not in ours.json "add").
+    touch(b, 'bin/64bit/onnxruntime_providers_shared.dll', 'not needed at runtime');
+    touch(b, 'bin/64bit/sherpa-onnx-cxx-api.dll', 'not used');
+    const out = join(d, 'out');
+    const r = spawnSync(process.execPath, [script, '--official-dir', off, '--build', b, '--wake-pin', pin, '--out', out], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    const m = JSON.parse(readFileSync(join(out, 'certifried-manifest.json'), 'utf8'));
+    for (const p of wakeExpectedFiles(realPin).keys()) {
+      assert.equal(readFileSync(join(out, p), 'utf8'), `wake fixture ${p}\n`, p);
+      assert.equal(m.files[p], 'ours', p);
+    }
+    assert.deepEqual(readdirSync(join(out, wakeModel)).sort(), ['bpe.vocab', 'decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx',
+      'encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx', 'joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx', 'tokens.txt']);
+    assert.equal(existsSync(join(out, 'bin/64bit/onnxruntime_providers_shared.dll')), false);
+    assert.equal(existsSync(join(out, 'bin/64bit/sherpa-onnx-cxx-api.dll')), false);
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
+
+test('package.mjs refuses a bpe.vocab whose sha256 is not the pinned one, and an extra file in wake-model\\', () => {
+  const d = mkdtempSync(join(tmpdir(), 'cf-wake-bad-'));
+  try {
+    const { off, b, pin } = wakePackageInputs(d);
+    touch(b, `${wakeModel}/bpe.vocab`, 'edited\n');
+    const out = join(d, 'out');
+    const r = spawnSync(process.execPath, [script, '--official-dir', off, '--build', b, '--wake-pin', pin, '--out', out], { encoding: 'utf8' });
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /bpe\.vocab/);
+    assert.match(r.stderr, /sha256/);
+    assert.equal(existsSync(out), false);
+    assert.deepEqual(readdirSync(d).sort(), ['b', 'off', 'wake-pin.json']);
+
+    touch(b, `${wakeModel}/bpe.vocab`, `wake fixture ${wakeModel}/bpe.vocab\n`);
+    touch(b, `${wakeModel}/encoder-epoch-12-avg-2-chunk-16-left-64.onnx`, 'fp32');
+    const r2 = spawnSync(process.execPath, [script, '--official-dir', off, '--build', b, '--wake-pin', pin, '--out', out], { encoding: 'utf8' });
+    assert.equal(r2.status, 2);
+    assert.match(r2.stderr, /encoder-epoch-12-avg-2-chunk-16-left-64\.onnx/);
+    assert.equal(existsSync(out), false);
+
+    // Without --wake-pin the real pin is used: made-up DLLs and model files are refused.
+    rmSync(join(b, `${wakeModel}/encoder-epoch-12-avg-2-chunk-16-left-64.onnx`));
+    const r3 = spawnSync(process.execPath, [script, '--official-dir', off, '--build', b, '--out', out], { encoding: 'utf8' });
+    assert.equal(r3.status, 2);
+    assert.match(r3.stderr, /sha256/);
+    assert.equal(existsSync(out), false);
   } finally { rmSync(d, { recursive: true, force: true }); }
 });

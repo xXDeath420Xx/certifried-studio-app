@@ -190,6 +190,8 @@ jobs:
           "zip=out/official/$name" >> $env:GITHUB_OUTPUT
           "sha256=$($digest.Substring(7))" >> $env:GITHUB_OUTPUT
 
+      # The wake listener (wake-to-open Task 6b) comes with out/install: certifried-wake.exe, its two sherpa-onnx DLLs and
+      # bin/64bit/wake-model (certifried/wake/CMakeLists.txt install rules); package.mjs checks each against sherpa-pin.json.
       - name: Package
         run: |
           node certifried/build/package.mjs --official-zip '${{ steps.official.outputs.zip }}' --expected-sha256 '${{ steps.official.outputs.sha256 }}' --build out/install --engine out/engine/studio-engine --veyra out/engine/veyra-headless --out out/package

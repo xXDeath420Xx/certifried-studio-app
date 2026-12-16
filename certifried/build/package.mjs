@@ -3,15 +3,19 @@
 //   node certifried/build/package.mjs --official-zip <zip> --expected-sha256 <hex> --build <install dir> [--engine <studio-engine dir>] [--veyra <veyra-headless dir>] --out out/package
 // --engine <dir> adds a built studio-engine folder (certifried/build/engine.mjs) as studio-engine/** (plan Task 2.5).
 // --veyra <dir> adds the veyra-headless folder engine.mjs makes from veyra-pin.json as veyra-headless/** (plan Task 5.3).
+// The wake listener (wake-to-open Task 6b) comes from --build: certifried-wake.exe, sherpa-onnx-c-api.dll, onnxruntime.dll
+// in bin/64bit and bin/64bit/wake-model/ (certifried/wake/CMakeLists.txt installs them). Each is checked against
+// certifried/wake/sherpa-pin.json (bpe.vocab against its bpeVocab digest), and wake-model/ must hold exactly those files.
+// Test-only: --wake-pin <file> checks against another pin (made-up files in the tests); never use it for a release.
 // Test-only alternative: --official-dir <dir> uses an already-extracted tree and SKIPS the digest check.
 // Never use it for a real release; --official-zip always verifies the digest first.
 // The tree is assembled in <out>.tmp-<pid> and renamed to <out> only on full success.
-// Exit codes: 0 ok, 2 any failure (digest mismatch, unsafe --out, plan errors, missing GPU priority), 1 usage error.
+// Exit codes: 0 ok, 2 any failure (digest mismatch, unsafe --out, plan errors, missing GPU priority, wake files), 1 usage error.
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, copyFileSync, rmSync, existsSync, cpSync, renameSync } from 'node:fs';
 import { join, dirname, basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { planOverlay, hasGpuPriority, sha256File, checkOutDir, OUT_MARKER } from './package-lib.mjs';
+import { planOverlay, hasGpuPriority, sha256File, checkOutDir, OUT_MARKER, wakeExpectedFiles, checkWakeFiles } from './package-lib.mjs';
 import { computeVersion, gitVersionInfo } from './version.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -20,7 +24,7 @@ const readJson = (f) => JSON.parse(readFileSync(join(here, f), 'utf8'));
 
 function parseArgs(argv) {
   const opts = {};
-  const names = ['official-zip', 'official-dir', 'expected-sha256', 'build', 'engine', 'veyra', 'out'];
+  const names = ['official-zip', 'official-dir', 'expected-sha256', 'build', 'engine', 'veyra', 'wake-pin', 'out'];
   for (let i = 0; i < argv.length; i++) {
     const n = argv[i].replace(/^--/, '');
     if (!argv[i].startsWith('--') || !names.includes(n)) throw new Error(`unknown argument: ${argv[i]}`);
@@ -110,6 +114,15 @@ async function main() {
 
     // 4. The GPU-priority DLL must be the official one.
     if (!hasGpuPriority(readFileSync(join(tmp, 'bin/64bit/libobs-d3d11.dll')))) throw new Error('packaged libobs-d3d11.dll lacks GPU priority support');
+
+    // 4b. The wake listener's files: the pinned DLLs and model files, the committed bpe.vocab, nothing else in wake-model.
+    const wakePin = JSON.parse(readFileSync(opts['wake-pin'] ?? join(repoRoot, 'certifried/wake/sherpa-pin.json'), 'utf8'));
+    const packaged = [...plan.fromOfficial, ...plan.fromBuild];
+    const present = new Set(packaged);
+    const digests = {};
+    for (const [p, sha] of wakeExpectedFiles(wakePin)) if (sha && present.has(p)) digests[p] = await sha256File(join(tmp, p));
+    const wakeErrors = checkWakeFiles(packaged, digests, wakePin);
+    if (wakeErrors.length) throw new Error(`wake listener files are wrong:\n  ${wakeErrors.join('\n  ')}`);
 
     // 5. Manifest and marker.
     const info = gitVersionInfo(repoRoot);

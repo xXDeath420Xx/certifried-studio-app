@@ -16,6 +16,18 @@
      stay behind in them). At the install step they are renamed to <name>.cf-previous before any file is copied; the
      renamed copy is deleted only once the install has finished, and put back when Setup ends without finishing. A
      <name>.cf-previous that a killed Setup left behind is put back (when <name> is missing) or deleted at the next run.
+  3. The wake listener, certifried-wake.exe (wake-to-open Task 6b). It runs from bin\64bit of the app folder, started at
+     sign-in by the HKCU Run value UpdateGuardWakeRunValue while the app's "Open the Studio by voice" switch is on. So
+     before any file is replaced (PrepareToInstall: after the mutex above is taken, before the wait for the app folder's
+     processes and the settings backup), and on uninstall, UpdateGuardQuitWakeListener asks it to quit (WM_CLOSE to its
+     hidden window, class UpdateGuardWakeWindowClass, only when that window's process is this folder's listener), waits
+     up to UpdateGuardWakeQuitMs for its mutex to go, and only then ends a certifried-wake.exe that still runs, and only
+     one whose image is <app>\bin\64bit\certifried-wake.exe (checked again on the opened process; never any other
+     process). After the install, and when Setup ends without finishing after it quit one, UpdateGuardStartWakeListener
+     starts it again if the Run value is there and starts this folder's listener: with ExecAsOriginalUser, never
+     elevated (an elevated listener would start the Studio elevated). UpdateGuardWakeUninstall quits it, then removes the
+     Run value when it starts this folder's listener (as the uninstaller does with the app's own login item).
+  Needs app-wait.iss (process list, image paths) included before this file.
   Kept as a Pascal comment: this file follows app-wait.iss's [Code], where a ";" line is not a comment. }
 
 const
@@ -24,6 +36,23 @@ const
   UpdateGuardSuffix = '.cf-previous';
   UpdateGuardRenameTries = 10;
   UpdateGuardRenameWaitMs = 300;
+  { The wake listener's names, as in certifried/shared/wake-names.hpp (installer/update-guard-wake.test.mjs keeps them
+    the same). }
+  UpdateGuardWakeRunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  UpdateGuardWakeRunValue = 'CertiFried Studio wake';
+  UpdateGuardWakeWindowClass = 'CertiFriedWake';
+  UpdateGuardWakeMutexName = 'Local\CertiFriedStudio-Wake';
+  UpdateGuardWakeExeInApp = '\bin\64bit\certifried-wake.exe';
+  { How long a listener asked to quit gets for its mutex to go; then how long each one still running gets to exit by
+    itself before it is ended; then how long Setup waits for the ended one to be gone. }
+  UpdateGuardWakeQuitMs = 5000;
+  UpdateGuardWakeGraceMs = 2000;
+  UpdateGuardWakeEndWaitMs = 3000;
+  UpdateGuardWakePollMs = 100;
+  UpdateGuardWmClose = $0010;
+  UpdateGuardSynchronize = $00100000;
+  UpdateGuardProcessTerminate = $0001;
+  UpdateGuardWaitObject0 = 0;
 
 var
   UpdateGuardMutex: THandle;
@@ -32,11 +61,24 @@ var
   UpdateGuardSetAside: TArrayOfString;
   UpdateGuardInstallStarted: Boolean;
   UpdateGuardInstallFinished: Boolean;
+  { This run made a wake listener of UpdateGuardWakeAppDir quit (or ended it); UpdateGuardStartWakeListener has run
+    (it starts the listener only when its switch is on). }
+  UpdateGuardWakeQuit: Boolean;
+  UpdateGuardWakeStarted: Boolean;
+  UpdateGuardWakeAppDir: String;
 
 function UpdateGuardCreateMutex(Attributes: THandle; InitialOwner: Integer; Name: String): THandle;
   external 'CreateMutexW@kernel32.dll stdcall';
 function UpdateGuardCloseHandle(Handle: THandle): Integer;
   external 'CloseHandle@kernel32.dll stdcall';
+function UpdateGuardOpenMutex(DesiredAccess: Cardinal; InheritHandle: Integer; Name: String): THandle;
+  external 'OpenMutexW@kernel32.dll stdcall';
+function UpdateGuardGetWindowThreadProcessId(Wnd: HWND; var ProcessId: Cardinal): Cardinal;
+  external 'GetWindowThreadProcessId@user32.dll stdcall';
+function UpdateGuardTerminateProcess(Process: THandle; ExitCode: Cardinal): Integer;
+  external 'TerminateProcess@kernel32.dll stdcall';
+function UpdateGuardWaitForSingleObject(Handle: THandle; Milliseconds: Cardinal): Cardinal;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
 
 procedure UpdateGuardNames(var Names: TArrayOfString);
 begin
@@ -198,8 +240,217 @@ begin
   SetArrayLength(UpdateGuardSetAside, 0);
 end;
 
+{ ---------------------------------------------------------------- the wake listener }
+
+function UpdateGuardWakeExe(const AppDir: String): String;
+begin
+  Result := RemoveBackslash(AppDir) + UpdateGuardWakeExeInApp;
+end;
+
+{ True while a wake listener runs in this Windows session (it holds UpdateGuardWakeMutexName). }
+function UpdateGuardWakeMutexExists: Boolean;
+var
+  H: THandle;
+begin
+  H := UpdateGuardOpenMutex(UpdateGuardSynchronize, 0, UpdateGuardWakeMutexName);
+  Result := H <> 0;
+  if Result then
+    UpdateGuardCloseHandle(H);
+end;
+
+{ The ids of the processes whose image is AppDir's certifried-wake.exe (any session). False when the process list
+  cannot be read. }
+function UpdateGuardWakePids(const AppDir: String; var Pids: TAppWaitPids): Boolean;
+var
+  Prefixes: TArrayOfString;
+  List: TAppWaitProcesses;
+  Exe: String;
+  I, N: Integer;
+begin
+  SetArrayLength(Pids, 0);
+  Exe := UpdateGuardWakeExe(AppDir);
+  AppWaitPrefixes(RemoveBackslash(AppDir), Prefixes);
+  Result := AppWaitList(Prefixes, AppWaitGetCurrentProcessId, '', List);
+  if not Result then
+    Exit;
+  for I := 0 to GetArrayLength(List) - 1 do
+    if AppWaitSameFile(List[I].Path, Exe) then begin
+      N := GetArrayLength(Pids);
+      SetArrayLength(Pids, N + 1);
+      Pids[N] := List[I].Pid;
+    end;
+end;
+
+{ Ends process Pid, only when its image, read again from the opened process (so a reused id is never hit), is Exe.
+  It first gets UpdateGuardWakeGraceMs to exit by itself (a listener that was asked to quit may be exiting). True when
+  it is gone. }
+function UpdateGuardEndWake(const Pid: Cardinal; const Exe: String): Boolean;
+var
+  H: THandle;
+  Buf, Path: String;
+  Size: Cardinal;
+begin
+  Result := False;
+  H := AppWaitOpenProcess(UpdateGuardProcessTerminate or AppWaitProcessQueryLimitedInformation or
+    UpdateGuardSynchronize, 0, Pid);
+  if H = 0 then begin
+    Log('CertiFried: could not open the wake listener (pid ' + IntToStr(Pid) + '): ' + SysErrorMessage(DLLGetLastError));
+    Exit;
+  end;
+  try
+    Buf := StringOfChar(' ', AppWaitPathChars);
+    Size := Length(Buf);
+    Path := '';
+    if (AppWaitQueryFullProcessImageName(H, 0, Buf, Size) <> 0) and (Size < Length(Buf)) then
+      Path := AppWaitPlainPath(Copy(Buf, 1, Size));
+    if (Path = '') or not AppWaitSameFile(Path, Exe) then begin
+      Log('CertiFried: not ending pid ' + IntToStr(Pid) + ': it is not ' + Exe + ' (' + Path + ')');
+      Exit;
+    end;
+    if UpdateGuardWaitForSingleObject(H, UpdateGuardWakeGraceMs) = UpdateGuardWaitObject0 then begin
+      Log('CertiFried: the wake listener (pid ' + IntToStr(Pid) + ') exited by itself');
+      Result := True;
+      Exit;
+    end;
+    if UpdateGuardTerminateProcess(H, 1) = 0 then begin
+      Log('CertiFried: could not end the wake listener (pid ' + IntToStr(Pid) + '): ' + SysErrorMessage(DLLGetLastError));
+      Exit;
+    end;
+    Result := UpdateGuardWaitForSingleObject(H, UpdateGuardWakeEndWaitMs) = UpdateGuardWaitObject0;
+    if Result then
+      Log('CertiFried: ended the wake listener (pid ' + IntToStr(Pid) + '): it had not quit when asked')
+    else
+      Log('CertiFried: the wake listener (pid ' + IntToStr(Pid) + ') was ended but has not exited yet');
+  finally
+    UpdateGuardCloseHandle(H);
+  end;
+end;
+
+{ Makes the wake listener of AppDir quit, so none of its files is in use (see 3. above). A listener started from
+  another folder (another install) is left alone. Never fails Setup: what still runs is waited for, and named, by the
+  wait for the app folder's processes that follows (app-wait.iss). }
+procedure UpdateGuardQuitWakeListener(const AppDir: String);
+var
+  Exe, Buf, Path: String;
+  Wnd: HWND;
+  WndPid: Cardinal;
+  Pids: TAppWaitPids;
+  Asked: Boolean;
+  Start: Int64;
+  I: Integer;
+begin
+  if not AppWaitDirIsSafe(AppDir) then begin
+    Log('CertiFried: not looking for the wake listener: unexpected app folder ' + AppDir);
+    Exit;
+  end;
+  Exe := UpdateGuardWakeExe(AppDir);
+  Asked := False;
+  { 1. A polite quit: WM_CLOSE to its hidden top-level window, when that window is this folder's listener's. }
+  Wnd := FindWindowByClassName(UpdateGuardWakeWindowClass);
+  if Wnd <> 0 then begin
+    WndPid := 0;
+    UpdateGuardGetWindowThreadProcessId(Wnd, WndPid);
+    Buf := StringOfChar(' ', AppWaitPathChars);
+    Path := AppWaitPlainPath(AppWaitImagePath(WndPid, Buf));
+    if (WndPid <> 0) and (Path <> '') and AppWaitSameFile(Path, Exe) then begin
+      Asked := PostMessage(Wnd, UpdateGuardWmClose, 0, 0);
+      if Asked then
+        Log('CertiFried: asked the wake listener to quit (pid ' + IntToStr(WndPid) + ')')
+      else
+        Log('CertiFried: could not ask the wake listener to quit (pid ' + IntToStr(WndPid) + ')');
+    end
+    else
+      Log('CertiFried: a wake listener of another folder runs (' + Path + ', pid ' + IntToStr(WndPid) + '); left alone');
+  end;
+  { 2. Up to UpdateGuardWakeQuitMs for its mutex to go. }
+  if Asked then begin
+    UpdateGuardWakeQuit := True;
+    UpdateGuardWakeAppDir := RemoveBackslash(AppDir);
+    Start := AppWaitGetTickCount64;
+    while UpdateGuardWakeMutexExists and (AppWaitGetTickCount64 - Start < UpdateGuardWakeQuitMs) do
+      Sleep(UpdateGuardWakePollMs);
+    if UpdateGuardWakeMutexExists then
+      Log('CertiFried: the wake listener did not quit within ' + IntToStr(UpdateGuardWakeQuitMs div 1000) + ' s')
+    else
+      Log('CertiFried: the wake listener quit (after ' + AppWaitSeconds(AppWaitGetTickCount64 - Start) + ' s)');
+  end;
+  { 3. Only then, and only this folder's certifried-wake.exe: end what still runs (also one in another session). }
+  if not UpdateGuardWakePids(AppDir, Pids) then begin
+    Log('CertiFried: could not list the running processes to look for the wake listener');
+    Exit;
+  end;
+  if (GetArrayLength(Pids) = 0) and not Asked then begin
+    Log('CertiFried: no wake listener runs from ' + AppDir);
+    Exit;
+  end;
+  if GetArrayLength(Pids) > 0 then begin
+    UpdateGuardWakeQuit := True;
+    UpdateGuardWakeAppDir := RemoveBackslash(AppDir);
+  end;
+  for I := 0 to GetArrayLength(Pids) - 1 do
+    UpdateGuardEndWake(Pids[I], Exe);
+end;
+
+{ True when the Run value is there and starts AppDir's listener (the app's switch writes its quoted path); Data is the
+  value's text ('' when there is none). }
+function UpdateGuardWakeRunValueIsOurs(const AppDir: String; var Data: String): Boolean;
+begin
+  Data := '';
+  Result := RegQueryStringValue(HKCU, UpdateGuardWakeRunKey, UpdateGuardWakeRunValue, Data) and
+    (Pos(Lowercase(UpdateGuardWakeExe(AppDir)), Lowercase(Data)) > 0);
+end;
+
+{ Starts AppDir's wake listener when its switch is on (the Run value starts it), as the original user and without
+  waiting. Never fails Setup. }
+procedure UpdateGuardStartWakeListener(const AppDir, Why: String);
+var
+  Exe, Data: String;
+  ResultCode: Integer;
+begin
+  UpdateGuardWakeStarted := True;
+  Exe := UpdateGuardWakeExe(AppDir);
+  if not UpdateGuardWakeRunValueIsOurs(AppDir, Data) then begin
+    if Data = '' then
+      Log('CertiFried: the wake listener is off (no Run value "' + UpdateGuardWakeRunValue + '"); not starting it')
+    else
+      Log('CertiFried: the Run value "' + UpdateGuardWakeRunValue + '" starts another listener (' + Data +
+        '); not starting ' + Exe);
+    Exit;
+  end;
+  if not FileExists(Exe) then begin
+    Log('CertiFried: not starting the wake listener: ' + Exe + ' not found');
+    Exit;
+  end;
+  if UpdateGuardWakeMutexExists then begin
+    Log('CertiFried: a wake listener already runs in this session; not starting another');
+    Exit;
+  end;
+  if ExecAsOriginalUser(Exe, '', ExtractFileDir(Exe), SW_HIDE, ewNoWait, ResultCode) then
+    Log('CertiFried: started the wake listener ' + Exe + ' (' + Why + ')')
+  else
+    Log('CertiFried: could not start the wake listener ' + Exe + ': ' + SysErrorMessage(ResultCode));
+end;
+
+{ Uninstall (usUninstall, before files are removed): quit AppDir's listener, then remove the Run value when it starts
+  AppDir's listener; a value that starts another install's listener stays. }
+procedure UpdateGuardWakeUninstall(const AppDir: String);
+var
+  Data: String;
+begin
+  UpdateGuardQuitWakeListener(AppDir);
+  if UpdateGuardWakeRunValueIsOurs(AppDir, Data) then begin
+    if RegDeleteValue(HKCU, UpdateGuardWakeRunKey, UpdateGuardWakeRunValue) then
+      Log('CertiFried: removed the Run value "' + UpdateGuardWakeRunValue + '" (the wake listener no longer starts at sign-in)')
+    else
+      Log('CertiFried: could not remove the Run value "' + UpdateGuardWakeRunValue + '"');
+  end
+  else if Data <> '' then
+    Log('CertiFried: kept the Run value "' + UpdateGuardWakeRunValue + '": it starts another listener (' + Data + ')');
+end;
+
 { DeinitializeSetup: Setup is ending. Puts the set-aside folders back when the install did not finish (Inno has rolled
-  back the files it had copied by now), and releases the mutex. }
+  back the files it had copied by now), releases the mutex, and starts the wake listener again if this run quit it and
+  the install did not start it. }
 procedure UpdateGuardSetupEnding;
 begin
   if (GetArrayLength(UpdateGuardSetAside) > 0) and not UpdateGuardInstallFinished then begin
@@ -207,4 +458,6 @@ begin
     UpdateGuardPutBack;
   end;
   UpdateGuardReleaseMutex;
+  if UpdateGuardWakeQuit and not UpdateGuardWakeStarted then
+    UpdateGuardStartWakeListener(UpdateGuardWakeAppDir, 'Setup ended without finishing the install');
 end;

@@ -34,6 +34,8 @@ Source: "{#Pkg}\veyra-headless\*"; DestDir: "{app}\veyra-headless"; Flags: ignor
 ; Last, so a held copy makes Setup stop after both folders were installed (the owner's 2026-12-14 case).
 Source: "{#Pkg}\bin\held.dll"; DestDir: "{app}\bin"; Flags: ignoreversion
 
+; update-guard.iss uses app-wait.iss's process list (for the wake listener), as certifried-studio.iss does.
+#include "..\installer\app-wait.iss"
 #include "..\installer\update-guard.iss"
 
 [Code]

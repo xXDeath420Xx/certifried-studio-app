@@ -84,3 +84,54 @@ export function checkOutDir(out, protect, dirState) {
   }
   return null;
 }
+
+// ---------------------------------------------------------------- the wake listener (wake-to-open Task 6b)
+
+// Where certifried-wake.exe and what it loads go in the package (certifried/wake/CMakeLists.txt installs them there).
+const WAKE_BIN = 'bin/64bit';
+const WAKE_MODEL = `${WAKE_BIN}/wake-model`;
+// The runtime DLLs it loads: certifried-wake.exe imports sherpa-onnx-c-api.dll, which imports onnxruntime.dll.
+// onnxruntime_providers_shared.dll is only loaded for a shared execution provider (CUDA, TensorRT, ...); the listener
+// uses the CPU provider, so it is not shipped (Task 6b report: dumpbin /dependents, and a --file run without it).
+const WAKE_DLLS = ['sherpa-onnx-c-api.dll', 'onnxruntime.dll'];
+const WAKE_MODEL_PARTS = ['encoder', 'decoder', 'joiner'];
+
+// Package path -> pinned sha256 (null for certifried-wake.exe, which this repo builds) of every file the listener needs,
+// from certifried/wake/sherpa-pin.json: the two DLLs, and in wake-model\ the int8 encoder, decoder and joiner,
+// tokens.txt and the committed bpe.vocab (ruling R7: the model archive has none; pinned as bpeVocab). Throws when the
+// pin lacks one of them.
+export function wakeExpectedFiles(pin) {
+  const out = new Map([[`${WAKE_BIN}/certifried-wake.exe`, null]]);
+  const need = (sha, what) => {
+    if (typeof sha !== 'string' || !/^[0-9a-f]{64}$/.test(sha)) throw new Error(`sherpa-pin.json has no sha256 for ${what}`);
+    return sha;
+  };
+  for (const dll of WAKE_DLLS) out.set(`${WAKE_BIN}/${dll}`, need(pin?.sherpaOnnx?.files?.[`lib/${dll}`], `lib/${dll}`));
+  const modelFiles = Object.keys(pin?.model?.files ?? {});
+  for (const part of WAKE_MODEL_PARTS) {
+    const name = modelFiles.find((f) => f.startsWith(`${part}-`) && f.endsWith('.int8.onnx'));
+    if (!name) throw new Error(`sherpa-pin.json has no int8 ${part} model file`);
+    out.set(`${WAKE_MODEL}/${name}`, need(pin.model.files[name], name));
+  }
+  out.set(`${WAKE_MODEL}/tokens.txt`, need(pin?.model?.files?.['tokens.txt'], 'tokens.txt'));
+  out.set(`${WAKE_MODEL}/bpe.vocab`, need(pin?.bpeVocab?.sha256, 'bpe.vocab (bpeVocab)'));
+  return out;
+}
+
+// Errors for the packaged wake files: `files` lists every packaged path, `digests` maps package path -> sha256 of the
+// packaged file. Every expected file must be there with its pinned digest, wake-model\ must hold nothing else, and
+// the DLL the listener never loads must not be shipped. [] when all is well.
+export function checkWakeFiles(files, digests, pin) {
+  const errors = [];
+  const expected = wakeExpectedFiles(pin);
+  const have = new Set(files);
+  for (const [p, sha] of expected) {
+    if (!have.has(p)) errors.push(`wake listener file missing from the package: ${p}`);
+    else if (sha && digests[p] !== sha) errors.push(`wake listener file ${p}: sha256 ${digests[p] ?? '(not computed)'} is not the pinned ${sha}`);
+  }
+  for (const p of files) {
+    if (p.startsWith(`${WAKE_MODEL}/`) && !expected.has(p)) errors.push(`wake-model holds a file the listener does not use: ${p}`);
+  }
+  if (have.has(`${WAKE_BIN}/onnxruntime_providers_shared.dll`)) errors.push(`not needed by the wake listener, must not be shipped: ${WAKE_BIN}/onnxruntime_providers_shared.dll`);
+  return errors;
+}

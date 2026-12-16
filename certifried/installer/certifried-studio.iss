@@ -11,6 +11,10 @@
 ;   - from then until it starts the app again, holds the "update installing" mutex, so an app opened during the update
 ;     quits at once (build rule U01); renames studio-engine and veyra-headless aside instead of deleting them, and puts
 ;     them back if the install stops part-way (update-guard.iss, 2026-12-14);
+;   - wake-to-open Task 6b: right after taking that mutex, before the wait above, makes the wake listener
+;     (bin\64bit\certifried-wake.exe) of the install folder quit (asked first, ended only if it does not); after the
+;     install, or when Setup stops after that, starts it again as the original user if its switch (the HKCU Run value
+;     "CertiFried Studio wake") is on; the uninstaller quits it and removes that Run value (update-guard.iss);
 ;   - before installing, backs up %APPDATA%\certifried-studio-app to its backups\ folder (newest 5 kept),
 ;     without browser caches; if the backup fails, Setup stops and changes nothing (spec 10.7, R29);
 ;   - optionally copies stock OBS settings (basic\, global.ini, user.ini, plugin_config\ without browser
@@ -650,6 +654,9 @@ begin
   else begin
     { From here until the app is started again (or Setup ends), an app opened by the user quits at once. }
     UpdateGuardHoldMutex;
+    { The wake listener runs from the app folder and would otherwise be waited for (and then stop the update): it is
+      asked to quit, and ended only if it does not. It is started again after the install, or when Setup ends. }
+    UpdateGuardQuitWakeListener(AppDir);
     Result := WaitForAppToExit(AppDir);
   end;
   if Result <> '' then begin
@@ -1202,6 +1209,8 @@ begin
   end
   else if CurStep = ssPostInstall then begin
     UpdateGuardFinishInstall;
+    { The wake listener is started again when its switch is on (as the original user, never elevated). }
+    UpdateGuardStartWakeListener(ExpandConstant('{app}'), 'after the install');
     RemoveOldStartMenuGroup;
     KeepInstallerCopy;
     if WizardIsTaskSelected('virtualcam') then
@@ -1407,6 +1416,8 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then begin
+    { Before any file is removed: the wake listener quits (it runs from bin\64bit), and stops starting at sign-in. }
+    UpdateGuardWakeUninstall(RemoveBackslash(ExpandConstant('{app}')));
     UnregisterVirtualCamIfOurs;
     RemoveOurLoginItemAndLinks;
     { Task 4.3: a "Remove my settings" checkbox, unchecked by default. A silent uninstall never asks: it keeps the

@@ -9,8 +9,10 @@
 #   CF_WAKE_DEPS_FOUND        ON when everything below exists
 #   cf_sherpa_onnx            IMPORTED (GLOBAL) shared library: link with target_link_libraries(... PRIVATE cf_sherpa_onnx);
 #                             it carries the include folder (#include <sherpa-onnx/c-api/c-api.h>) and the import library
-#   CF_WAKE_SHERPA_DLLS       the DLLs to put next to certifried-wake.exe (sherpa-onnx-c-api.dll, onnxruntime.dll,
-#                             onnxruntime_providers_shared.dll)
+#   CF_WAKE_SHERPA_DLLS       the DLLs to put next to certifried-wake.exe (sherpa-onnx-c-api.dll, onnxruntime.dll).
+#                             Not onnxruntime_providers_shared.dll: onnxruntime loads it only for a shared execution
+#                             provider (CUDA, TensorRT, ...), and the listener uses the CPU one (Task 6b: nothing imports
+#                             it, and certifried-wake.exe --file runs without it). wake-deps.mjs still checks its digest.
 #   CF_WAKE_MODEL_DIR         the model folder
 #   CF_WAKE_MODEL_FILES       the model files the listener loads: encoder, decoder, joiner (int8) and tokens.txt
 #   CF_WAKE_BPE_VOCAB         the committed bpe.vocab (certifried/wake/tests/fixtures), which the model archive lacks
@@ -28,8 +30,7 @@ set(_cf_sherpa "${_cf_deps}/sherpa-onnx")
 set(_cf_model "${_cf_deps}/model")
 set(_cf_sherpa_dlls
   "${_cf_sherpa}/lib/sherpa-onnx-c-api.dll"
-  "${_cf_sherpa}/lib/onnxruntime.dll"
-  "${_cf_sherpa}/lib/onnxruntime_providers_shared.dll")
+  "${_cf_sherpa}/lib/onnxruntime.dll")
 set(_cf_model_files
   "${_cf_model}/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
   "${_cf_model}/decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx"

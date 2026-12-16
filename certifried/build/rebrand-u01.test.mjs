@@ -85,6 +85,7 @@ test('the installer no longer deletes studio-engine or veyra-headless in [Instal
   const iss = readFileSync(join(REPO, 'certifried/installer/certifried-studio.iss'), 'utf8').replace(/\r\n/g, '\n');
   assert.ok(!/^\[InstallDelete\]/m.test(iss), 'no [InstallDelete] section');
   assert.match(iss, /^#include "update-guard\.iss"$/m);
-  assert.match(iss, /UpdateGuardHoldMutex;\n\s+Result := WaitForAppToExit\(AppDir\);/, 'the mutex is held before the wait for the app');
+  // Between the two, only the wake listener's quit (wake-to-open Task 6b), which must also come before the wait.
+  assert.match(iss, /UpdateGuardHoldMutex;\n(?:\s+\{[^}]*\}\n)?\s+UpdateGuardQuitWakeListener\(AppDir\);\n\s+Result := WaitForAppToExit\(AppDir\);/, 'the mutex is held before the wait for the app');
   assert.match(iss, /procedure RelaunchApp;[\s\S]*?begin\n\s+UpdateGuardReleaseMutex;/, 'released before the app is started again');
 });
