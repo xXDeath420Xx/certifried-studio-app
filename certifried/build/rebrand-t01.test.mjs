@@ -1,8 +1,9 @@
 // Rules T01-T08 and L06 (2026-12-16, wake-to-open spec B "Close to tray") against this tree's real upstream files
-// (OBS 33.0.3). A new Settings > General > System Tray checkbox, CfCloseToTray (off by default), makes the person closing
+// (OBS 33.0.3). An added Settings > General > System Tray checkbox, CfCloseToTray (off by default), makes the person closing
 // the main window hide it to the tray instead of quitting, so the engine, voice and docks keep running:
 //   T01, T07   the checkbox in OBSBasicSettings.ui, after systemTrayAlways, and its tab stop;
-//   T02-T04    hooked, loaded (enabled only while the tray icon box is ticked) and saved (ticking it ticks the icon);
+//   T02-T04    hooked, loaded and saved; always enabled, ticking it ticks the tray icon box and unticking that box
+//              unticks it (fix round 1);
 //   T05        OBSBasic::closeEvent hides instead of closing, only when that is safe;
 //   T06, T08   NativeEventFilter_Windows.cpp records that Windows is ending the session (cf_session_ending);
 //   L06        the checkbox's English text.
@@ -152,25 +153,29 @@ test('ui_checkbox_wired: the .ui names cfCloseToTray; hook, load, save and the E
   const group = ui.indexOf('<widget class="QGroupBox" name="groupBox_13">');
   const nextGroup = ui.indexOf('<widget class="QGroupBox" name="groupBox_18">');
   assert.ok(group < always && always < box && box < nextGroup, 'in the System Tray group, after systemTrayAlways');
-  assert.match(ui.slice(box - 200), /<item row="3" column="1">\n\s*<widget class="QCheckBox" name="cfCloseToTray">\n\s*<property name="enabled">\n\s*<bool>false<\/bool>\n\s*<\/property>\n\s*<property name="text">\n\s*<string>Basic\.Settings\.General\.CfCloseToTray<\/string>\n\s*<\/property>\n\s*<\/widget>\n\s*<\/item>/);
-  for (const [open, close, more] of [['<item', '</item>', 1], ['<widget ', '</widget>', 1], ['<property ', '</property>', 2]]) {
+  const item = ui.slice(ui.lastIndexOf('<item row="3" column="1">', box), ui.indexOf('</item>', box) + 7);
+  assert.match(item, /^<item row="3" column="1">\n\s*<widget class="QCheckBox" name="cfCloseToTray">\n\s*<property name="text">\n\s*<string>Basic\.Settings\.General\.CfCloseToTray<\/string>\n\s*<\/property>\n\s*<\/widget>\n\s*<\/item>$/);
+  assert.ok(!item.includes('"enabled"'), 'always enabled: no enabled=false in the .ui');
+  for (const [open, close, more] of [['<item', '</item>', 1], ['<widget ', '</widget>', 1], ['<property ', '</property>', 1]]) {
     assert.equal(count(ui, open) - count(up, open), more, `${open}: ${more} more`);
     assert.equal(count(ui, close) - count(up, close), more, `${close}: ${more} more (balanced)`);
   }
   assert.ok(ui.includes('<tabstop>systemTrayAlways</tabstop>\n  <tabstop>cfCloseToTray</tabstop>'), 'tab stop right after systemTrayAlways');
+  assert.equal(count(ui, 'cfCloseToTray'), 2, 'the .ui wires nothing else to it (no connection disabling it)');
 
   const s = out[SETTINGS];
   assert.ok(s.includes('\tHookWidget(ui->systemTrayAlways,     CHECK_CHANGED,  GENERAL_CHANGED);\n\tHookWidget(ui->cfCloseToTray,        CHECK_CHANGED,  GENERAL_CHANGED);'), 'hooked');
-  assert.ok(s.includes('connect(ui->systemTrayEnabled, &QCheckBox::toggled, ui->cfCloseToTray, &QWidget::setEnabled);'), 'enabled only with the tray icon');
-  assert.match(s, /connect\(ui->cfCloseToTray, &QCheckBox::toggled, this, \[this\]\(bool on\) \{\n\t\tif \(on && !loading\)\n\t\t\tui->systemTrayEnabled->setChecked\(true\);\n\t\}\);/, 'ticking it ticks the tray icon (not while loading)');
+  assert.ok(!/cfCloseToTray->setEnabled|ui->cfCloseToTray, &QWidget::setEnabled/.test(s), 'the tray icon box never disables it');
+  assert.match(s, /connect\(ui->cfCloseToTray, &QCheckBox::toggled, this, \[this\]\(bool on\) \{\n\t\tif \(on && !loading\)\n\t\t\tui->systemTrayEnabled->setChecked\(true\);\n\t\}\);/, 'ticking it ticks the tray icon box (not while loading)');
+  assert.match(s, /connect\(ui->systemTrayEnabled, &QCheckBox::toggled, this, \[this\]\(bool on\) \{\n\t\tif \(!on && !loading\)\n\t\t\tui->cfCloseToTray->setChecked\(false\);\n\t\}\);/, 'unticking the tray icon box unticks it (not while loading)');
   const load = s.slice(s.indexOf('void OBSBasicSettings::LoadGeneralSettings()'));
   assert.ok(load.indexOf('config_get_bool(App()->GetUserConfig(), "BasicWindow", "CfCloseToTray")') > load.indexOf('ui->systemTrayEnabled->setChecked(systemTrayEnabled);'));
-  assert.ok(load.includes('ui->cfCloseToTray->setChecked(cfCloseToTray);\n\tui->cfCloseToTray->setEnabled(ui->systemTrayEnabled->isChecked());'), 'loaded; disabled while the tray box is unticked');
-  const saveAt = s.indexOf('\tif (WidgetChanged(ui->cfCloseToTray)) {');
-  assert.ok(saveAt > s.indexOf('\tif (WidgetChanged(ui->systemTrayEnabled)) {'), 'saved after the tray icon setting');
+  assert.ok(load.includes('ui->cfCloseToTray->setChecked(cfCloseToTray && ui->systemTrayEnabled->isChecked());'), 'loaded; shown ticked only with the tray icon on');
+  const saveAt = s.indexOf('\tif (WidgetChanged(ui->cfCloseToTray) || WidgetChanged(ui->systemTrayEnabled)) {');
+  assert.ok(saveAt > s.indexOf('\tif (WidgetChanged(ui->systemTrayEnabled)) {'), 'saved after the tray icon setting, also when only the tray icon box changed');
   const save = s.slice(saveAt, s.indexOf('\n\t}\n', s.indexOf('main->SystemTray(false);', saveAt)) + 4);
   assert.ok(save.includes('config_set_bool(App()->GetUserConfig(), "BasicWindow", "CfCloseToTray", cfCloseToTray);'), 'saved');
-  assert.match(save, /if \(cfCloseToTray && ui->systemTrayEnabled->isChecked\(\) &&\s+!config_get_bool\(App\(\)->GetUserConfig\(\), "BasicWindow", "SysTrayEnabled"\)\) \{\n\t\t\tconfig_set_bool\(App\(\)->GetUserConfig\(\), "BasicWindow", "SysTrayEnabled", true\);\n\t\t\tmain->SystemTray\(false\);\n\t\t\}/, 'turning it on saves the tray icon on');
+  assert.match(save, /if \(cfCloseToTray && !config_get_bool\(App\(\)->GetUserConfig\(\), "BasicWindow", "SysTrayEnabled"\)\) \{\n\t\t\tconfig_set_bool\(App\(\)->GetUserConfig\(\), "BasicWindow", "SysTrayEnabled", true\);\n\t\t\tmain->SystemTray\(false\);\n\t\t\}/, 'turning it on saves the tray icon on');
 
   assert.ok(out[LOCALE].includes('\nBasic.Settings.General.CfCloseToTray="Closing the window keeps CertiFried Studio running in the tray"\n'));
 });
