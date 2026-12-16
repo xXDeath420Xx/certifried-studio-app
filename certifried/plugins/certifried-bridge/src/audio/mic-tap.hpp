@@ -59,9 +59,10 @@ public:
 		std::function<void(const std::string &state, const std::string &reason)> state;
 		// One frame of exactly 512 samples and its level. Called on the tap's worker thread.
 		std::function<void(float level, const std::int16_t *samples)> pcm;
-		// The tap attached to this source (after mic.start, or when the source it waited for appeared). Called on the
-		// tap's worker thread, before mic.state on. Optional.
-		std::function<void(const MicSourceInfo &source)> attached;
+		// The tap attached to the source with this name (after mic.start, or when the source it waited for
+		// appeared). Called on the tap's worker thread, before mic.state on. Optional. Only the name: the source's
+		// settings are read on the Qt thread (describe), never on the worker.
+		std::function<void(const std::string &sourceName)> attached;
 	};
 
 	// Starts the worker and connects the global source signals. The object is never deleted (see above).
@@ -80,8 +81,9 @@ public:
 	static nlohmann::json sources();
 
 	// The source mic.start {deviceId} would listen to now (its name first; "", "default" and "communications" then
-	// mean the Mic/Aux source, else the first wasapi_input_capture). False when there is none. Any thread, while OBS's
-	// sources exist (not after OBS_FRONTEND_EVENT_EXIT: ClearSceneData has released them).
+	// mean the Mic/Aux source, else the first wasapi_input_capture). False when there is none. Qt thread only, while
+	// OBS's sources exist (not after OBS_FRONTEND_EVENT_EXIT: ClearSceneData has released them): obs_data_get_json
+	// replaces the settings object's cached text, which the frontend's properties dialog reads on the Qt thread too.
 	static bool describe(const std::string &deviceId, MicSourceInfo &out);
 
 	struct Impl;

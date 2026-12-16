@@ -107,7 +107,9 @@ obs_source_t *resolveDeviceId(const std::string &deviceId, bool &byDefault)
 	return tappableByName(pickDefaultMic(candidates()));
 }
 
-// Name, kind and own settings of a source (wake.json's endpoint, wake/wake-config.hpp). Any thread.
+// Name, kind and own settings of a source (wake.json's endpoint, wake/wake-config.hpp). Qt thread only: the settings
+// object's JSON text is a shared cache that obs_data_get_json frees and replaces (libobs/obs-data.c), and the
+// frontend's properties dialog uses the same object there.
 MicSourceInfo infoOf(obs_source_t *s)
 {
 	MicSourceInfo info;
@@ -247,12 +249,13 @@ struct MicTap::Impl {
 		attachedByDefault = false;
 	}
 
-	// The source the tap now listens to (wake-to-open: its Windows endpoint goes to wake.json).
-	void report(obs_source_t *s)
+	// The source the tap now listens to, by name (wake-to-open: the Qt thread reads its settings and writes its
+	// Windows endpoint to wake.json). Nothing of the source but its name is read here.
+	void report()
 	{
 		try {
-			if (callbacks.attached) {
-				callbacks.attached(infoOf(s));
+			if (callbacks.attached && !attachedName.empty()) {
+				callbacks.attached(attachedName);
 			}
 		} catch (...) {
 		}
@@ -264,7 +267,7 @@ struct MicTap::Impl {
 		bool byDefault = false;
 		if (obs_source_t *s = resolve(byDefault)) {
 			attach(s, byDefault);
-			report(s);
+			report();
 			obs_source_release(s);
 			say("on", "");
 		} else if (force || lastState != "off" || lastReason != kMissing) {

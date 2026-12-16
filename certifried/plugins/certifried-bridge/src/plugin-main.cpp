@@ -344,9 +344,14 @@ void writeWakeFile(const WakeMic &mic, const nlohmann::json &settings)
 	     mic.endpointId == cf::kWakeDefaultEndpoint ? "the Windows default" : mic.deviceName.c_str());
 }
 
-// The tap attached to a source (mic.start, posted from its worker): that source's endpoint.
-void wakeMicAttached(const cf::MicSourceInfo &source)
+// The tap attached to the source with this name (mic.start, posted from its worker): that source's endpoint, read
+// here on the Qt thread. A source renamed or removed meanwhile is skipped (the tap reports again when it attaches).
+void wakeMicAttached(const std::string &sourceName)
 {
+	cf::MicSourceInfo source;
+	if (sourceName.empty() || !cf::MicTap::describe(sourceName, source)) {
+		return;
+	}
 	g_wakeMic = wakeMicOf(source);
 	writeWakeFile(g_wakeMic, engineSettings());
 }
@@ -908,9 +913,10 @@ void startEngine()
 		}
 	};
 	// Wake-to-open: the source mic.start resolved to (or the Mic/Aux channel-3 source for "communications") goes to
-	// wake.json, on the Qt thread (COM for the device name, one writer).
-	mic.attached = [](const cf::MicSourceInfo &source) {
-		onUi([source]() { wakeMicAttached(source); });
+	// wake.json. Only its name crosses threads: its settings are read on the Qt thread (also COM for the device name,
+	// and one writer).
+	mic.attached = [](const std::string &sourceName) {
+		onUi([sourceName]() { wakeMicAttached(sourceName); });
 	};
 	if (!g_mic) {
 		g_mic = cf::MicTap::create(std::move(mic));
@@ -1121,9 +1127,15 @@ void addWebsocketMenu(const fs::path &wsFile, bool allowLan)
 
 // Wake-to-open: Tools > CertiFried Studio > "Open the Studio by voice when it's closed" (wake/wake-switch.hpp). The
 // switch is the Run value (plan ruling P3), off by default; read again each time the menu opens, since the listener's
-// tray "Turn off" removes the same value.
+// tray "Turn off" removes the same value. Installed copies only (controller ruling): a portable copy never shows the
+// item, so it never writes the Run value (an entry that starts at sign-in belongs to the installed app).
 void addWakeMenu()
 {
+	if (portableMode()) {
+		blog(LOG_INFO,
+		     "[certifried-bridge] voice open: a portable copy; the switch is offered by the installed app only");
+		return;
+	}
 	auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
 	QMenu *menu = toolsMenu();
 	if (!menu) {
