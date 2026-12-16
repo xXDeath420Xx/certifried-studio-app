@@ -16,7 +16,8 @@ if(NOT CF_UPDATE_REPO MATCHES "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 endif()
 
 if(CF_BUILD_TESTS)
-  # Tests are registered under this directory: run them with
+  # Tests are registered under this directory (the wake listener's too, in build_x64/certifried/plugins/wake): run
+  # them with
   #   ctest --test-dir build_x64/certifried/plugins -C RelWithDebInfo -R certifried
   enable_testing()
 endif()
@@ -24,6 +25,9 @@ endif()
 add_subdirectory(certifried-bridge)
 add_subdirectory(performance-guard)
 add_subdirectory(veyra-source)
+# certifried-wake.exe (wake-to-open), certifried/wake: not an OBS plugin, but built by the same configure, with the
+# same CF_BUILD_TESTS switch. Its binary folder is under this one so the ctest above runs its tests.
+add_subdirectory(../wake wake)
 if(CF_BUILD_TESTS)
   add_subdirectory(frontend-tests)
 endif()

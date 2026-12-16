@@ -155,7 +155,9 @@ jobs:
           cmake --build --preset windows-x64 --config $env:CONFIG --parallel -- /consoleLoggerParameters:Summary /noLogo
           if ($LASTEXITCODE -ne 0) { throw "build failed: $LASTEXITCODE" }
 
-      - name: Plugin unit tests (ctest)
+      # build_x64/certifried/plugins holds the plugins' tests and, in its wake/ folder, the wake listener's
+      # (certifried/wake/tests, added by certifried/plugins/CMakeLists.txt).
+      - name: Plugin and wake listener unit tests (ctest)
         run: |
           ctest --test-dir build_x64/certifried/plugins -C $env:CONFIG --output-on-failure --no-tests=error
           if ($LASTEXITCODE -ne 0) { throw "ctest failed: $LASTEXITCODE" }

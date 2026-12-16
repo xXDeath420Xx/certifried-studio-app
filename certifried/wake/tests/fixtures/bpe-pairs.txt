@@ -1,0 +1,32 @@
+# raw<TAB>tokens: sherpa-onnx 2.0.3 text2token (--tokens-type bpe) with the bpe.model of
+# sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01 (see ORIGIN.txt). Regenerate, never hand-edit.
+# The last rows are words whose pieces differ between pair merging and sentencepiece's unigram (Viterbi) encoding,
+# and exact ties (LLLHH, UFFFD, 'FFF) that pin which segmentation wins.
+COMPUTER OPEN THE STUDIO	▁COMP U TER ▁O P EN ▁THE ▁ST U DI O
+JARVIS OPEN STUDIO	▁JA R VI S ▁O P EN ▁ST U DI O
+HEY STUDIO START THE STUDIO	▁HE Y ▁ST U DI O ▁START ▁THE ▁ST U DI O
+LAUNCH THE STUDIO	▁LA UN CH ▁THE ▁ST U DI O
+NOVA	▁NO V A
+COMPUTER START THE STUDIO	▁COMP U TER ▁START ▁THE ▁ST U DI O
+COMPUTER LAUNCH THE STUDIO	▁COMP U TER ▁LA UN CH ▁THE ▁ST U DI O
+OKAY COMPUTER	▁OKAY ▁COMP U TER
+HEY JARVIS	▁HE Y ▁JA R VI S
+FRIDAY	▁F RI DAY
+IT'S SHOWTIME	▁IT ' S ▁SHOW TI ME
+HELLO WORLD	▁HE LL O ▁WORLD
+HI GOOGLE	▁HI ▁GO O G LE
+HEY SIRI	▁HE Y ▁S I RI
+ALEXA	▁A LE X A
+LOVE AND PEACE	▁LOVE ▁AND ▁P E A CE
+PLAY MUSIC	▁PLAY ▁MU S IC
+GO HOME	▁GO ▁HOME
+HAPPY NEW YEAR	▁HA PP Y ▁NEW ▁YEAR
+MERRY CHRISTMAS	▁ME R RY ▁ CH R IST MA S
+ABSTRACT	▁A B S T R ACT
+CALLBACK	▁CALL B A CK
+INCOMPLETE	▁IN CO M P LE TE
+DUPLICATE	▁DU P LI C ATE
+EVENTS	▁EVEN T S
+LLLHH	▁ LL L H H
+UFFFD	▁ U F FF D
+'FFF	▁ ' F FF

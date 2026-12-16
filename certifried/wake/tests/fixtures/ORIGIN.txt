@@ -1,0 +1,30 @@
+Where the files in this folder come from (plan ruling R2: the BPE test runs in CI without downloading the model).
+
+Model archive
+  name     sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2
+  url      https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2
+  sha256   f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a  (17626723 bytes)
+  licence  Apache License 2.0 (the archive's README.md); sherpa-onnx itself is Apache-2.0
+  bpe.model inside it: sha256 c8a2a0129c4ab8e463164c142f82d25649661b122c8cd0b7aab5c9e80b90ad24
+  tokens.txt inside it: sha256 fd2ded4050a55d2b1578870ba8697d02371980217806b7558bd0a5cc60f3ba53
+
+The archive ships bpe.model but no bpe.vocab. bpe.model is a sentencepiece UNIGRAM model (model_type 1, 500 pieces,
+normalizer nmt_nfkc, add_dummy_prefix, no byte fallback), despite its name.
+
+bpe.vocab (this folder)
+  sha256   40978f087b63b1b86547bceca9ca8750ffa74ae2f496cf1b69ba017f1f5fae0b
+  made by  sentencepiece 0.2.3 + protobuf (Python 3.12), from bpe.model above:
+             m = sentencepiece_model_pb2.ModelProto(); m.ParseFromString(open("bpe.model", "rb").read())
+             for p in m.pieces: out.write(f"{p.piece}\t{p.score:.9g}\n")      # UTF-8, LF, in id order
+  It is the format of sentencepiece's own .vocab (piece TAB score), with 9 significant digits instead of 6 so every
+  score reads back as the model's exact float. With 6 digits, a few exact ties (LLLHH) split differently from
+  sentencepiece. Its 500 pieces are tokens.txt's, in the same order.
+
+bpe-pairs.txt (this folder)
+  sha256   7d8860523a1b5fe154191c32555a029e46cdfad8bac6171be14d4bd3a9f96ff0
+  made by  sherpa-onnx 2.0.3 (pip, with sentencepiece 0.2.3, pypinyin, click):
+             sherpa-onnx-cli text2token --tokens tokens.txt --tokens-type bpe --bpe-model bpe.model raw.txt out.txt
+           over upper-case phrases (the model is upper-case), one per line; each row is raw TAB tokens.
+
+Checked on 2026-12-16: the listener's encoder (src/wake-core.cpp) gave sentencepiece's exact pieces for all 64,506
+distinct upper-cased words in CPython 3.14's Lib/*.py; greedy pair merging matched only 42,037 of them.
