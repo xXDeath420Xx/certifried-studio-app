@@ -47,7 +47,11 @@ bool Tray::add()
 	d.hIcon = icon_;
 	copyText(d.szTip, ARRAYSIZE(d.szTip), tip_);
 	if (!Shell_NotifyIconW(NIM_ADD, &d)) {
-		return false;
+		// NIM_ADD can time out while Explorer is busy and still add the icon; every later NIM_ADD then fails because
+		// it exists, and the icon would never be hidden again. If a modify works, the icon is there.
+		if (!Shell_NotifyIconW(NIM_MODIFY, &d)) {
+			return false;
+		}
 	}
 	d.uVersion = NOTIFYICON_VERSION_4;
 	Shell_NotifyIconW(NIM_SETVERSION, &d);
@@ -72,6 +76,9 @@ void Tray::show(const std::string &tooltip)
 	if (!shown_ && !addFailLogged_) {
 		addFailLogged_ = true; // tried again at every poll; said once
 		logLine("tray: the icon could not be added (the notification area is not there yet)");
+	} else if (shown_ && addFailLogged_) {
+		addFailLogged_ = false; // a later failure is said again
+		logLine("tray: the icon is there now");
 	}
 }
 
