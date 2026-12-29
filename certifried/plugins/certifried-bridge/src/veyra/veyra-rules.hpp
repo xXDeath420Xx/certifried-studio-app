@@ -101,19 +101,27 @@ using Ms = std::chrono::milliseconds;
 
 // The sources call certifried_veyra_ensure about once a second while they want Veyra (shown, or "keep running when
 // hidden", or in their 10 s stop delay). Wanted: a call within the last 15 s. Idle: no call for 5 minutes while the
-// child runs: it is asked to quit. A child that ends by itself is started again (after the backoff) only while wanted.
+// child runs: it is asked to quit. While the app's picture is used for nothing (services/app-use.hpp) nobody can come back
+// to it with a scene switch, so 20 s are enough then, and its graphics memory is free again.
+// A child that ends by itself is started again (after the backoff) only while wanted.
 class Demand {
 public:
 	static constexpr Ms kWantedFor{15 * 1000};
 	static constexpr Ms kIdleQuit{5 * 60 * 1000};
+	static constexpr Ms kUnseenQuit{20 * 1000};
 
-	explicit Demand(Ms wantedFor = kWantedFor, Ms idleQuit = kIdleQuit) : wantedFor_(wantedFor), idleQuit_(idleQuit) {}
+	explicit Demand(Ms wantedFor = kWantedFor, Ms idleQuit = kIdleQuit, Ms unseenQuit = kUnseenQuit)
+		: wantedFor_(wantedFor), idleQuit_(idleQuit), unseenQuit_(unseenQuit)
+	{
+	}
+	void appUsed(bool used) { appUsed_ = used; }
 	void wanted(Ms now) { last_ = now; any_ = true; }
 	bool isWanted(Ms now) const { return any_ && now - last_ < wantedFor_; }
-	bool idle(Ms now) const { return !any_ || now - last_ >= idleQuit_; }
+	bool idle(Ms now) const { return !any_ || now - last_ >= (appUsed_ ? idleQuit_ : unseenQuit_); }
 
 private:
-	Ms wantedFor_, idleQuit_;
+	Ms wantedFor_, idleQuit_, unseenQuit_;
+	bool appUsed_ = true;
 	Ms last_{0};
 	bool any_ = false;
 };

@@ -81,6 +81,8 @@ SourceSettings parseSourceSettings(std::string_view settingsJson)
 	s.preset = text(o, "preset", 256);
 	s.keepRunning = flag(o, "keep_running");
 	s.stopDelaySeconds = static_cast<int>(number(o, "stop_delay", 0, 600, 10));
+	const auto rest = o.find("rest_unseen");
+	s.rest = rest == o.end() || !rest->is_boolean() || rest->get<bool>();
 	return s;
 }
 

@@ -52,6 +52,19 @@ set_tests_properties(
       "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt::Core>;QT_QPA_PLATFORM=set:minimal;QT_QPA_PLATFORM_PLUGIN_PATH=set:$<TARGET_FILE_DIR:Qt6::QMinimalIntegrationPlugin>"
 )
 
+# What the app's picture is used for (src/services/app-use.cpp): real Qt windows on the "minimal" platform.
+add_executable(certifried-test-app-use app-use-test.cpp check.hpp ../src/services/app-use.cpp)
+target_link_libraries(certifried-test-app-use PRIVATE certifried-bridge-core Qt::Widgets dwmapi powrprof)
+set_target_properties(certifried-test-app-use PROPERTIES FOLDER certifried/tests AUTOMOC ON)
+add_dependencies(certifried-bridge-tests certifried-test-app-use)
+add_test(NAME certifried-app-use COMMAND certifried-test-app-use)
+set_tests_properties(
+  certifried-app-use
+  PROPERTIES
+    ENVIRONMENT_MODIFICATION
+      "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt::Core>;QT_QPA_PLATFORM=set:minimal;QT_QPA_PLATFORM_PLUGIN_PATH=set:$<TARGET_FILE_DIR:Qt6::QMinimalIntegrationPlugin>"
+)
+
 # The sound player and decoder (Task 2.10): their plugin sources with a fake Windows output, real FFmpeg (.deps) and
 # WinHTTP, and a loopback page server in the test itself. No libobs and no audio device.
 add_executable(

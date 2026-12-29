@@ -129,8 +129,9 @@ The Veyra source shows the picture from your own Veyra install directly in a sce
 **Its settings** (right-click the source, **Properties**):
 
 - **Capture device** and **Quality preset**: the devices and presets from your Veyra install. They fill in once Veyra runs. Leave them on **The device Veyra used last** and **Veyra's current effects** to use what you set in Veyra's own window. Changes are saved in Veyra's settings, so its window sees them too.
-- **Keep Veyra running when hidden**: off by default. Turn it on to have Veyra start with the app and keep capturing when the source is hidden.
+- **Keep Veyra running when hidden**: off by default. Turn it on to have Veyra ready for the next scene that shows it. With the last setting here on, this counts only while you are live, recording, or using the replay buffer or the virtual camera.
 - **Stop Veyra after it is hidden for**: the 10 seconds above, if you want another delay.
+- **Rest while nothing is live, recorded or on screen**: on by default. A minute after you minimise the app, send it to the tray or your monitors turn off, Veyra stops, and soon after it closes and gives the graphics memory back. Going live, recording, the replay buffer, the virtual camera or opening the app's window starts it again by itself. The sound it plays from your capture device stops too while it rests; turn this off if you listen to a console through it with the app minimised.
 
 **More than one Veyra source** (for example one in each scene) share the same capture. Switching between them never stops or restarts it, and Veyra stops only when none of them is shown, kept running or within its delay. If they ask for different capture devices or presets, the one shown first decides, and the others show the same picture until it is hidden; their properties say so.
 

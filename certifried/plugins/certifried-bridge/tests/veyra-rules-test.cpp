@@ -278,6 +278,12 @@ void demand()
 	CHECK(!d.isWanted(Ms(16000)));
 	CHECK(!d.idle(Ms(1000 + 5 * 60 * 1000 - 1)));
 	CHECK(d.idle(Ms(1000 + 5 * 60 * 1000)));
+	// Nobody sees the app and nothing goes out: it goes after 20 s, never while it is wanted.
+	d.appUsed(false);
+	CHECK(!d.idle(Ms(1000 + 20 * 1000 - 1)) && d.idle(Ms(1000 + 20 * 1000)));
+	CHECK(Demand::kUnseenQuit > Demand::kWantedFor);
+	d.appUsed(true);
+	CHECK(!d.idle(Ms(1000 + 60 * 1000)));
 }
 
 void json()

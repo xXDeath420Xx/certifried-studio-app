@@ -16,6 +16,9 @@ constexpr int64_t kRoundMs = 1000;
 constexpr int64_t kInfoEveryMs = 5000;
 constexpr int64_t kListsEveryMs = 5000;
 constexpr int64_t kGuardEveryMs = 5000;
+// From the first need until the picture is there, for at most kStartingForMs (a Veyra that cannot start is not asked faster).
+constexpr int64_t kStartingRoundMs = 150;
+constexpr int64_t kStartingForMs = 15000;
 
 // A proc of another plugin (the bridge's, the guard's): its JSON, or "" when it is not there. None takes input.
 std::string callJsonProc(const char *name)
@@ -43,6 +46,25 @@ std::string callJsonProc(const char *name)
 	}
 	calldata_free(&cd);
 	return out;
+}
+
+// What the app's picture is used for (the bridge's src/services/app-use.hpp); known = false without the bridge's answer.
+AppUse appUseNow()
+{
+	AppUse use;
+	proc_handler_t *ph = obs_get_proc_handler();
+	if (!ph) {
+		return use;
+	}
+	calldata_t cd;
+	calldata_init(&cd);
+	if (proc_handler_call(ph, "certifried_app_use", &cd)) {
+		use.known = true;
+		use.goingOut = calldata_bool(&cd, "going_out");
+		use.onScreen = calldata_bool(&cd, "on_screen");
+	}
+	calldata_free(&cd);
+	return use;
 }
 
 std::string smokeSessionFromEnv()
@@ -106,6 +128,7 @@ void VeyraControl::setSettings(const SourceSettings &s)
 	std::lock_guard<std::mutex> lock(mutex_);
 	settings_ = s;
 	settings_.stopDelaySeconds = std::max(0, std::min(600, s.stopDelaySeconds));
+	poked_ = true;
 	wake_.notify_all();
 }
 
@@ -119,6 +142,7 @@ void VeyraControl::setShowing(bool showing)
 	if (!showing) {
 		hiddenAt_ = nowMs();
 	}
+	poked_ = true;
 	wake_.notify_all();
 }
 
@@ -129,6 +153,7 @@ void VeyraControl::setAdapter(const Luid &luid)
 		adapter_ = luid;
 		opener_.reset();
 		openerTried_ = false;
+		poked_ = true;
 		wake_.notify_all();
 	}
 }
@@ -139,8 +164,16 @@ void VeyraControl::setStatusText(const std::string &text, uint32_t height)
 	if (text != wantedText_ || height != wantedHeight_) {
 		wantedText_ = text;
 		wantedHeight_ = height;
+		poked_ = true;
 		wake_.notify_all();
 	}
+}
+
+void VeyraControl::wake()
+{
+	std::lock_guard<std::mutex> lock(mutex_);
+	poked_ = true;
+	wake_.notify_all();
 }
 
 std::string VeyraControl::session() const
@@ -208,20 +241,37 @@ void VeyraControl::dropConnection()
 void VeyraControl::run()
 {
 	for (;;) {
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			poked_ = false; // a change from here on starts another round
+		}
 		try {
 			round();
 		} catch (...) {
 			blog(LOG_WARNING, "[veyra-source] a control round failed");
 		}
+		const bool starting = held_ && !there_ && nowMs() - neededAt_ < kStartingForMs;
 		std::unique_lock<std::mutex> lock(mutex_);
 		if (stopping_) {
 			return;
 		}
-		wake_.wait_for(lock, std::chrono::milliseconds(kRoundMs));
+		wake_.wait_for(lock, std::chrono::milliseconds(starting ? kStartingRoundMs : kRoundMs),
+			       [this] { return stopping_ || poked_; });
 		if (stopping_) {
 			return;
 		}
 	}
+}
+
+// Worker: whether this source holds the capture now, and since when it is needed.
+void VeyraControl::needed(bool wanted, int64_t t)
+{
+	if (wanted && !held_) {
+		neededAt_ = t;
+		there_ = false;
+		cold_ = !conn_;
+	}
+	held_ = wanted;
 }
 
 void VeyraControl::round()
@@ -284,8 +334,15 @@ void VeyraControl::round()
 	want.stopDelayMs = int64_t(settings.stopDelaySeconds) * 1000;
 	want.device = settings.device;
 	want.preset = settings.preset;
+	rest_.apply(want, settings.rest, appUseNow(), t);
+	if (rest_.resting() != resting_.load()) {
+		resting_ = rest_.resting();
+		blog(LOG_INFO, "[veyra-source] %s",
+		     rest_.resting() ? "nothing is live, recorded or on screen: Veyra rests" : "Veyra is needed again");
+	}
 	arbiter_->update(id_, want);
 	const bool wanted = arbiter_->holds(id_, t);
+	needed(wanted, t);
 
 	// The bridge.
 	BridgeAnswer bridge;
@@ -306,7 +363,9 @@ void VeyraControl::round()
 			next = Connection{bridge.port, bridge.session, bridge.token};
 		}
 		const bool newSession = next && (!conn_ || conn_->session != next->session || conn_->port != next->port);
-		if (bridge.state != ChildState::Ready && wanted) {
+		// While it is not wanted the answer names no connection (ReadyElsewhere); any other one means that the
+		// process has gone, and nobody asks a dead port again and again.
+		if (bridge.state != ChildState::Ready && (wanted || bridge.state != ChildState::ReadyElsewhere)) {
 			dropConnection();
 		}
 		if (newSession) {
@@ -349,6 +408,17 @@ void VeyraControl::round()
 	}
 	if (stopping()) {
 		return;
+	}
+	if (held_ && !there_) {
+		if (status && status->state == VeyraState::Running) {
+			there_ = true;
+			if (cold_) {
+				blog(LOG_INFO, "[veyra-source] Veyra's picture was there %lld ms after it was needed",
+				     static_cast<long long>(nowMs() - neededAt_));
+			}
+		} else {
+			cold_ = true;
+		}
 	}
 
 	const CapturePlan plan = arbiter_->next(id_, c.session, status, t);

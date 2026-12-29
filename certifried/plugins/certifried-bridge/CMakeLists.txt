@@ -135,6 +135,8 @@ target_sources(
     src/firstrun/wizard.cpp
     src/firstrun/wizard.hpp
     src/plugin-main.cpp
+    src/services/app-use.cpp
+    src/services/app-use.hpp
     src/services/clipboard.cpp
     src/services/clipboard.hpp
     src/services/dialogs.cpp
@@ -189,7 +191,9 @@ target_link_libraries(
     avrt
     bcrypt
     advapi32
+    dwmapi
     ole32
+    powrprof
     shell32
     user32
     winhttp

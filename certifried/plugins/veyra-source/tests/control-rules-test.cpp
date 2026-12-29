@@ -18,6 +18,9 @@ void settings()
 {
 	SourceSettings s = parseSourceSettings(R"({"device":"usb#1","preset":"Shooter","keep_running":true,"stop_delay":30})");
 	CHECK(s.device == "usb#1" && s.preset == "Shooter" && s.keepRunning && s.stopDelaySeconds == 30);
+	// Resting is on until somebody turns it off, also for a source saved before the setting existed.
+	CHECK(s.rest && parseSourceSettings("not json").rest && parseSourceSettings(R"({"rest_unseen":"no"})").rest);
+	CHECK(parseSourceSettings(R"({"rest_unseen":true})").rest && !parseSourceSettings(R"({"rest_unseen":false})").rest);
 	s = parseSourceSettings("{}");
 	CHECK(s.device.empty() && s.preset.empty() && !s.keepRunning && s.stopDelaySeconds == 10);
 	CHECK(parseSourceSettings(R"({"stop_delay":100000})").stopDelaySeconds == 10);

@@ -4,8 +4,8 @@ cmake_minimum_required(VERSION 3.28...3.30)
 # veyra-headless.exe, which the bridge starts and supervises) through the fork's shared GPU textures: a named header,
 # three named textures and a named fence (fork include/veyra/engine/SharedFrameHeader.h), opened on OBS's own D3D11
 # device. It talks to the bridge only through proc handlers on obs_get_proc_handler() (certifried_veyra_ensure,
-# certifried_veyra_info; the bridge's src/veyra/veyra-host.hpp) and to the performance guard through
-# performance_guard_latest: no plugin links another.
+# certifried_veyra_info; the bridge's src/veyra/veyra-host.hpp; certifried_app_use, its src/services/app-use.hpp) and to
+# the performance guard through performance_guard_latest: no plugin links another.
 
 # Pure rules: no libobs, no Direct3D (tests/header-check-test.cpp, tests/control-rules-test.cpp).
 add_library(veyra-source-core STATIC)
@@ -18,6 +18,8 @@ target_sources(
     src/core/control-rules.hpp
     src/core/header-check.cpp
     src/core/header-check.hpp
+    src/core/rest-gate.cpp
+    src/core/rest-gate.hpp
 )
 target_include_directories(
   veyra-source-core

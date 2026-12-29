@@ -3,7 +3,8 @@
 // source (security ruling), refused temp/downloads/scene folders, the exact arguments it gets (the Veyra window's own profile, the install's current version
 // folder, the app's pid), the token on stdin and in the ready answer only, VEYRA_TEST_* kept out of its environment,
 // restarts with backoff and one notice after 3 failures, a broken ready line, the idle quit, info() never starting it,
-// and stop() ending even a child that ignores /quit (its job is closed).
+// and stop() ending even a child that ignores /quit (its job is closed). While nobody sees the app it goes sooner, and
+// it comes back from the install found last, without a new search.
 
 #include "loopback-http.hpp"
 
@@ -71,6 +72,7 @@ struct Fixture {
 		c.skipMachineLookups = true;
 		c.wantedFor = std::chrono::milliseconds(1500);
 		c.idleQuit = std::chrono::milliseconds(2500);
+		c.unseenQuit = std::chrono::milliseconds(1600);
 		c.readyTimeout = std::chrono::milliseconds(3000);
 		c.quitGrace = std::chrono::milliseconds(1000);
 		return c;
@@ -296,6 +298,38 @@ void idleQuitAndStop(const Fixture &f)
 	setMode(nullptr);
 }
 
+void restAndBack(const Fixture &f)
+{
+	setMode(nullptr);
+	f.chooseInApp();
+	HostConfig c = f.config(CF_FAKE_HEADLESS);
+	c.idleQuit = std::chrono::minutes(5);
+	VeyraHost host(c, {});
+	const auto ready = [](const json &x) { return x["state"] == "ready"; };
+	CHECK(ensureUntil(host, ready, 8000)["state"] == "ready");
+	uint32_t pid = host.childPid();
+	// The app is used (nobody said otherwise): it stays for a scene switch back.
+	CHECK(!processEnds(pid, 2500));
+	// Nobody sees it and nothing goes out: it ends long before the five minutes, and its memory is free.
+	host.setAppUsed(false);
+	CHECK(processEnds(pid, 6000));
+	// While a source still wants it (its setting says so), it stays although nobody sees the app.
+	CHECK(ensureUntil(host, ready, 8000)["state"] == "ready");
+	pid = host.childPid();
+	ensureUntil(host, [](const json &) { return false; }, 2500);
+	CHECK(host.childPid() == pid);
+	CHECK(processEnds(pid, 6000));
+	// Back again, later than an answer of a search is reused: a new search would find nothing now, but the install is
+	// still where it was, so it starts from there at once.
+	Sleep(5200);
+	f.forgetChoice();
+	host.setAppUsed(true);
+	CHECK(ensureUntil(host, ready, 3000)["state"] == "ready");
+	CHECK(host.starts() == 3);
+	host.stop();
+	f.chooseInApp();
+}
+
 } // namespace
 
 int main()
@@ -306,5 +340,6 @@ int main()
 	restartsWithBackoff(f);
 	brokenReadyLine(f);
 	idleQuitAndStop(f);
+	restAndBack(f);
 	return CHECK_RESULT();
 }

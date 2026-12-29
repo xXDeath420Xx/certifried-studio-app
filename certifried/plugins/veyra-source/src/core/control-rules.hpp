@@ -23,6 +23,7 @@ struct SourceSettings {
 	std::string preset;  // a /presets name, or "" for Veyra's current effects
 	bool keepRunning = false;
 	int stopDelaySeconds = 10; // 0..600
+	bool rest = true; // "Rest while nothing is live, recorded or on screen" (rest-gate.hpp)
 };
 // The source's settings JSON (obs_data_get_json). Security ruling: nothing here names where Veyra is installed. Scene
 // collections are shared and imported, so a folder in them would choose where Veyra's runtime DLLs load from; a

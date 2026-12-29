@@ -274,6 +274,9 @@ std::string statusFrameText(const StatusInputs &in)
 	if (in.needsD3D11) {
 		return kTextNeedsD3D11;
 	}
+	if (in.resting) {
+		return kTextResting;
+	}
 	if (in.adapterMismatch) {
 		return kTextDifferentGpu;
 	}

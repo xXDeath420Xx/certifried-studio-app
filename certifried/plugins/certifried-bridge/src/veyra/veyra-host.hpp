@@ -26,7 +26,11 @@
 //   - An exit nobody asked for restarts it after Backoff::next() (Task 2.6's backoff) while a source still wants it;
 //     after 3 failures in 10 minutes the notice callback fires (at most once per 10 minutes). Nothing here touches OBS
 //     outputs: the stream and recording never depend on Veyra.
-//   - No ensure() for 5 minutes: POST /quit (the child keeps running between uses for a fast resume, then goes).
+//   - No ensure() for 5 minutes: POST /quit (the child keeps running between uses for a fast resume, then goes); after
+//     20 s already while the app's picture is used for nothing (setAppUsed(false)): its graphics memory is free then.
+//   - A start does not wait for a new search: the install found last is used while its files are there. The running
+//     programs (a search looks among them for a Veyra window) are listed at most once a minute: on a PC with many
+//     of them Windows takes a second for that list.
 //   - stop(): POST /quit, up to 2.5 s for the child to end, then the job is closed. Never starts again afterwards.
 // ensure()/info() may be called from any thread and never wait on the child.
 
@@ -56,6 +60,7 @@ struct HostConfig {
 	// Timings (tests shorten them).
 	std::chrono::milliseconds wantedFor = Demand::kWantedFor;
 	std::chrono::milliseconds idleQuit = Demand::kIdleQuit;
+	std::chrono::milliseconds unseenQuit = Demand::kUnseenQuit;
 	std::chrono::milliseconds readyTimeout{30000};
 	std::chrono::milliseconds quitGrace{2500};
 	// Tests: skip the machine-wide lookups (Run key, processes, uninstall entries, default folders).
@@ -79,6 +84,8 @@ public:
 	std::string ensure();
 	// The same JSON without port, session and token, and without wanting Veyra (the source's properties).
 	std::string info();
+	// Whether the app's picture is used for anything (services/app-use.hpp). Any thread; true until it is called.
+	void setAppUsed(bool used);
 	// Final review m5 (diagnostics): <data dir>\headless.log of the running Veyra's install, else of the install the
 	// last lookup found (call info() first); empty when there is none. And the running child's token, only to be removed
 	// from the diagnostics file (empty when nothing runs). Any thread.
@@ -101,6 +108,7 @@ private:
 	struct Child;
 	void run();
 	std::optional<VeyraInstall> findInstall();
+	std::vector<std::filesystem::path> runningPrograms();
 	void installChanged();
 	std::filesystem::path rememberedRoot() const;
 	bool launch(const VeyraInstall &install);
@@ -129,6 +137,10 @@ private:
 	std::chrono::milliseconds lookupAt_{-1000000};
 	std::optional<VeyraInstall> lookup_;
 	std::atomic<int> starts_{0};
+
+	std::mutex runningMutex_; // the list of running Veyra programs and its time
+	std::chrono::milliseconds runningAt_{-1000000};
+	std::vector<std::filesystem::path> running_;
 
 	std::mutex stopMutex_;
 	std::thread thread_;

@@ -60,6 +60,11 @@ test('user guide: the Veyra source says how to add and use it (Task 5.4)', () =>
   assert.doesNotMatch(section, /later beta|will explain|arrives/);
   assert.match(section, /\*\*Veyra \(enhanced capture\)\*\*/);
   assert.match(section, /\*\*Keep Veyra running when hidden\*\*/);
+  // The guide names the setting as the source's properties do, and says that the sound stops with it.
+  const source = readFileSync(join(here, '../plugins/veyra-source/src/veyra-source.cpp'), 'utf8');
+  const rest = /kRest, "([^"]+)"\)/.exec(source)[1];
+  assert.ok(section.includes(`**${rest}**`), rest);
+  assert.match(section, /sound it plays from your capture device stops too/);
   assert.match(section, /Install Veyra to use this/);
   assert.match(section, /Not available on this PC/);
   assert.match(section, /Veyra's window is open/);

@@ -24,6 +24,7 @@ using std::chrono::milliseconds;
 namespace {
 
 constexpr auto kLookupReuse = milliseconds(5000);
+constexpr auto kRunningReuse = milliseconds(60000);
 constexpr auto kBadPathRetry = milliseconds(10000);
 
 void closeHandle(HANDLE &h)
@@ -133,7 +134,8 @@ struct VeyraHost::Child {
 };
 
 VeyraHost::VeyraHost(HostConfig config, HostCallbacks callbacks)
-	: config_(std::move(config)), callbacks_(std::move(callbacks)), demand_(config_.wantedFor, config_.idleQuit)
+	: config_(std::move(config)), callbacks_(std::move(callbacks)),
+	  demand_(config_.wantedFor, config_.idleQuit, config_.unseenQuit)
 {
 	thread_ = std::thread([this] { run(); });
 }
@@ -208,6 +210,12 @@ std::string VeyraHost::info()
 	} catch (...) {
 		return R"({"state":"failed","text":"Veyra's install could not be checked."})";
 	}
+}
+
+void VeyraHost::setAppUsed(bool used)
+{
+	std::lock_guard<std::mutex> lock(mutex_);
+	demand_.appUsed(used);
 }
 
 std::filesystem::path VeyraHost::headlessLog() const
@@ -348,6 +356,23 @@ void VeyraHost::installChanged()
 	wake_.notify_all();
 }
 
+// The running Veyra programs, listed again at most once a minute. Whoever asks while the list is being made gets the last one.
+std::vector<fs::path> VeyraHost::runningPrograms()
+{
+	{
+		std::lock_guard<std::mutex> lock(runningMutex_);
+		const milliseconds t = now();
+		if (t - runningAt_ < kRunningReuse) {
+			return running_;
+		}
+		runningAt_ = t;
+	}
+	std::vector<fs::path> list = runningVeyraPrograms();
+	std::lock_guard<std::mutex> lock(runningMutex_);
+	running_ = list;
+	return list;
+}
+
 std::optional<VeyraInstall> VeyraHost::findInstall()
 {
 	// The app's own folder picker's choice (bridge config, never scene data).
@@ -365,7 +390,7 @@ std::optional<VeyraInstall> VeyraHost::findInstall()
 		if (!run.empty()) {
 			autos.push_back(rootFromProgram(programFromCommand(run)));
 		}
-		for (const auto &p : runningVeyraPrograms()) {
+		for (const auto &p : runningPrograms()) {
 			autos.push_back(rootFromProgram(p));
 		}
 		for (const auto &name : uninstallKeyNames()) {
@@ -668,7 +693,7 @@ void VeyraHost::run()
 				}
 				if (idle) {
 					lock.unlock();
-					log("veyra-headless: not used for a while; asking it to quit");
+					log("veyra-headless: not used for a while; asking it to quit (its graphics memory is free then)");
 					endChild(true);
 					lock.lock();
 					state_ = "off";
@@ -678,9 +703,15 @@ void VeyraHost::run()
 
 			if (!child_ && wanted && t >= nextStart_) {
 				restartChild_ = false;
-				const bool reuse = t - lookupAt_ <= kLookupReuse;
+				bool reuse = t - lookupAt_ <= kLookupReuse;
 				std::optional<VeyraInstall> install = lookup_;
 				lock.unlock();
+				if (!reuse && install) {
+					// The picture is needed now: no new search while the install is where it was (its files are
+					// read again, so an update of Veyra is seen). info() keeps searching.
+					install = installAt(install->root);
+					reuse = install.has_value();
+				}
 				if (!reuse) {
 					install = findInstall();
 				}

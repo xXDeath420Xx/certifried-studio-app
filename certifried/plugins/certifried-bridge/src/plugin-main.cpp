@@ -8,7 +8,9 @@
 // obs-websocket's config.json, the server on with a password, 127.0.0.1 only unless the person allows other devices
 // (Task 2.11, services/ws-config.hpp; rules W01, W02); and the first-run wizard (Task 4.1, firstrun/wizard.hpp; rule
 // F01); and headless Veyra, supervised for the "Veyra (enhanced capture)" sources (Task 5.4, veyra/veyra-host.hpp;
-// proc handlers certifried_veyra_ensure and certifried_veyra_info; Tools > CertiFried Studio > "Veyra folder...").
+// proc handlers certifried_veyra_ensure and certifried_veyra_info; Tools > CertiFried Studio > "Veyra folder..."); and
+// what the app's picture is used for (services/app-use.hpp; the proc handler certifried_app_use and the global signal
+// certifried_app_use_changed), so Veyra rests while nobody sees it.
 
 #include "audio/mic-tap.hpp"
 #include "audio/sound-player.hpp"
@@ -20,6 +22,7 @@
 #include "engine/supervisor.hpp"
 #include "firstrun/import-files.hpp"
 #include "firstrun/wizard.hpp"
+#include "services/app-use.hpp"
 #include "services/clipboard.hpp"
 #include "services/diagnostics.hpp"
 #include "services/dialogs.hpp"
@@ -46,6 +49,10 @@
 #include <obs-frontend-api.h>
 #include <obs-module.h>
 #include <util/config-file.h>
+
+#define CF_OUTPUT_BUSY_LIBOBS
+#define CF_OUTPUT_BUSY_FRONTEND
+#include "output-busy.hpp" // certifried/shared (Task 3.3); after obs.h and obs-frontend-api.h
 
 #include <QAction>
 #include <QCoreApplication>
@@ -125,6 +132,12 @@ std::vector<cf::ServerDock> g_importedDocks;
 // call answer "off".
 cf::veyra::VeyraHost *g_veyra = nullptr;
 void stopVeyraHost();
+
+// What the app's picture is used for, for the proc (any thread). The watcher is made in obs_module_load, after g_veyra,
+// and ends at OBS_FRONTEND_EVENT_EXIT; the proc keeps the last answer. Qt thread, except the two flags.
+std::unique_ptr<cf::AppUse> g_appUse;
+std::atomic<bool> g_pictureGoesOut{false};
+std::atomic<bool> g_pictureOnScreen{false};
 
 // Task 2.8. Made in startEngine (prompts, hotkeys) and obs_module_load (the link pipe). Qt thread only, except that
 // the hotkeys and the pipe call back from their own threads (through onUi).
@@ -1026,6 +1039,10 @@ void linksAtStart()
 
 void onFrontendEvent(enum obs_frontend_event event, void *)
 {
+	// Before the output runs: whatever rests is awake again for its first frame.
+	if (g_appUse && cf::isOutputStartingEvent(event)) {
+		g_appUse->starting();
+	}
 	switch (event) {
 	case OBS_FRONTEND_EVENT_FINISHED_LOADING:
 		if (g_updater) {
@@ -1045,6 +1062,7 @@ void onFrontendEvent(enum obs_frontend_event event, void *)
 	case OBS_FRONTEND_EVENT_EXIT:
 		// Task 3.4: a diagnostics file still being made stops at its next file.
 		joinDiagnostics();
+		g_appUse.reset();
 		// After OBS saved its custom browser docks (saveAll): the CertiFried ones Studio took are taken out.
 		removeTakenDocks(true);
 		// Task 2.14: saveAll also put the dock layout (DockState) in user.ini's settings, holding the places the server
@@ -1278,6 +1296,34 @@ void procVeyraInfo(void *, calldata_t *cd)
 	}
 }
 
+// void certifried_app_use(out bool going_out, out bool on_screen): services/app-use.hpp. Any thread.
+void procAppUse(void *, calldata_t *cd)
+{
+	calldata_set_bool(cd, "going_out", g_pictureGoesOut.load());
+	calldata_set_bool(cd, "on_screen", g_pictureOnScreen.load());
+}
+
+void startAppUse()
+{
+	proc_handler_add(obs_get_proc_handler(), "void certifried_app_use(out bool going_out, out bool on_screen)",
+			 procAppUse, nullptr);
+	signal_handler_add(obs_get_signal_handler(), "void certifried_app_use_changed()");
+	auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+	g_appUse = std::make_unique<cf::AppUse>(
+		main, []() { return outputsBusyNow() || cf::OutputWatch::anyActive(); },
+		[](const cf::AppUse::State &s) {
+			g_pictureGoesOut = s.goingOut;
+			g_pictureOnScreen = s.onScreen;
+			if (g_veyra) {
+				g_veyra->setAppUsed(s.goingOut || s.onScreen);
+			}
+			calldata_t cd;
+			calldata_init(&cd);
+			signal_handler_signal(obs_get_signal_handler(), "certifried_app_use_changed", &cd);
+			calldata_free(&cd);
+		});
+}
+
 // Folders where a Veyra "install" may never be loaded from (a runtime root there is refused): the temp folders,
 // Downloads, and this app's scene-collection folder.
 std::vector<fs::path> veyraRefusedDirs()
@@ -1428,6 +1474,7 @@ bool obs_module_load(void)
 	// Task 5.4: before any scene is loaded (a Veyra source may ask for Veyra as its scene loads). Nothing starts until
 	// a source asks.
 	startVeyraHost();
+	startAppUse();
 
 	// Task 4.1: the first-run wizard's proc (rule F01 calls it in OBSInit), and what the last run left for this start
 	// (OBS Studio's browser dock profile, before OBS starts the browser).

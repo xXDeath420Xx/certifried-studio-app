@@ -167,6 +167,8 @@ inline constexpr const char *kTextUnknownHeader =
 inline constexpr const char *kTextNoExe = "Veyra is missing from this CertiFried Studio install. Reinstall CertiFried Studio.";
 inline constexpr const char *kTextNeedsD3D11 = "Veyra needs CertiFried Studio to render with Direct3D 11.";
 inline constexpr const char *kTextUnsupportedGpu = "Veyra has no enhancement for this graphics card";
+inline constexpr const char *kTextResting =
+	"Veyra is resting. It starts again when you go live, record, use the virtual camera or open the app's window.";
 
 enum class GpuVendorId { Unknown, Nvidia, Amd, Intel };
 // PCI vendor id (DXGI_ADAPTER_DESC::VendorId) -> vendor.
@@ -184,6 +186,7 @@ enum class ChildState { Unknown, NoBridge, NoExe, NoInstall, Off, Starting, Read
 
 struct StatusInputs {
 	bool needsD3D11 = false;      // OBS does not render with Direct3D 11
+	bool resting = false;         // nobody sees the picture, so the source lets Veyra rest (rest-gate.hpp)
 	bool adapterMismatch = false; // checkHeader() said AdapterMismatch
 	bool unknownHeader = false;   // checkHeader() said Unknown
 	bool headerLive = false;      // a header whose producer runs

@@ -491,6 +491,9 @@ void frameText()
 	CHECK(statusFrameText(in) == kTextDifferentGpu);
 	in.adapterMismatch = false;
 	CHECK(statusFrameText(in) == kTextUnknownHeader);
+	// Resting is said before anything the stopped capture leaves behind.
+	in.resting = true;
+	CHECK(statusFrameText(in) == kTextResting);
 	in.needsD3D11 = true;
 	CHECK(statusFrameText(in) == kTextNeedsD3D11);
 }

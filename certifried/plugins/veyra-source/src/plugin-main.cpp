@@ -66,8 +66,14 @@ bool obs_module_load(void)
 	return true;
 }
 
+void obs_module_unload(void)
+{
+	cf::veyra::followAppUse(false);
+}
+
 void obs_module_post_load(void)
 {
+	cf::veyra::followAppUse(true); // every module is loaded now, the bridge with its signal too
 	if (!smokeMode()) {
 		return;
 	}

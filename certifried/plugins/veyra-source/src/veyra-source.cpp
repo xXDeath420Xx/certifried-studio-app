@@ -42,6 +42,7 @@ constexpr const char *kDevice = "device";
 constexpr const char *kPreset = "preset";
 constexpr const char *kKeepRunning = "keep_running";
 constexpr const char *kStopDelay = "stop_delay";
+constexpr const char *kRest = "rest_unseen";
 // No install-folder setting (security ruling): scene collections are shared and imported. An earlier beta's
 // "veyra_folder" key is ignored (parseSourceSettings).
 
@@ -179,6 +180,7 @@ struct VeyraSource {
 		obs_data_set_string(full, kPreset, obs_data_get_string(settings, kPreset));
 		obs_data_set_bool(full, kKeepRunning, obs_data_get_bool(settings, kKeepRunning));
 		obs_data_set_int(full, kStopDelay, obs_data_get_int(settings, kStopDelay));
+		obs_data_set_bool(full, kRest, obs_data_get_bool(settings, kRest));
 		const char *json = obs_data_get_json(full);
 		control->setSettings(parseSourceSettings(json ? json : ""));
 	}
@@ -296,6 +298,7 @@ struct VeyraSource {
 
 		StatusInputs in;
 		in.needsD3D11 = notD3D11;
+		in.resting = control->resting();
 		setHeaderInputs(in, step.verdict, step.live, step.statusText);
 		in.child = control->child();
 		in.childText = control->childText();
@@ -364,6 +367,7 @@ void getDefaults(obs_data_t *settings)
 	obs_data_set_default_string(settings, kPreset, "");
 	obs_data_set_default_bool(settings, kKeepRunning, false);
 	obs_data_set_default_int(settings, kStopDelay, 10);
+	obs_data_set_default_bool(settings, kRest, true);
 }
 
 void show(void *data)
@@ -395,10 +399,13 @@ void videoRender(void *data, gs_effect_t *)
 	}
 }
 
-std::string statusLine(const ControlView &v, const Gate &g, GpuVendorId vendor)
+std::string statusLine(const ControlView &v, const Gate &g, GpuVendorId vendor, bool resting)
 {
 	if (!g.available) {
 		return std::string(kTextNotAvailable) + ": " + g.reason + ".";
+	}
+	if (resting) {
+		return kTextResting;
 	}
 	std::string line;
 	if (!v.connected) {
@@ -465,7 +472,7 @@ obs_properties_t *getProperties(void *data)
 		}
 		const Gate g = gate(v.install, VeyraControl::guardNow());
 
-		obs_property_t *status = obs_properties_add_text(props, "status", statusLine(v, g, s ? s->vendor.load() : GpuVendorId::Unknown).c_str(), OBS_TEXT_INFO);
+		obs_property_t *status = obs_properties_add_text(props, "status", statusLine(v, g, s ? s->vendor.load() : GpuVendorId::Unknown, s && s->control->resting()).c_str(), OBS_TEXT_INFO);
 		obs_property_text_set_info_type(status, g.available ? OBS_TEXT_INFO_NORMAL : OBS_TEXT_INFO_WARNING);
 		obs_property_text_set_info_word_wrap(status, true);
 		if (g.installLink) {
@@ -511,6 +518,13 @@ obs_properties_t *getProperties(void *data)
 		obs_properties_add_bool(props, kKeepRunning, "Keep Veyra running when hidden");
 		obs_property_t *delay = obs_properties_add_int(props, kStopDelay, "Stop Veyra after it is hidden for", 0, 600, 1);
 		obs_property_int_set_suffix(delay, " s");
+		obs_property_t *rest = obs_properties_add_bool(props, kRest, "Rest while nothing is live, recorded or on screen");
+		obs_property_set_long_description(
+			rest,
+			"A minute after you minimise the app, send it to the tray or your monitors turn off, Veyra stops and gives "
+			"the graphics memory back; the sound it plays from your capture device stops too. Going live, recording, "
+			"the replay buffer, the virtual camera or opening the app starts it again.\n"
+			"\"Keep Veyra running when hidden\" then counts only while one of those is on.");
 		obs_property_t *where = obs_properties_add_text(
 			props, "folder_hint",
 			"Veyra is found by itself. If it is not, choose its folder in Tools > CertiFried Studio > Veyra folder.",
@@ -522,6 +536,7 @@ obs_properties_t *getProperties(void *data)
 			obs_property_set_enabled(preset, false);
 			obs_property_set_enabled(delay, false);
 			obs_property_set_enabled(obs_properties_get(props, kKeepRunning), false);
+			obs_property_set_enabled(rest, false);
 		}
 	} catch (...) {
 		blog(LOG_WARNING, "[veyra-source] the properties could not be made");
@@ -550,6 +565,25 @@ void registerVeyraSource()
 	info.video_render = videoRender;
 	info.icon_type = OBS_ICON_TYPE_CAMERA;
 	obs_register_source(&info);
+}
+
+void followAppUse(bool on)
+{
+	signal_handler_t *sh = obs_get_signal_handler();
+	if (!sh) {
+		return;
+	}
+	const signal_callback_t changed = [](void *, calldata_t *) {
+		std::lock_guard<std::mutex> lock(g_sourcesMutex);
+		for (VeyraSource *s : g_sources) {
+			s->control->wake();
+		}
+	};
+	if (on) {
+		signal_handler_connect(sh, "certifried_app_use_changed", changed, nullptr);
+	} else {
+		signal_handler_disconnect(sh, "certifried_app_use_changed", changed, nullptr);
+	}
 }
 
 std::vector<SourceSmoke> smokeSources()

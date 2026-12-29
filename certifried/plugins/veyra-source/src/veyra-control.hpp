@@ -6,6 +6,9 @@
 //   - About once a second while the source wants Veyra (shown, "Keep Veyra running when hidden", or in its stop delay
 //     after it was hidden): certifried_veyra_ensure (the bridge starts veyra-headless.exe if it does not run; the
 //     answer names the control port, session and token once it is ready). Otherwise certifried_veyra_info every 5 s.
+//   - What the app's picture is used for (certifried_app_use) decides whether a shown source may let Veyra rest
+//     (core/rest-gate.hpp). wake() is called the moment that changes, and from the first need until the picture is there
+//     the worker looks every 150 ms, so Veyra is back as soon as it can be.
 //   - The capture is shared by every source (one veyra-headless): what to send comes from the module's CaptureArbiter
 //     (core/capture-arbiter.hpp). Only the owner (the source that has held the capture longest) sends /start (once per
 //     session and when its device changes, or a capture gone idle or failed again at most every 15 s) and /preset (a
@@ -22,6 +25,7 @@
 
 #include "core/capture-arbiter.hpp"
 #include "core/control-rules.hpp"
+#include "core/rest-gate.hpp"
 #include "frame-reader.hpp"
 
 #include <atomic>
@@ -62,6 +66,7 @@ public:
 	void setShowing(bool showing);
 	void setAdapter(const Luid &luid);
 	void setStatusText(const std::string &text, uint32_t height);
+	void wake(); // something it depends on changed: the next round starts now
 	// Ends the worker: it is checked before every request, so this waits for one request's deadline (1 s) at most.
 	void stop();
 
@@ -70,6 +75,7 @@ public:
 	std::shared_ptr<FenceOpener> opener() const;
 	ChildState child() const;
 	std::string childText() const;
+	bool resting() const { return resting_.load(); }
 
 	ControlView view() const;
 	// The bridge's install answer now (UI thread, for the properties): at most a few ms (cached lookups).
@@ -83,6 +89,7 @@ private:
 	};
 	void run();
 	void round();
+	void needed(bool wanted, int64_t t);
 	void dropConnection();
 	bool stopping() const;
 	int64_t nowMs() const;
@@ -94,6 +101,7 @@ private:
 	mutable std::mutex mutex_; // everything below
 	std::condition_variable wake_;
 	bool stopping_ = false;
+	bool poked_ = false; // something changed since the last round began
 	SourceSettings settings_;
 	bool showing_ = false;
 	int64_t hiddenAt_ = -1; // when it was last hidden; -1 never shown
@@ -108,7 +116,14 @@ private:
 	std::string smokeSession_;
 	std::string currentSession_; // conn_'s session, for the render thread
 
+	std::atomic<bool> resting_{false};
+
 	// Worker only.
+	RestGate rest_;
+	bool held_ = false;       // the last round held the capture
+	bool there_ = false;      // since it holds it: the picture is there
+	bool cold_ = false;       // since it holds it: Veyra did not run yet
+	int64_t neededAt_ = 0;    // when it began to hold it
 	std::optional<Connection> conn_;
 	int64_t lastInfo_ = INT64_MIN / 2, lastLists_ = INT64_MIN / 2, lastGuard_ = INT64_MIN / 2;
 
